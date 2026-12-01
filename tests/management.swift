@@ -1,9 +1,9 @@
 import AppKit
 @main struct ManagementTests {
-    static func wait(_ test:()->Bool)throws{
+    static func wait(line:Int=#line,_ test:()->Bool)throws{
         let end=Date().addingTimeInterval(20)
         while !test() && Date()<end{RunLoop.current.run(until:Date().addingTimeInterval(0.03))}
-        guard test() else{throw Problem("Beklenen indirme durumu oluşmadı.")}
+        guard test() else{throw Problem("Beklenen indirme durumu oluşmadı (satır \(line)).")}
     }
     static func main()throws{
         let base=CommandLine.arguments[1],root=URL(fileURLWithPath:CommandLine.arguments[2]),dest=root.appendingPathComponent("dosyalar")
@@ -17,6 +17,7 @@ import AppKit
         try wait{partial(a)>32768}
         precondition(current(b).status=="İndirme Kuyruğu")
         store.pause(a.id);try wait{current(a).status=="Duraklatıldı"}
+        try wait{current(b).status=="Tamamlananlar"}
         let offset=partial(a);Thread.sleep(forTimeInterval:0.2);precondition(partial(a)==offset)
         // Recreate Store from disk, then run the persisted queue.
         store=Store(root:root,integrate:false);precondition(current(a).status=="Duraklatıldı")

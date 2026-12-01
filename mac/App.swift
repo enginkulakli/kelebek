@@ -98,6 +98,7 @@ class Store: ObservableObject {
                     if let files=self.pendingDelete.removeValue(forKey:job.id){self.erase(job.id,files:files)}
                     self.persist()
                     if self.quitting && self.active.isEmpty {NSApp.reply(toApplicationShouldTerminate:true)}
+                    if !self.quitting {self.tick()}
                     if output != nil,UserDefaults.standard.bool(forKey:"notify"){
                         let c=UNMutableNotificationContent();c.title="İndirme tamamlandı";c.body=job.title
                         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:job.id.uuidString,content:c,trigger:nil))

@@ -33,6 +33,7 @@ jobs:
       - run: node tests/extension.cjs
       - run: node tests/overlay.cjs
       - run: pyinstaller --noconfirm --onedir --name Kelebek --collect-all yt_dlp --copy-metadata yt-dlp --add-data "extension;extension" --add-data "extension-id.txt;." --add-data "LICENSE;." windows/kelebek.py
+      - run: python tests/windows-management.py
       - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" windows/setup.iss'
       - uses: actions/upload-artifact@v4
         with:

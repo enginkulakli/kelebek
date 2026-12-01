@@ -127,6 +127,9 @@ def saved_path(job):
     if not path.is_file() or identity(path)!=record:raise ValueError("Dosya taşınmış, silinmiş veya değiştirilmiş.")
     return path
 
+def reveal_file(job, launch=subprocess.Popen):
+    launch(["explorer.exe","/select,"+str(saved_path(job))])
+
 def erase_files(job):
     if job.get("output") and Path(job["output"]["path"]).exists():
         saved_path(job).unlink()
@@ -281,7 +284,7 @@ def gui():
         j=picked()
         if event is not None and (not j or tree.identify_row(event.y)!=j["id"]):return
         if j and j["status"]=="Tamamlandı":
-            try:subprocess.Popen(["explorer.exe","/select,",str(saved_path(j))])
+            try:reveal_file(j)
             except (OSError,ValueError) as exc:messagebox.showwarning("Kelebek",str(exc) if isinstance(exc,ValueError) else "Dosya konumu açılamadı.")
     tree.bind("<Double-1>",reveal)
     bar=ttk.Frame(listing);bar.pack(fill="x")
