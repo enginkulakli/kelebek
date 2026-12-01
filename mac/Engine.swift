@@ -96,7 +96,6 @@ func run(_ path:String,_ args:[String],extractor:Bool=false) throws -> Data {
     }
     return data
 }
-let version="2026.11.23"
 // Test executables live next to the staged app. Installed applications only use their own resources.
 func runtimeResources()->URL {
     if Bundle.main.bundleURL.pathExtension=="app" { return resources }
@@ -170,7 +169,7 @@ final class TransferControl {
     func check()throws {lock.lock();defer{lock.unlock()};if stopped{throw Paused()}}
     func start(_ p:Process)throws {
         lock.lock();defer{lock.unlock()};if stopped{throw Paused()}
-        try p.run();process=p
+        do {try p.run()} catch {logFailure("Yardımcı işlem başlatılamadı",error);throw Problem("İndirme işlemi başlatılamadı. Paket bileşenlerini kontrol edin.")};process=p
     }
     func stop(){
         lock.lock();defer{lock.unlock()};stopped=true
@@ -278,7 +277,7 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
             args += ["-C","-","-H","If-Range: "+prior]
         }
         p.arguments=args+["--",u.absoluteString];p.standardOutput=pipe
-        let errFile=work.appendingPathComponent("curl-"+UUID().uuidString)
+        let errFile=fm.temporaryDirectory.appendingPathComponent("curl-"+UUID().uuidString)
         guard fm.createFile(atPath:errFile.path,contents:nil,attributes:[.posixPermissions:0o600]) else{throw Problem("İşlem günlüğü oluşturulamadı.")}
         defer{try? fm.removeItem(at:errFile)}
         let err=try FileHandle(forWritingTo:errFile);defer{try? err.close()}

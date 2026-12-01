@@ -172,11 +172,22 @@ struct DownloadRow:View {
     let j:Job
     @ObservedObject var store:Store
     let onDelete:()->Void
+    var statusText:String {
+        let labels=["Devam Edenler":"İndiriliyor","İndirme Kuyruğu":"Bekliyor","Tamamlananlar":"Tamamlandı"]
+        return j.quality+" · "+(labels[j.status] ?? j.status)
+    }
+    var fileDescription:String? {
+        guard let output=j.output else{return nil}
+        var parts=[URL(fileURLWithPath:output.path).lastPathComponent]
+        if let bytes=output.bytes {parts.append(ByteCountFormatter.string(fromByteCount:bytes,countStyle:.file))}
+        if let date=j.completedAt ?? output.created {parts.append(date.formatted())}
+        return parts.joined(separator:" · ")
+    }
     var body:some View {
         HStack{
                             if let s=j.thumbnail,let u=URL(string:s),u.scheme=="https"{AsyncImage(url:u){img in img.resizable().scaledToFit()}placeholder:{Color.clear}.frame(width:75,height:48)}
-                            VStack(alignment:.leading,spacing:5){Text(j.title).bold().accessibilityIdentifier("kelebek-title-"+j.id.uuidString);Text(j.quality+" · "+(["Devam Edenler":"İndiriliyor","İndirme Kuyruğu":"Bekliyor","Tamamlananlar":"Tamamlandı"][j.status] ?? j.status)).font(.caption)
-                                if let out=j.output {Text(URL(fileURLWithPath:out.path).lastPathComponent+" · "+(out.bytes.map{ByteCountFormatter.string(fromByteCount:$0,countStyle:.file)} ?? "")+" "+((j.completedAt ?? out.created)?.formatted() ?? "")).font(.caption)}
+                            VStack(alignment:.leading,spacing:5){Text(j.title).bold().accessibilityIdentifier("kelebek-title-"+j.id.uuidString);Text(statusText).font(.caption)
+                                if let description=fileDescription {Text(description).font(.caption)}
                                 ProgressView(value:j.fraction);Text("%"+String(Int(max(0,min(1,j.fraction))*100))+" · "+j.detail).font(.caption)
                                 HStack{
                                     if ["Devam Edenler","Hazırlanıyor"].contains(j.status){Button("Duraklat"){store.pause(j.id)}}

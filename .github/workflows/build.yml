@@ -12,19 +12,10 @@ jobs:
           python-version: "3.12"
       - run: node tests/extension.cjs
       - run: node tests/overlay.cjs
-      - uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-      - uses: actions/cache@v4
-        id: media
-        with:
-          path: build/media
-          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
-      - if: steps.media.outputs.cache-hit != 'true'
-        run: scripts/build-ffmpeg.sh > ffmpeg-build.log || { tail -80 ffmpeg-build.log; exit 1; }
-      - run: python3 -m pip install 'yt-dlp[default]==2026.11.23' pyinstaller==6.16.0
+      - uses: ./.github/actions/media-runtime
       - run: scripts/package-mac.sh
       - run: python3 scripts/firefox.py
+      - run: python3 tests/packaged-media.py
       - run: python3 tests/native.py
       - run: swiftc -swift-version 5 mac/Engine.swift tests/main.swift -o build/test-transfer && python3 tests/transfer.py
       - run: swiftc -swift-version 5 -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/management.swift -o build/management && python3 tests/management.py
@@ -99,17 +90,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-      - uses: actions/cache@v4
-        id: media
-        with:
-          path: build/media
-          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
-      - if: steps.media.outputs.cache-hit != 'true'
-        run: scripts/build-ffmpeg.sh > ffmpeg-build.log || { tail -80 ffmpeg-build.log; exit 1; }
-      - run: python3 -m pip install 'yt-dlp[default]==2026.11.23' pyinstaller==6.16.0
+      - uses: ./.github/actions/media-runtime
       - run: scripts/package-mac.sh
       - run: python -m pip install playwright==1.55.0
       - run: python -m playwright install chromium
@@ -122,17 +103,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-      - uses: actions/cache@v4
-        id: media
-        with:
-          path: build/media
-          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
-      - if: steps.media.outputs.cache-hit != 'true'
-        run: scripts/build-ffmpeg.sh > ffmpeg-build.log || { tail -80 ffmpeg-build.log; exit 1; }
-      - run: python3 -m pip install 'yt-dlp[default]==2026.11.23' pyinstaller==6.16.0
+      - uses: ./.github/actions/media-runtime
       - run: scripts/package-mac.sh
       - run: swiftc -swift-version 5 -parse-as-library safari/{Channel,Handler}.swift tests/safari-client.swift -o build/safari-client
       - run: python -m pip install playwright==1.55.0 imageio-ffmpeg==0.6.0 selenium==4.35.0
@@ -166,17 +137,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-      - uses: actions/cache@v4
-        id: media
-        with:
-          path: build/media
-          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
-      - if: steps.media.outputs.cache-hit != 'true'
-        run: scripts/build-ffmpeg.sh > ffmpeg-build.log || { tail -80 ffmpeg-build.log; exit 1; }
-      - run: python3 -m pip install 'yt-dlp[default]==2026.11.23' pyinstaller==6.16.0
+      - uses: ./.github/actions/media-runtime
       - run: scripts/package-mac.sh && python scripts/firefox.py
       - run: brew install --cask firefox
       - run: python -m pip install imageio-ffmpeg==0.6.0 selenium==4.35.0

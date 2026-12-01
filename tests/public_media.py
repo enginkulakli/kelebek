@@ -14,7 +14,7 @@ def attempt(item):
     with tempfile.TemporaryDirectory() as root:
         command=[str(binary),"--ignore-config","--no-playlist","--test","--socket-timeout","8","--retries","0",
                  "--print","after_move:filepath","--no-simulate","-f","b[ext=mp4]/b","-o",root+"/video.%(ext)s"]
-        if deno:=shutil.which("deno"):command+=["--js-runtimes","deno:"+deno]
+        command+=["--js-runtimes","deno:"+str(binary.parents[1]/"media/deno"),"--ffmpeg-location",str(binary.parents[1]/"media")]
         try:
             proc=subprocess.run(command+["--",url],capture_output=True,text=True,timeout=40)
             success=proc.returncode==0 and any(p.stat().st_size>0 for p in pathlib.Path(root).glob("video.*") if p.suffix not in (".part",".ytdl"))

@@ -5,9 +5,10 @@ mkdir -p build/ffmpeg-src build/media
 cd build/ffmpeg-src
 curl --fail --location --retry 3 "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/$revision" -o ../ffmpeg-source.tar.gz
 tar xzf ../ffmpeg-source.tar.gz --strip-components=1
+extra=()
 tls=--enable-securetransport
-case "$(uname -s)" in MINGW*|MSYS*) tls=--enable-schannel;; esac
-./configure --disable-autodetect "$tls" --disable-debug --disable-doc --disable-ffplay --disable-avdevice --disable-encoders --enable-encoder=aac,alac,pcm_s16le,mpeg4 --disable-filters --enable-filter=aresample,anull,null,scale,format,aformat --disable-x86asm
+case "$(uname -s)" in MINGW*|MSYS*) tls=--enable-schannel; extra+=(--extra-ldflags=-static);; esac
+./configure --disable-autodetect "$tls" ${extra[@]+"${extra[@]}"} --disable-debug --disable-doc --disable-ffplay --disable-avdevice --disable-encoders --enable-encoder=aac,alac,pcm_s16le,mpeg4 --disable-filters --enable-filter=aresample,anull,null,scale,format,aformat --disable-x86asm
 make -j4
-cp ffmpeg ffprobe ../media/ 2>/dev/null || cp ffmpeg.exe ffprobe.exe ../media/
+if [[ -f ffmpeg.exe ]]; then cp ffmpeg.exe ffprobe.exe ../media/; else cp ffmpeg ffprobe ../media/; fi
 cp COPYING.LGPLv2.1 ../media/

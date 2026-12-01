@@ -1,0 +1,22 @@
+name: Kelebek macOS indirme motoru
+description: ARM64 için Python, yt-dlp, FFmpeg ve Deno araçlarını hazırlar
+runs:
+  using: composite
+  steps:
+    - uses: denoland/setup-deno@v2
+      with:
+        deno-version: v2.9.8
+    - uses: actions/cache@v4
+      id: media
+      with:
+        path: build/media
+        key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+    - if: steps.media.outputs.cache-hit != 'true'
+      shell: bash
+      run: scripts/build-ffmpeg.sh > ffmpeg-build.log || { tail -80 ffmpeg-build.log; exit 1; }
+    - uses: astral-sh/setup-uv@v7
+    - shell: bash
+      run: |
+        uv venv --managed-python --python 3.12.16 build/runtime-env
+        uv pip install --python build/runtime-env/bin/python 'yt-dlp[default]==2026.11.23' pyinstaller==6.16.0
+        echo "KELEBEK_BUILD_PYTHON=$PWD/build/runtime-env/bin/python" >> "$GITHUB_ENV"
