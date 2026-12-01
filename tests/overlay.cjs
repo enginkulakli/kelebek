@@ -8,9 +8,9 @@ class Video {
   constructor(){this.isConnected=true;this.currentSrc='https://media.test/deneme.mp4'}
   addEventListener(){} closest(){return null} getBoundingClientRect(){return {width:640,height:360,bottom:380,top:20,right:700}}
 }
-const ctx=vm.createContext({URL,Map,WeakSet,Date,HTMLVideoElement:Video,document:doc,location:{href:'https://site.test/a'},innerWidth:900,innerHeight:600,addEventListener(){},setInterval(){},Option:class{constructor(label,id){Object.assign(this,{label,id})}},chrome:{
+const ctx=vm.createContext({crypto:require('node:crypto').webcrypto,setTimeout(){},URL,Map,WeakSet,Date,HTMLVideoElement:Video,document:doc,location:{href:'https://site.test/a'},innerWidth:900,innerHeight:600,addEventListener(){},setInterval(){},Option:class{constructor(label,id){Object.assign(this,{label,id})}},chrome:{
   storage:{local:{get:async p=>p},onChanged:{addListener(){}}},
-  runtime:{async sendMessage(m){replies.push(m);return m.action==='sources'?[]:m.action==='probe'?{title:'Deneme',formats:[{id:'best',label:'Özgün · MP4'}]}:{ok:true}}}
+  runtime:{async sendMessage(m){replies.push(m);return m.action==='sources'?[]:m.action==='probe'?{title:'Deneme',formats:[{id:'best',label:'Özgün · MP4'}]}:{ok:true,jobId:'fixture'}}}
 }});
 for(const f of ['source','content'])vm.runInContext(fs.readFileSync('extension/'+f+'.js','utf8'),ctx);
 (async()=>{

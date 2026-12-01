@@ -1,13 +1,24 @@
 import Foundation
 func extID() throws -> String {try String(contentsOf:resources.appendingPathComponent("extension-id.txt"),encoding:.utf8).trimmingCharacters(in:.whitespacesAndNewlines)}
-func register() throws {
-    let origin="chrome-extension://"+(try extID())+"/"
-    let manifest:[String:Any]=["name":"tr.kelebek.indir","description":"Kelebek","path":Bundle.main.executableURL!.path,"type":"stdio","allowed_origins":[origin]]
-    for browser in ["Google/Chrome","Microsoft Edge"]{
-        let dir=support.deletingLastPathComponent().appendingPathComponent(browser+"/NativeMessagingHosts")
-        try mkdir(dir)
-        try JSONSerialization.data(withJSONObject:manifest).write(to:dir.appendingPathComponent("tr.kelebek.indir.json"),options:.atomic)
+let firefoxID="kelebek@kelebek.local"
+func register(root:URL=support.deletingLastPathComponent(),executable:URL?=Bundle.main.executableURL) -> [String] {
+    guard let executable=executable else{return ["Kelebek çalıştırılabilir dosyası bulunamadı."]}
+    var issues=[String]()
+    for (label,browser,firefox) in [("Chrome","Google/Chrome",false),("Edge","Microsoft Edge",false),("Firefox","Mozilla",true)] {
+        do {
+            let manifest:[String:Any]=["name":"tr.kelebek.indir","description":"Kelebek","path":executable.path,"type":"stdio",
+                firefox ? "allowed_extensions":"allowed_origins":firefox ? [firefoxID]:["chrome-extension://"+(try extID())+"/"]]
+            let dir=root.appendingPathComponent(browser+"/NativeMessagingHosts")
+            try mkdir(dir)
+            try JSONSerialization.data(withJSONObject:manifest).write(to:dir.appendingPathComponent("tr.kelebek.indir.json"),options:.atomic)
+        }catch{logFailure("Tarayıcı bağlantısı "+label,error);issues.append(label+" bağlantısı yazılamadı. Klasör erişimini kontrol edin.")}
     }
+    return issues
+}
+func persistedJob(_ id:UUID)throws -> Job? {
+    let state=support.appendingPathComponent("indirilenler.json")
+    guard fm.fileExists(atPath:state.path) else{return nil}
+    return try JSONDecoder().decode([Job].self,from:Data(contentsOf:state)).first{$0.id==id}
 }
 func exact(_ n:Int)->Data? {
     var d=Data()
@@ -15,6 +26,10 @@ func exact(_ n:Int)->Data? {
     return d
 }
 func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
+    if m["action"] as? String=="status",let raw=m["jobId"] as? String,let id=UUID(uuidString:raw){
+        guard let job=try persistedJob(id) else{return ["error":"Görev artık listede bulunmuyor."]}
+        return ["jobId":id.uuidString,"status":job.status,"progress":job.fraction,"detail":job.detail]
+    }
     let u=try checked(m["url"] as? String ?? "")
     switch m["action"] as? String {
     case "probe":
@@ -23,12 +38,18 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
     case "enqueue":
         let f=m["format"] as? String ?? ""
         guard validID(f) else{throw Problem("Geçersiz format.")}
-        let job=Job(url:u.absoluteString,format:f,quality:String((m["quality"] as? String ?? f).prefix(150)),title:String((m["title"] as? String ?? u.lastPathComponent).prefix(200)))
+        var job=Job(url:u.absoluteString,format:f,quality:String((m["quality"] as? String ?? f).prefix(150)),title:String((m["title"] as? String ?? u.lastPathComponent).prefix(200)))
+        if let raw=m["jobId"] as? String,let id=UUID(uuidString:raw){job.id=id}
+        if let previous=try persistedJob(job.id){return ["ok":true,"jobId":job.id.uuidString,"status":previous.status]}
         try mkdir(inbox)
         let file=inbox.appendingPathComponent(job.id.uuidString+".json")
         try JSONEncoder().encode(job).write(to:file,options:.atomic)
         if wake{_=try run("/usr/bin/open",["-g",Bundle.main.bundleURL.path])}
-        return ["ok":true]
+        for _ in 0..<70 {
+            if let accepted=try persistedJob(job.id){return ["ok":true,"jobId":job.id.uuidString,"status":accepted.status]}
+            Thread.sleep(forTimeInterval:0.1)
+        }
+        throw Problem("Kelebek kuyruğu görevi onaylamadı. Açık Kelebek sürümünü kontrol edin ve yeniden deneyin.")
     default:throw Problem("Bilinmeyen işlem.")
     }
 }
@@ -38,7 +59,7 @@ func nativeHost() {
     guard n>0,n<=65536,let d=exact(n) else{return}
     let r:[String:Any]
     do {r=try handle((try JSONSerialization.jsonObject(with:d) as? [String:Any]) ?? [:])}
-    catch {r=["error":(error as? Problem)?.message ?? "İstek tamamlanamadı."]}
+    catch {logFailure("Tarayıcı isteği",error);let message=(error as? Problem)?.message ?? "İstek tamamlanamadı.";r=["error":message,"protected":message.contains(" DRM ")]}
     guard let data=try? JSONSerialization.data(withJSONObject:r) else{return}
     var size=UInt32(data.count).littleEndian
     FileHandle.standardOutput.write(Data(bytes:&size,count:4));FileHandle.standardOutput.write(data)

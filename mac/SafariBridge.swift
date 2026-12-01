@@ -14,8 +14,14 @@ final class SafariBridge {
         params.requiredLocalEndpoint = .hostPort(host:"127.0.0.1",port:SafariChannel.port)
         listener=try NWListener(using:params)
     }
-    func start(error:@escaping()->Void){
-        listener.stateUpdateHandler={if case .failed = $0 {DispatchQueue.main.async{error()}}}
+    func start(ready:@escaping()->Void,failed:@escaping(Error)->Void){
+        listener.stateUpdateHandler={ [weak self] state in
+            switch state {
+            case .ready:DispatchQueue.main.async{ready()}
+            case .failed(let error):self?.listener.cancel();DispatchQueue.main.async{failed(error)}
+            default:break
+            }
+        }
         listener.newConnectionHandler={ [weak self] conn in self?.accept(conn) }
         listener.start(queue:queue)
     }
@@ -34,7 +40,7 @@ final class SafariBridge {
             guard self.seen.updateValue(Date(),forKey:packet.id)==nil else{c.cancel();return}
             DispatchQueue.global(qos:.userInitiated).async {
                 let reply:[String:Any]
-                do {reply=try handle(body,wake:false)} catch {reply=["error":(error as? Problem)?.message ?? "Safari isteği işlenemedi."]}
+                do {reply=try handle(body,wake:false)} catch {logFailure("Safari isteği",error);let message=(error as? Problem)?.message ?? "Safari isteği işlenemedi.";reply=["error":message,"protected":message.contains(" DRM ")]}
                 guard let data=try? JSONSerialization.data(withJSONObject:reply),
                       let frame=try? SafariChannel.pack(Envelope(id:packet.id,time:Date(),json:data),key:self.key) else{c.cancel();return}
                 c.send(content:frame,completion:.contentProcessed{_ in c.cancel()})

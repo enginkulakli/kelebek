@@ -1,6 +1,7 @@
+#define KelebekVersion Trim(FileRead(FileOpen("version.txt")))
 [Setup]
 AppName=Kelebek
-AppVersion=0.2.0
+AppVersion={#KelebekVersion}
 AppId=tr.kelebek.indir
 DefaultDirName={localappdata}\Programs\Kelebek
 PrivilegesRequired=lowest

@@ -7,6 +7,11 @@ import UserNotifications
 class Store: ObservableObject {
     @Published var jobs=[Job]()
     @Published var warning=""
+    @Published var historyIssue:String?
+    @Published var browserIssues=[String]()
+    @Published var safariState="Eşleştirme bekleniyor."
+    private var historyWritable=true
+    private var nextSafariRetry=Date.distantPast
     var active=[UUID:TransferControl]()
     var quitting=false
     private var pendingDelete=[UUID:Bool]()
@@ -17,11 +22,15 @@ class Store: ObservableObject {
         do{
             if safari==nil {
                 safari=try SafariBridge(secret:secret)
-                safari?.start{[weak self] in self?.safari=nil;self?.warning="Safari bağlantı noktası açılamadı."}
+                safari?.start(ready:{[weak self] in self?.safariState="Safari yerel servisi hazır."},failed:{[weak self] error in
+                    logFailure("Safari yerel servis",error);self?.safari=nil
+                    self?.nextSafariRetry=Date().addingTimeInterval(10)
+                    self?.safariState="Safari yerel servisi hazır değil. Yeniden bağlanılıyor."
+                })
             }
             prefs.set(secret,forKey:"safariKey")
             if copy{NSPasteboard.general.clearContents();NSPasteboard.general.setString(secret,forType:.string)}
-        }catch{warning="Safari bağlantısı başlatılamadı."}
+        }catch{logFailure("Safari yerel servis",error);safariState="Safari yerel servisi başlatılamadı.";nextSafariRetry=Date().addingTimeInterval(10)}
     }
     var timer:Timer?
     let state:URL
@@ -29,17 +38,29 @@ class Store: ObservableObject {
     init(root:URL=support, integrate:Bool=true){
         state=root.appendingPathComponent("indirilenler.json");incoming=root.appendingPathComponent("Gelen")
         do {
-            try mkdir(incoming)
+            try mkdir(root)
             if fm.fileExists(atPath:state.path){jobs=try JSONDecoder().decode([Job].self,from:Data(contentsOf:state))}
-            for i in jobs.indices where ["Devam Edenler","Durduruluyor","Hata"].contains(jobs[i].status) {jobs[i].status="Yarım Kaldı";jobs[i].detail="Devam ettirebilir veya yeniden başlatabilirsiniz."}
-            if integrate {try register();if UserDefaults.standard.string(forKey:"safariKey") != nil{enableSafari(copy:false)}}
-        } catch {warning="Ayarlar veya tarayıcı bağlantısı yüklenemedi."}
+            for i in jobs.indices where ["Devam Edenler","Durduruluyor","Hata"].contains(jobs[i].status) {
+                jobs[i].status="Yarım Kaldı";jobs[i].detail="Devam ettirebilir veya yeniden başlatabilirsiniz."
+            }
+        } catch {
+            historyWritable=false;historyIssue="İndirme geçmişi okunamadı. Mevcut kayıt dosyası korundu."
+            logFailure("Geçmiş açılışı",error)
+        }
         guard integrate else{return}
-        timer=Timer.scheduledTimer(withTimeInterval:1,repeats:true){[weak self] _ in self?.tick()}
+        browserIssues=register()
+        if UserDefaults.standard.string(forKey:"safariKey") != nil{enableSafari(copy:false)}
+        timer=Timer.scheduledTimer(withTimeInterval:1,repeats:true){[weak self] _ in self?.browserTick()}
     }
-    func save() throws {try JSONEncoder().encode(jobs).write(to:state,options:.atomic)}
+    func save() throws {
+        guard historyWritable else{throw Problem("İndirme geçmişi kullanılamıyor.")}
+        try JSONEncoder().encode(jobs).write(to:state,options:.atomic)
+    }
     func persist(){do {try save()}catch{warning="İndirme geçmişi kaydedilemedi."}}
-    func add(_ job:Job){jobs.insert(job,at:0);persist();tick()}
+    func add(_ job:Job){
+        jobs.insert(job,at:0)
+        do{try save();tick()}catch{jobs.removeFirst();warning="İndirme görevi kaydedilemedi.";logFailure("Kuyruk",error)}
+    }
     func pause(_ id:UUID){
         guard let control=active[id],let i=jobs.firstIndex(where:{$0.id==id}) else{return}
         jobs[i].status="Durduruluyor";persist();control.stop()
@@ -68,19 +89,33 @@ class Store: ObservableObject {
     }
     func reveal(_ job:Job,select:([URL])->Void=NSWorkspace.shared.activateFileViewerSelecting){
         do{
-            guard let out=job.output else{throw Problem("Bu eski kayıtta dosya konumu bulunmuyor.")}
-            select([try out.verifiedURL()])
+            if let out=job.output {select([try out.verifiedURL()]);return}
+            let folder=UserDefaults.standard.string(forKey:"folder").map{URL(fileURLWithPath:$0)} ?? fm.urls(for:.downloadsDirectory,in:.userDomainMask)[0]
+            // An inferred legacy match may be shown, but deletion still requires explicit selection.
+            let url:URL
+            do{url=try legacyFile(job,defaultFolder:folder)}
+            catch where job.folderPath==nil && folder != fm.urls(for:.downloadsDirectory,in:.userDomainMask)[0]{
+                url=try legacyFile(job,defaultFolder:fm.urls(for:.downloadsDirectory,in:.userDomainMask)[0])
+            }
+            select([url])
         }catch{warning=(error as? Problem)?.message ?? "Dosya taşınmış veya silinmiş."}
+    }
+    func browserTick(){
+        if safari==nil,Date()>=nextSafariRetry,UserDefaults.standard.string(forKey:"safariKey") != nil {enableSafari(copy:false)}
+        tick()
     }
     func stopAll(){quitting=true;for id in Array(active.keys){pause(id)}}
     func tick(){
-        guard !quitting else{return}
+        guard !quitting,historyWritable else{return}
         for file in (try? fm.contentsOfDirectory(at:incoming,includingPropertiesForKeys:nil)) ?? [] where file.pathExtension=="json" {
             do{
                 let job=try JSONDecoder().decode(Job.self,from:Data(contentsOf:file))
-                if !jobs.contains(where:{$0.id==job.id}){jobs.insert(job,at:0)}
-                try save();try fm.removeItem(at:file)
-            }catch{warning="Tarayıcıdan gelen kayıt okunamadı veya kaydedilemedi."}
+                if !jobs.contains(where:{$0.id==job.id}){
+                    jobs.insert(job,at:0)
+                    do{try save()}catch{jobs.removeFirst();throw error}
+                }
+                try fm.removeItem(at:file)
+            }catch{logFailure("Tarayıcı kuyruğu",error);warning="Tarayıcı görevi diske kaydedilemedi."}
         }
         let limit=max(1,min(4,UserDefaults.standard.integer(forKey:"limit")))
         while active.count<limit,let i=jobs.lastIndex(where:{$0.status=="İndirme Kuyruğu"}){
@@ -163,10 +198,12 @@ struct Panel:View {
                 HStack{Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:42,height:42);Text("Kelebek").font(.title2.bold())}.padding(.bottom,18)
                 ForEach(sections,id:\.self){s in Button{section=s}label:{Text(s).frame(maxWidth:.infinity,alignment:.leading).padding(8).background(section==s ? Color.accentColor.opacity(0.16):Color.clear).cornerRadius(7)}.buttonStyle(.plain)}
                 Spacer()
+                Text(packageVersion=="Geliştirme" ? "Kelebek · Geliştirme":"Kelebek v"+packageVersion).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("kelebek-version")
             }.padding(18).frame(width:195).background(.regularMaterial)
             Divider()
             VStack(alignment:.leading,spacing:16){
                 Text(section).font(.largeTitle.bold())
+                if let issue=store.historyIssue{Text(issue).foregroundStyle(.orange)}
                 if !store.warning.isEmpty{Text(store.warning).foregroundStyle(.orange)}
                 if section=="Bağlantıdan İndir"{
                     TextField("Video bağlantısını yapıştırın",text:$url).textFieldStyle(.roundedBorder).onChange(of:url){_ in info=nil;message=""}
@@ -181,6 +218,9 @@ struct Panel:View {
                     }
                     Text(message).foregroundStyle(.secondary)
                 }else if section=="Ayarlar"{
+                    Text(store.safariState).font(.callout)
+                    ForEach(store.browserIssues,id:\.self){Text($0).foregroundStyle(.orange)}
+                    Button("Tarayıcı bağlantılarını yenile"){store.browserIssues=register();store.browserTick()}
                     Picker("Görünüm",selection:$theme){ForEach(["Sistem","Açık","Koyu"],id:\.self){Text($0)}}
                     Stepper("Eş zamanlı indirme: "+String(limit),value:$limit,in:1...4)
                     Toggle("Pencere kapanınca arka planda çalış",isOn:$background)

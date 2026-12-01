@@ -22,11 +22,11 @@ chrome.runtime.onMessage.addListener((m,s,reply) => {
   if (!s.tab || !parseHttpUrl(s.url)) return false;
   if (m.action === 'sources') {
     const entries = observed.get(frameKey({tabId:s.tab.id,frameId:s.frameId})) || [];
-    reply(entries.filter(x => x.doc === s.documentId && Date.now()-x.time<90000).map(x=>x.url));
+    reply(entries.filter(x => (x.doc === undefined || x.doc === s.documentId) && Date.now()-x.time<90000).map(x=>x.url));
     return false;
   }
-  if (!['probe','enqueue'].includes(m.action) || !parseHttpUrl(m.url)) return false;
-  chrome.runtime.sendNativeMessage(host,{action:m.action,url:m.url,format:m.format||'best',title:m.title,quality:m.quality},r=>{
+  if (m.action === 'status' ? typeof m.jobId !== 'string' : (!['probe','enqueue'].includes(m.action) || !parseHttpUrl(m.url))) return false;
+  chrome.runtime.sendNativeMessage(host,{action:m.action,url:m.url,format:m.format||'best',title:m.title,quality:m.quality,jobId:m.jobId},r=>{
     reply(chrome.runtime.lastError ? {error:'Kelebek uygulamasını Uygulamalar klasörüne taşıyıp bir kez açın.'} : r);
   });
   return true;

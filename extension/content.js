@@ -16,8 +16,8 @@
     shadow.innerHTML='<style>:host{color-scheme:light}section{font:13px system-ui;color:#192a2b;text-align:right}button,select{font:600 13px system-ui;pointer-events:auto;cursor:pointer;padding:7px 11px;border:0;border-radius:9px}button{background:#163d38;color:white}button:disabled{opacity:.65}aside{pointer-events:auto;max-width:260px;background:white;padding:9px;border-radius:10px;margin-top:4px;box-shadow:0 3px 18px #0003}select{max-width:100%}p{margin:4px}</style><section><button type="button">🦋 Videoyu İndir</button><aside hidden><p role="status"></p><select aria-label="Kalite ve format" hidden></select> <button type="button" hidden>İndir</button></aside></section>';
     const [open,send]=shadow.querySelectorAll('button');
     const panel=shadow.querySelector('aside'), note=shadow.querySelector('p'), select=shadow.querySelector('select');
-    let target, title, sequence=0;
-    const reset=()=>{sequence++;panel.hidden=true; target=null;};
+    let target, title, jobId, sequence=0;
+    const reset=()=>{sequence++;panel.hidden=true; target=null; jobId=null;};
     video.addEventListener('loadstart',reset);
     const blocked=()=>video.mediaKeys || protectedVideos.has(video);
     open.onclick=async e=>{
@@ -26,6 +26,7 @@
       const current=++sequence;
       if (panel.hidden) return;
       select.hidden=send.hidden=true;
+      jobId=null;
       note.textContent='Kaliteler aranıyor…';
       if (blocked()) {note.textContent='Bu video DRM ile korunuyor.';return;}
       try {
@@ -33,20 +34,40 @@
         const src=video.currentSrc || video.src;
         const page=normalizeVideoUrl(location.href);
         target=isAllowlistedUrl(page)?page:parseHttpUrl(src)?src:(sources.length===1?sources[0]:page);
-        const result=await chrome.runtime.sendMessage({action:'probe',url:target});
+        let result=await chrome.runtime.sendMessage({action:'probe',url:target});
+        if (!result?.formats?.length && parseHttpUrl(src) && target!==src && !result?.protected){
+          const direct=await chrome.runtime.sendMessage({action:'probe',url:src});
+          if(direct?.formats?.length){target=src;result=direct;}
+        }
         if (current!==sequence) return;
         if (!result?.formats?.length) throw Error(result?.error||'İndirilebilir format bulunamadı.');
         title=result.title;
         select.replaceChildren(...result.formats.map(f=>new Option(f.label,f.id)));
-        note.textContent='Kalite ve format';select.hidden=send.hidden=false;
+        note.textContent=result.formats.length===1?'Tek kalite mevcut':'Kalite ve format';select.hidden=send.hidden=false;
       } catch(err) {if(current===sequence) note.textContent=err.message;}
     };
     send.onclick=async e=>{
       if (!e.isTrusted || !target || blocked()) return;
       send.disabled=true;
-      try {const r=await chrome.runtime.sendMessage({action:'enqueue',url:target,format:select.value,title,quality:select.selectedOptions[0]?.text});
-        note.textContent=r?.ok?'Kelebek kuyruğuna eklendi.':r?.error||'İndirme başlatılamadı.';
-        if(r?.ok) select.hidden=send.hidden=true;
+      const current=sequence;
+      jobId=jobId||crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('').replace(/^(........)(....)(....)(....)(............)$/,'$1-$2-$3-$4-$5');
+      try {const r=await chrome.runtime.sendMessage({action:'enqueue',url:target,format:select.value,title,jobId,quality:select.selectedOptions[0]?.text});
+        if(current!==sequence)return;
+        if(!r?.ok || !r.jobId){note.textContent=r?.error||'Kelebek kuyruğu görevi onaylamadı.';return;}
+        note.textContent='Kelebek kuyruğuna eklendi.';
+        select.hidden=send.hidden=true;
+        const track=async()=>{
+          if(current!==sequence || !video.isConnected)return;
+          try{
+            const value=await chrome.runtime.sendMessage({action:'status',jobId:r.jobId});
+            if(current!==sequence)return;
+            if(value?.status){
+              note.textContent=value.status+(value.detail?' · '+value.detail:'');
+              if(!['Tamamlananlar','Tamamlandı','Yarım Kaldı','Duraklatıldı'].includes(value.status))setTimeout(track,2500);
+            }else if(value?.error)note.textContent=value.error;
+          }catch{if(current===sequence)note.textContent='Kelebek bağlantısı kesildi.';}
+        };
+        setTimeout(track,1200);
       } catch {note.textContent='Kelebek bağlantısı kesildi.';} finally {send.disabled=false;}
     };
     players.set(video,{root,reset});

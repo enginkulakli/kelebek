@@ -1,6 +1,6 @@
 browser.runtime.onMessage.addListener((message,sender)=>{
   if(!sender.tab || !parseHttpUrl(sender.url || sender.tab.url)) return;
-  if(!['probe','enqueue'].includes(message.action) || !parseHttpUrl(message.url)) return;
+  if(message.action==='status' ? typeof message.jobId!=='string' : (!['probe','enqueue'].includes(message.action) || !parseHttpUrl(message.url))) return;
   return browser.storage.local.get('pairKey').then(async ({pairKey})=>{
     if(!pairKey)return {error:'Safari araç çubuğundaki Kelebek simgesinden uygulamayı eşleştirin.'};
     try{return await browser.runtime.sendNativeMessage('tr.kelebek.indir',{key:pairKey,request:message})}

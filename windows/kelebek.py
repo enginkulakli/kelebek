@@ -36,9 +36,29 @@ def url(value):
         raise ValueError("Geçerli bir HTTP veya HTTPS bağlantısı girin.")
     return value
 
+def diagnostic(exc):
+    detail=re.sub(r'https?://[^\s"\'<>]+','[adres]',str(exc))
+    try:
+        DATA.mkdir(parents=True,exist_ok=True)
+        with (DATA/"kelebek.log").open("a",encoding="utf8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S")+" "+type(exc).__name__+" "+detail[:3000]+"\n")
+    except OSError:pass
+    if type(exc) is ValueError:return str(exc)
+    s=detail.lower()
+    for phrases, message in [
+        (("drm protected","drm-protected"),"Video DRM ile korunuyor."),
+        (("sign in","login","cookies","private video","403"),"Site erişimi reddetti veya oturum istiyor."),
+        (("javascript runtime","challenge solving"),"YouTube çözümlemesi için Deno kurulumunu kontrol edin."),
+        (("timed out","network","connection"),"Ağ bağlantısı kurulamadı veya süre doldu."),
+        (("unsupported url",),"Bu video bağlantısı desteklenmiyor."),
+        (("ffmpeg",),"Bu akışları birleştirmek için FFmpeg gerekli."),
+        (("format",),"Seçilen format artık kullanılamıyor.")]:
+        if any(p in s for p in phrases):return message
+    return "Video çözümlenemedi veya aktarım kesildi. Ayrıntılar kelebek.log dosyasında."
+
 def opts():
-    return dict(quiet=True, no_warnings=True, noplaylist=True, socket_timeout=20,
-                cachedir=False, logtostderr=True, concurrent_fragment_downloads=4)
+    return dict(quiet=True,noplaylist=True,socket_timeout=20,cachedir=False,logtostderr=True,
+                concurrent_fragment_downloads=4,js_runtimes={"deno":{}})
 
 def probe(value):
     with YoutubeDL(opts()) as ydl:
@@ -57,8 +77,8 @@ def probe(value):
         if re.fullmatch(r"[A-Za-z0-9_.-]+(?:\+[A-Za-z0-9_.-]+)?",fid):
             label=str(row.get("height") or "Özgün")+("p" if row.get("height") else "")
             formats.append(dict(id=fid,label=f"{label} · {row.get('ext','video').upper()} · {fid}"))
-    if info.get("has_drm") or not formats:
-        raise ValueError("İndirilebilir format bulunamadı. İçerik korumalı olabilir veya FFmpeg gerekebilir.")
+    if info.get("has_drm"):raise ValueError("Video DRM ile korunuyor.")
+    if not formats:raise ValueError("İndirilebilir format bulunamadı. FFmpeg kurulumunu kontrol edin.")
     return dict(title=info.get("title") or "Video", formats=formats)
 
 def ticket(msg):
@@ -69,16 +89,33 @@ def ticket(msg):
     return dict(id=uuid.uuid4().hex,url=value,format=fid,title=str(msg.get("title") or "Video")[:160],
                 quality=str(msg.get("quality") or fid)[:160],status="Sırada",detail="")
 
+def read_jobs():
+    p=DATA/"gecmis.json"
+    return json.loads(p.read_text(encoding="utf8")) if p.exists() else []
+
+def find_job(key):
+    return next((j for j in read_jobs() if j["id"]==key),None)
+
 def handle(msg):
+    if msg.get("action")=="status":
+        result=find_job(uuid.UUID(msg["jobId"]).hex)
+        return dict(jobId=result["id"],status=result["status"],detail=result["detail"]) if result else dict(error="Görev listede bulunmuyor.")
     if msg.get("action")=="probe":
         return probe(msg["url"])
     if msg.get("action")!="enqueue":
         raise ValueError("Bilinmeyen işlem.")
     job=ticket(msg)
+    if msg.get("jobId"):job["id"]=uuid.UUID(msg["jobId"]).hex
+    existing=find_job(job["id"])
+    if existing:return dict(ok=True,jobId=job["id"],status=existing["status"])
     write(INBOX/(job["id"]+".json"),job)
     subprocess.Popen([sys.executable],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                      creationflags=subprocess.CREATE_NO_WINDOW)
-    return dict(ok=True)
+    for _ in range(70):
+        accepted=find_job(job["id"])
+        if accepted:return dict(ok=True,jobId=job["id"],status=accepted["status"])
+        time.sleep(.1)
+    return dict(error="Kelebek kuyruğu görevi onaylamadı. Açık uygulamayı kontrol edin.")
 
 def native():
     length=sys.stdin.buffer.read(4)
@@ -90,9 +127,9 @@ def native():
     try:
         reply=handle(json.loads(sys.stdin.buffer.read(size)))
     except ValueError as e:
-        reply=dict(error=str(e))
-    except Exception:
-        reply=dict(error="İşlem tamamlanamadı. Kaynak korumalı veya bağlantı geçersiz olabilir.")
+        reply=dict(error=diagnostic(e),protected=" DRM " in str(e))
+    except Exception as e:
+        message=diagnostic(e);reply=dict(error=message,protected=" DRM " in message)
     data=json.dumps(reply).encode()
     sys.stdout.buffer.write(struct.pack("<I",len(data))+data)
     sys.stdout.buffer.flush()
@@ -101,9 +138,11 @@ def register():
     import winreg
     manifest=DATA/"host.json"
     write(manifest,dict(name=HOST,description="Kelebek",path=sys.executable,type="stdio",allowed_origins=[ORIGIN]))
-    for browser in [r"Google\Chrome",r"Microsoft\Edge"]:
+    firefox=DATA/"firefox-host.json"
+    write(firefox,dict(name=HOST,description="Kelebek",path=sys.executable,type="stdio",allowed_extensions=["kelebek@kelebek.local"]))
+    for browser,file in [(r"Google\Chrome",manifest),(r"Microsoft\Edge",manifest),(r"Mozilla",firefox)]:
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER,"Software\\"+browser+"\\NativeMessagingHosts\\"+HOST) as key:
-            winreg.SetValueEx(key,"",0,winreg.REG_SZ,str(manifest))
+            winreg.SetValueEx(key,"",0,winreg.REG_SZ,str(file))
 
 def jobdir(job, create=False):
     directory=Path(job["folder"])/(".kelebek-"+uuid.UUID(job["id"]).hex)
@@ -127,8 +166,23 @@ def saved_path(job):
     if not path.is_file() or identity(path)!=record:raise ValueError("Dosya taşınmış, silinmiş veya değiştirilmiş.")
     return path
 
-def reveal_file(job, launch=subprocess.Popen):
-    launch(["explorer.exe","/select,"+str(saved_path(job))])
+def reveal_file(job, launch=subprocess.Popen, folder=None):
+    if job.get("output"):
+        file=saved_path(job)
+    else:
+        base=Path(folder or Path.home()/"Downloads")
+        directory=base/Path(job.get("folder") or ".")
+        stem=re.sub(r'[<>:"/\\|?*%\x00-\x1f]',"_",job["title"]).strip(". ")[:90] or "Video"
+        media={".mp4",".webm",".mkv",".mov",".m4v",".ts"}
+        legacy=stem+"-"+uuid.UUID(job["id"]).hex[:8]
+        try:
+            matches=[p for p in directory.iterdir() if p.is_file() and not p.is_symlink()
+                     and p.suffix.lower() in media and (p.name==stem or p.stem in (stem,legacy))]
+        except OSError:matches=[]
+        if len(matches)!=1:
+            raise ValueError("Dosya kayıtlı klasörde bulunamadı veya birden fazla aday var. Dosyayı elle seçin.")
+        file=matches[0].absolute()
+    launch(["explorer.exe","/select,"+str(file)])
 
 class WorkerLifetime:
     """Close the Windows job handle on parent exit, including an unexpected GUI exit."""
@@ -249,7 +303,8 @@ def gui(ready=None,open_explorer=subprocess.Popen):
     window.title("Kelebek")
     window.geometry("760x480")
     window.iconphoto(True,tk.PhotoImage(file=str(ROOT/"extension/icon.png")))
-    register()
+    try:register()
+    except OSError as e:diagnostic(e)
     INBOX.mkdir(parents=True,exist_ok=True)
     history=DATA/"gecmis.json"
     jobs=json.loads(history.read_text(encoding="utf8")) if history.exists() else []
@@ -264,6 +319,8 @@ def gui(ready=None,open_explorer=subprocess.Popen):
     prefs=json.loads(settings.read_text(encoding="utf8")) if settings.exists() else {}
     folder=tk.StringVar(value=prefs.get("klasor",str(Path.home()/"Downloads")))
     text=tk.StringVar(); status=tk.StringVar(); labels=[]; active={}; deletion={}; closing=False
+    version=(ROOT/"version.txt").read_text().strip() if (ROOT/"version.txt").exists() else "Geliştirme"
+    ttk.Label(window,text="Kelebek v"+version if version!="Geliştirme" else "Kelebek · Geliştirme").pack(side="bottom",anchor="w",padx=14,pady=6)
     tabs=ttk.Notebook(window);tabs.pack(fill="both",expand=True)
     form=ttk.Frame(tabs,padding=20); listing=ttk.Frame(tabs,padding=12); config=ttk.Frame(tabs,padding=16)
     for panel,title in [(form,"Bağlantıdan İndir"),(listing,"İndirilenler"),(config,"Ayarlar")]:
@@ -276,7 +333,7 @@ def gui(ready=None,open_explorer=subprocess.Popen):
         status.set("Kaliteler aranıyor…")
         def worker():
             try: events.put(("formats",value,probe(value)))
-            except Exception: events.put(("warning",value,"Video bilgileri alınamadı."))
+            except Exception as e: events.put(("warning",value,diagnostic(e)))
         threading.Thread(target=worker,daemon=True).start()
     ttk.Button(form,text="Kaliteleri getir",command=inspect).pack(anchor="w")
     ttk.Label(form,text="Dosya adı").pack(anchor="w",pady=5)
@@ -344,7 +401,7 @@ def gui(ready=None,open_explorer=subprocess.Popen):
         j=picked()
         if event is not None and (not j or tree.identify_row(event.y)!=j["id"]):return
         if j and j["status"]=="Tamamlandı":
-            try:reveal_file(j,open_explorer)
+            try:reveal_file(j,open_explorer,folder.get())
             except (OSError,ValueError) as exc:messagebox.showwarning("Kelebek",str(exc) if isinstance(exc,ValueError) else "Dosya konumu açılamadı.")
     tree.bind("<Double-1>",reveal)
     bar=ttk.Frame(listing);bar.pack(fill="x")
@@ -433,9 +490,11 @@ if __name__=="__main__":
             job=json.load(sys.stdin)
             with JobLock(job):transfer_worker(job)
         except Exception as e:
-            print(json.dumps({"error":str(e) if type(e) is ValueError else "Aktarım kesildi. Kısmi veri korundu."}),flush=True);sys.exit(1)
+            print(json.dumps({"error":diagnostic(e)}),flush=True);sys.exit(1)
     elif len(sys.argv)>1 and sys.argv[1].startswith("chrome-extension://"):
         if sys.argv[1]==ORIGIN:native()
+    elif len(sys.argv)>=3 and sys.argv[2]=="kelebek@kelebek.local":
+        native()
     else:
         hwnd=ctypes.windll.kernel32.GetConsoleWindow()
         if hwnd:ctypes.windll.user32.ShowWindow(hwnd,0)

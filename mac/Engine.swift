@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Darwin
 
 struct Problem: LocalizedError {
     let message: String
@@ -10,6 +11,36 @@ let fm = FileManager.default
 let resources = Bundle.main.resourceURL!
 let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Kelebek")
 let inbox = support.appendingPathComponent("Gelen")
+let packageVersion = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "Geliştirme"
+func logFailure(_ component:String,_ error:Error) {
+    let e=error as NSError
+    logDetail(component, "\(e.domain) (\(e.code)): \(e.localizedDescription)")
+}
+func logDetail(_ component:String,_ detail:String){
+    let sanitized=detail.replacingOccurrences(of:#"https?://[^\s\"'<>]+"#,with:"[adres]",options:.regularExpression)
+    let log=support.appendingPathComponent("kelebek.log")
+    let line="\(Date().ISO8601Format()) [\(component)] \(sanitized.prefix(3000))\n"
+    try? mkdir(support)
+    let fd=open(log.path,O_WRONLY|O_CREAT|O_APPEND|O_NOFOLLOW,0o600)
+    guard fd>=0 else{return}
+    defer{close(fd)}
+    _=Data(line.utf8).withUnsafeBytes{Darwin.write(fd,$0.baseAddress,$0.count)}
+}
+func legacyFile(_ job:Job,defaultFolder:URL)throws -> URL {
+    let folder=job.folderPath.map{URL(fileURLWithPath:$0,relativeTo:defaultFolder)} ?? defaultFolder
+    let formats:Set<String>=["mp4","webm","mkv","mov","m4v","ts"]
+    let title=filename(job.title), explicit=URL(fileURLWithPath:title).pathExtension.lowercased()
+    let ext = formats.contains(explicit) ? explicit : job.quality.components(separatedBy:" · ").map{$0.lowercased()}.first{formats.contains($0)}
+    let matches=try fm.contentsOfDirectory(at:folder,includingPropertiesForKeys:[.isRegularFileKey,.isSymbolicLinkKey],options:.skipsHiddenFiles).filter{
+        guard let a=try? $0.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey]),a.isRegularFile==true,a.isSymbolicLink != true else{return false}
+        if formats.contains(explicit){return $0.lastPathComponent==title}
+        return $0.deletingPathExtension().lastPathComponent==title && (ext != nil ? $0.pathExtension.lowercased()==ext : formats.contains($0.pathExtension.lowercased()))
+    }
+    guard matches.count==1,let match=matches.first else{
+        throw Problem(matches.isEmpty ? "İndirilen dosya kayıtlı klasörde bulunamadı." : "Aynı ada sahip birden fazla dosya var. İlgili dosyayı elle seçin.")
+    }
+    return match
+}
 struct Format: Codable, Hashable { let id, label: String }
 struct Job: Codable, Identifiable {
     var id = UUID()
@@ -27,13 +58,35 @@ func checked(_ s:String) throws -> URL {
     return u
 }
 func mkdir(_ u:URL) throws {try fm.createDirectory(at:u,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])}
-func run(_ path:String,_ args:[String]) throws -> Data {
+func extractorFailure(_ detail:String)->Problem {
+    logDetail("yt-dlp",detail)
+    let s=detail.lowercased()
+    if s.contains("drm protected") || s.contains("drm-protected"){return Problem("Video DRM ile korunuyor.")}
+    if s.contains("sign in") || s.contains("login") || s.contains("cookies") || s.contains("private video") || s.contains("403"){return Problem("Site erişimi reddetti veya oturum istiyor. Kelebek tarayıcı çerezlerini otomatik kullanmaz.")}
+    if s.contains("javascript runtime") || s.contains("challenge solving"){return Problem("YouTube çözümlemesi için Deno gerekli. Deno kurulumunu kontrol edin.")}
+    if s.contains("timed out") || s.contains("network") || s.contains("connection") || s.contains("resolve host"){return Problem("Ağ bağlantısı kurulamadı veya süre doldu.")}
+    if s.contains("unsupported url"){return Problem("Video bağlantısı bu çıkarıcı tarafından desteklenmiyor.")}
+    if s.contains("ffmpeg"){return Problem("Bu ses ve görüntü akışlarını birleştirmek için FFmpeg gerekli.")}
+    if s.contains("format"){return Problem("Seçilen format kaynakta kullanılamıyor. Kaliteleri yeniden getirin.")}
+    return Problem("Video çözümlenemedi veya artık erişilebilir değil. Ayrıntılar kelebek.log dosyasında.")
+}
+func run(_ path:String,_ args:[String],extractor:Bool=false) throws -> Data {
     let p=Process(), pipe=Pipe()
-    p.executableURL=URL(fileURLWithPath:path); p.arguments=args; p.standardOutput=pipe; p.standardError=FileHandle.nullDevice
+    p.executableURL=URL(fileURLWithPath:path); p.arguments=args; p.standardOutput=pipe
+    let errorURL=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    guard fm.createFile(atPath:errorURL.path,contents:nil,attributes:[.posixPermissions:0o600]) else{throw Problem("İşlem günlüğü açılamadı.")}
+    defer{try? fm.removeItem(at:errorURL)}
+    let stderr=try FileHandle(forWritingTo:errorURL);defer{try? stderr.close()}
+    p.standardError=stderr
     try p.run()
     let data=pipe.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
-    guard p.terminationStatus==0 else {throw Problem("Kaynağa erişilemedi. Bağlantı süresi dolmuş veya içerik korumalı olabilir.")}
+    if p.terminationStatus != 0 {
+        let detail=(try? String(contentsOf:errorURL,encoding:.utf8)) ?? ""
+        if extractor{throw extractorFailure(detail)}
+        if !detail.isEmpty{logDetail(URL(fileURLWithPath:path).lastPathComponent,detail)}
+        throw Problem("Kaynağa erişilemedi. Ağ veya kaynak yanıtını kontrol edin.")
+    }
     return data
 }
 let version="2026.11.23"
@@ -54,14 +107,16 @@ func engine() throws -> String {
     return file.path
 }
 func ffmpeg()->String? {["/opt/homebrew/bin/ffmpeg","/usr/local/bin/ffmpeg"].first{fm.isExecutableFile(atPath:$0)}}
-let common=["--ignore-config","--no-playlist","--no-warnings","--socket-timeout","20","--retries","2"]
+let common=["--ignore-config","--no-playlist","--socket-timeout","20","--retries","2"]
+    + (["/opt/homebrew/bin/deno","/usr/local/bin/deno"].first{fm.isExecutableFile(atPath:$0)}.map{["--js-runtimes","deno:"+$0]} ?? [])
 func direct(_ u:URL)->Bool {["mp4","webm"].contains(u.pathExtension.lowercased())}
 func validID(_ s:String)->Bool {s.range(of:#"\A[A-Za-z0-9_.-]{1,100}(\+[A-Za-z0-9_.-]{1,100})?\z"#,options:.regularExpression) != nil}
 struct Info {let title:String;let formats:[Format];let thumbnail:String?}
 func probe(_ u:URL)throws ->Info {
     if direct(u){return Info(title:u.deletingPathExtension().lastPathComponent,formats:[Format(id:"best",label:"Özgün · "+u.pathExtension.uppercased())],thumbnail:nil)}
-    let data=try run(try engine(),common+["--dump-single-json","--",u.absoluteString])
-    guard let item=try JSONSerialization.jsonObject(with:data) as? [String:Any],item["has_drm"] as? Bool != true else {throw Problem("Video korumalı veya okunamıyor.")}
+    let data=try run(try engine(),common+["--dump-single-json","--",u.absoluteString],extractor:true)
+    guard let item=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw Problem("Çıkarıcı geçerli video bilgisi döndürmedi.")}
+    guard item["has_drm"] as? Bool != true else{throw Problem("Video DRM ile korunuyor.")}
     let rows=(item["formats"] as? [[String:Any]] ?? []).filter{($0["has_drm"] as? Bool) != true}
     let audio=rows.last{($0["vcodec"] as? String)=="none" && ($0["acodec"] as? String) != "none"}?["format_id"] as? String
     let merger=ffmpeg()
@@ -71,7 +126,7 @@ func probe(_ u:URL)throws ->Info {
         let h=(r["height"] as? Int).map{String($0)+"p"} ?? "Özgün"
         return Format(id:id,label:h+" · "+((r["ext"] as? String) ?? "video").uppercased()+" · "+id)
     }
-    guard !formats.isEmpty else{throw Problem("İndirilebilir format bulunamadı. İçerik korumalı olabilir veya FFmpeg gerekebilir.")}
+    guard !formats.isEmpty else{throw Problem("İndirilebilir format bulunamadı. Ayrı ses ve video akışları için FFmpeg kurulumunu kontrol edin.")}
     return Info(title:item["title"] as? String ?? "Video",formats:formats,thumbnail:item["thumbnail"] as? String)
 }
 func filename(_ s:String)->String {
@@ -236,6 +291,7 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
         if let f=ffmpeg(){args+=["--ffmpeg-location",f]}
         p.arguments=args+["--",u.absoluteString];p.standardOutput=pipe;p.standardError=pipe;p.standardInput=lease.file;try control.start(p)
         var buffer=Data()
+        var diagnostic=""
         while true {
             let bytes=pipe.fileHandleForReading.availableData
             if bytes.isEmpty{break}
@@ -246,13 +302,14 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
                 if parts.count==4,parts[0]=="K" {
                     let pct=Double(parts[1].trimmingCharacters(in:CharacterSet(charactersIn:" %"))) ?? 0
                     progress(pct/100,parts[2]+" · Kalan "+parts[3])
-                }
+                }else{diagnostic=String((diagnostic+parts.joined(separator:"|")+"\n").suffix(12000))}
             }
         }
         p.waitUntilExit()
         try control.check()
         let products=try fm.contentsOfDirectory(at:work,includingPropertiesForKeys:nil).filter{$0.deletingPathExtension().lastPathComponent=="video" && $0.pathExtension != "part"}
-        guard p.terminationStatus==0,products.count==1 else{throw Problem("İndirme tamamlanamadı. Kaynak erişimi veya seçilen format değişmiş olabilir.")}
+        guard p.terminationStatus==0 else{throw extractorFailure(diagnostic)}
+        guard products.count==1 else{throw Problem("Çıkarıcı tamamlanan dosyanın yolunu belirleyemedi.")}
         output=try place(products[0],folder,name,products[0].pathExtension)
     }
     let file=try SavedFile(output)
