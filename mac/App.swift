@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import AppKit
 import UserNotifications
@@ -5,23 +6,65 @@ import UserNotifications
 class Store: ObservableObject {
     @Published var jobs=[Job]()
     @Published var warning=""
-    var active=Set<UUID>()
+    var active=[UUID:TransferControl]()
+    var quitting=false
+    private var pendingDelete=[UUID:Bool]()
+    var safari:SafariBridge?
+    func enableSafari(copy:Bool) {
+        let prefs=UserDefaults.standard
+        let secret=prefs.string(forKey:"safariKey") ?? SymmetricKey(size:.bits256).withUnsafeBytes{Data($0).base64EncodedString()}
+        do{
+            if safari==nil {
+                safari=try SafariBridge(secret:secret)
+                safari?.start{[weak self] in self?.safari=nil;self?.warning="Safari bağlantı noktası açılamadı."}
+            }
+            prefs.set(secret,forKey:"safariKey")
+            if copy{NSPasteboard.general.clearContents();NSPasteboard.general.setString(secret,forType:.string)}
+        }catch{warning="Safari bağlantısı başlatılamadı."}
+    }
     var timer:Timer?
     let state=support.appendingPathComponent("indirilenler.json")
     init(){
         do {
             try mkdir(inbox)
             if fm.fileExists(atPath:state.path){jobs=try JSONDecoder().decode([Job].self,from:Data(contentsOf:state))}
-            for i in jobs.indices where jobs[i].status=="Devam Edenler" {jobs[i].status="Hata";jobs[i].detail="Önceki oturum kapandı. Yeniden deneyebilirsiniz."}
+            for i in jobs.indices where ["Devam Edenler","Durduruluyor","Hata"].contains(jobs[i].status) {jobs[i].status="Yarım Kaldı";jobs[i].detail="Devam ettirebilir veya yeniden başlatabilirsiniz."}
             try register()
+            if UserDefaults.standard.string(forKey:"safariKey") != nil{enableSafari(copy:false)}
         } catch {warning="Ayarlar veya tarayıcı bağlantısı yüklenemedi."}
         timer=Timer.scheduledTimer(withTimeInterval:1,repeats:true){[weak self] _ in self?.tick()}
     }
     func save() throws {try JSONEncoder().encode(jobs).write(to:state,options:.atomic)}
     func persist(){do {try save()}catch{warning="İndirme geçmişi kaydedilemedi."}}
     func add(_ job:Job){jobs.insert(job,at:0);persist();tick()}
-    func retry(_ id:UUID){if let i=jobs.firstIndex(where:{$0.id==id}){jobs[i].status="İndirme Kuyruğu";jobs[i].detail="";jobs[i].fraction=0;persist();tick()}}
+    func pause(_ id:UUID){
+        guard let control=active[id],let i=jobs.firstIndex(where:{$0.id==id}) else{return}
+        jobs[i].status="Durduruluyor";persist();control.stop()
+    }
+    func resume(_ id:UUID,fresh:Bool=false){
+        guard active[id]==nil,let i=jobs.firstIndex(where:{$0.id==id}),["Yarım Kaldı","Duraklatıldı"].contains(jobs[i].status) else{return}
+        if fresh{do{try eraseFiles(jobs[i]);jobs[i].fraction=0}catch{warning="Kısmi dosya kaldırılamadı.";return}}
+        jobs[i].status="İndirme Kuyruğu";jobs[i].detail="";persist();tick()
+    }
+    func erase(_ id:UUID,files:Bool){
+        guard let i=jobs.firstIndex(where:{$0.id==id}) else{return}
+        if active[id] != nil{pendingDelete[id]=files;pause(id);return}
+        do{
+            if files{try eraseFiles(jobs[i])}
+            var remaining=jobs;remaining.remove(at:i)
+            try JSONEncoder().encode(remaining).write(to:state,options:.atomic)
+            jobs=remaining
+        }catch{warning=(error as? Problem)?.message ?? "Silme tamamlanamadı. Kayıt korundu."}
+    }
+    func reveal(_ job:Job,select:([URL])->Void=NSWorkspace.shared.activateFileViewerSelecting){
+        do{
+            guard let out=job.output else{throw Problem("Bu eski kayıtta dosya konumu bulunmuyor.")}
+            select([try out.verifiedURL()])
+        }catch{warning=(error as? Problem)?.message ?? "Dosya taşınmış veya silinmiş."}
+    }
+    func stopAll(){quitting=true;for id in Array(active.keys){pause(id)}}
     func tick(){
+        guard !quitting else{return}
         for file in (try? fm.contentsOfDirectory(at:inbox,includingPropertiesForKeys:nil)) ?? [] where file.pathExtension=="json" {
             do{
                 let job=try JSONDecoder().decode(Job.self,from:Data(contentsOf:file))
@@ -31,22 +74,29 @@ class Store: ObservableObject {
         }
         let limit=max(1,min(4,UserDefaults.standard.integer(forKey:"limit")))
         while active.count<limit,let i=jobs.lastIndex(where:{$0.status=="İndirme Kuyruğu"}){
-            let job=jobs[i]; active.insert(job.id);jobs[i].status="Devam Edenler";persist()
-            let folder=URL(fileURLWithPath:UserDefaults.standard.string(forKey:"folder") ?? fm.urls(for:.downloadsDirectory,in:.userDomainMask)[0].path)
+            let folder=URL(fileURLWithPath:jobs[i].folderPath ?? UserDefaults.standard.string(forKey:"folder") ?? fm.urls(for:.downloadsDirectory,in:.userDomainMask)[0].path)
+            jobs[i].folderPath=folder.path
+            let job=jobs[i],control=TransferControl()
+            active[job.id]=control;jobs[i].status="Devam Edenler";persist()
             DispatchQueue.global(qos:.utility).async{
                 var errorText:String?
-                do {try download(job,folder:folder){value,detail in DispatchQueue.main.async{
+                var saved:SavedFile?
+                var paused=false
+                do {saved=try download(job,folder:folder,control:control){value,detail in DispatchQueue.main.async{
                     if let i=self.jobs.firstIndex(where:{$0.id==job.id}){self.jobs[i].fraction=value;self.jobs[i].detail=detail}
-                }}} catch {errorText=(error as? Problem)?.message ?? "Dosya kaydedilemedi. Klasör erişimini kontrol edin."}
-                let result=errorText
+                }}} catch is Paused {paused=true} catch {errorText=(error as? Problem)?.message ?? "Dosya kaydedilemedi. Klasör erişimini kontrol edin."}
+                let result=errorText, output=saved, wasPaused=paused
                 DispatchQueue.main.async{
-                    self.active.remove(job.id)
+                    self.active.removeValue(forKey:job.id)
                     if let i=self.jobs.firstIndex(where:{$0.id==job.id}){
-                        self.jobs[i].status=result==nil ? "Tamamlananlar":"Hata"
-                        self.jobs[i].detail=result ?? "Tamamlandı"
+                        self.jobs[i].output=output
+                        self.jobs[i].status=wasPaused ? "Duraklatıldı" : result==nil ? "Tamamlananlar":"Yarım Kaldı"
+                        self.jobs[i].detail=result ?? (wasPaused ? "Kısmi dosya korundu." : "Tamamlandı")
                     }
+                    if let files=self.pendingDelete.removeValue(forKey:job.id){self.erase(job.id,files:files)}
                     self.persist()
-                    if result==nil,UserDefaults.standard.bool(forKey:"notify"){
+                    if self.quitting && self.active.isEmpty {NSApp.reply(toApplicationShouldTerminate:true)}
+                    if output != nil,UserDefaults.standard.bool(forKey:"notify"){
                         let c=UNMutableNotificationContent();c.title="İndirme tamamlandı";c.body=job.title
                         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:job.id.uuidString,content:c,trigger:nil))
                     }
@@ -66,6 +116,7 @@ struct Panel:View {
     @LocalState private var message=""
     @LocalState private var info:Info?
     @LocalState private var busy=false
+    @LocalState private var deleteJob:Job?
     @AppStorage("folder") var folder=fm.urls(for:.downloadsDirectory,in:.userDomainMask)[0].path
     @AppStorage("limit") var limit=1
     @AppStorage("background") var background=true
@@ -102,6 +153,7 @@ struct Panel:View {
                     Text(folder).font(.callout)
                     Button("İndirme klasörünü seç"){let p=NSOpenPanel();p.canChooseDirectories=true;p.canChooseFiles=false;if p.runModal() == .OK,let u=p.url{folder=u.path}}
                     Button("Chrome eklenti klasörünü göster"){NSWorkspace.shared.selectFile(nil,inFileViewerRootedAtPath:resources.appendingPathComponent("extension").path)}
+                    Button("Safari eşleştirme kodunu kopyala"){store.enableSafari(copy:true);message="Kodu Safari araç çubuğundaki Kelebek simgesine yapıştırın."}
                     Text(message)
                 }else {
                     let rows=store.jobs.filter{section=="İndirilenler" || $0.status==section}
@@ -110,15 +162,30 @@ struct Panel:View {
                         HStack{
                             if let s=j.thumbnail,let u=URL(string:s),u.scheme=="https"{AsyncImage(url:u){img in img.resizable().scaledToFit()}placeholder:{Color.clear}.frame(width:75,height:48)}
                             VStack(alignment:.leading,spacing:5){Text(j.title).bold();Text(j.quality+" · "+j.status).font(.caption)
-                                ProgressView(value:j.fraction);Text(j.detail).font(.caption)
-                                if j.status=="Hata"{Button("Yeniden dene"){store.retry(j.id)}}
+                                ProgressView(value:j.fraction);Text("%"+String(Int(max(0,min(1,j.fraction))*100))+" · "+j.detail).font(.caption)
+                                HStack{
+                                    if j.status=="Devam Edenler"{Button("Duraklat"){store.pause(j.id)}}
+                                    if ["Yarım Kaldı","Duraklatıldı"].contains(j.status){Button("Devam Ettir"){store.resume(j.id)}}
+                                    if j.status=="Yarım Kaldı"{Button("Yeniden Başlat"){store.resume(j.id,fresh:true)}}
+                                    if j.status=="Tamamlananlar"{Button("Finder’da Göster"){store.reveal(j)}}
+                                    Button("Sil"){deleteJob=j}.disabled(j.status=="Durduruluyor")
+                                }
                             }
-                        }.padding(12).background(.regularMaterial).cornerRadius(10)
+                        }.padding(12).background(.regularMaterial).cornerRadius(10).onTapGesture(count:2){if j.status=="Tamamlananlar"{store.reveal(j)}}
                     }}}
                 }
                 Spacer()
             }.padding(28).frame(maxWidth:.infinity,alignment:.leading)
         }.frame(minWidth:700,minHeight:440).accentColor(Color(red:0.12,green:0.55,blue:0.46)).preferredColorScheme(theme=="Sistem" ? nil : theme=="Koyu" ? .dark:.light)
+        .sheet(item:$deleteJob){job in
+            VStack(alignment:.leading,spacing:16){
+                Text("İndirmeyi sil").font(.title2);Text(job.title)
+                Button("Listeden Kaldır"){deleteJob=nil;store.erase(job.id,files:false)}
+                Button("Dosyayla Birlikte Sil",role:.destructive){deleteJob=nil;store.erase(job.id,files:true)}.disabled(job.status=="Tamamlananlar" && job.output==nil)
+                if job.status=="Tamamlananlar" && job.output==nil{Text("Bu eski kayıtta dosya yolu saklanmamış.")}
+                Button("Vazgeç"){deleteJob=nil}
+            }.padding(24).frame(minWidth:310)
+        }
     }
     func inspect(){
         let input=url.trimmingCharacters(in:.whitespacesAndNewlines);url=input;busy=true;message="";info=nil
@@ -146,6 +213,10 @@ final class Delegate:NSObject,NSApplicationDelegate {
         let edit=NSMenu(),editItem=NSMenuItem(title:"Düzen",action:nil,keyEquivalent:"");main.addItem(editItem);editItem.submenu=edit
         for (s,a,k) in [("Kes","cut:","x"),("Kopyala","copy:","c"),("Yapıştır","paste:","v"),("Tümünü seç","selectAll:","a")]{edit.addItem(withTitle:s,action:NSSelectorFromString(a),keyEquivalent:k)}
         NSApp.mainMenu=main;reveal()
+    }
+    func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
+        guard let store=store,!store.active.isEmpty else{return .terminateNow}
+        store.stopAll();return .terminateLater
     }
     @objc func reveal(){window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)}
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{reveal();return true}

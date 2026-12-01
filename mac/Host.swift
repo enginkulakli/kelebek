@@ -14,7 +14,7 @@ func exact(_ n:Int)->Data? {
     while d.count<n {let part=FileHandle.standardInput.readData(ofLength:n-d.count);if part.isEmpty{return nil};d.append(part)}
     return d
 }
-func handle(_ m:[String:Any])throws -> [String:Any] {
+func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
     let u=try checked(m["url"] as? String ?? "")
     switch m["action"] as? String {
     case "probe":
@@ -27,7 +27,7 @@ func handle(_ m:[String:Any])throws -> [String:Any] {
         try mkdir(inbox)
         let file=inbox.appendingPathComponent(job.id.uuidString+".json")
         try JSONEncoder().encode(job).write(to:file,options:.atomic)
-        _=try run("/usr/bin/open",["-g",Bundle.main.bundleURL.path])
+        if wake{_=try run("/usr/bin/open",["-g",Bundle.main.bundleURL.path])}
         return ["ok":true]
     default:throw Problem("Bilinmeyen işlem.")
     }

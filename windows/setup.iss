@@ -1,13 +1,13 @@
 [Setup]
 AppName=Kelebek
-AppVersion=0.1.0
+AppVersion=0.2.0
 AppId=tr.kelebek.indir
 DefaultDirName={localappdata}\Programs\Kelebek
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\build
-OutputBaseFilename=Kelebek-0.1.0-Windows-x64
+OutputBaseFilename=Kelebek-0.2.0-Windows-x64
 [Languages]
 Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
 [Files]
