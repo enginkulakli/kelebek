@@ -34,11 +34,12 @@ def main():
         def start():
             p=subprocess.Popen([str(exe),"--transfer"],stdin=subprocess.PIPE,stdout=subprocess.DEVNULL)
             p.stdin.write(json.dumps(job).encode());p.stdin.close();return p
-        p=start()
+        owner=k.WorkerLifetime()
+        p=start();owner.attach(p)
         end=time.monotonic()+45;work=pathlib.Path(tmp)/(".kelebek-"+job["id"])
         while not any(f.stat().st_size>32768 for f in work.glob("*.part")) and time.monotonic()<end:time.sleep(.05)
         assert p.poll() is None
-        subprocess.run(["taskkill","/PID",str(p.pid),"/T","/F"],check=True);p.wait()
+        owner.close();p.wait(timeout=15)
         assert list(work.glob("*.part"))
         p=start();assert p.wait(timeout=60)==0
         rec=k.DATA/"Sonuclar"/(job["id"]+".json");job["output"]=json.loads(rec.read_text(encoding="utf8"))
