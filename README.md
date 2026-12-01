@@ -2,6 +2,8 @@
 
 Türkçe masaüstü video indiricisi. Bu sürümün geliştirme dalı `feature/v0.2.0`. Önceki sürüm [v0.1.0 dalında](https://github.com/enginkulakli/kelebek/tree/feature/v0.1.0) bulunur.
 
+**Kurulum:** [macOS Apple Silicon PKG](https://github.com/enginkulakli/kelebek/actions/runs/46644620437/artifacts/15486677716) · [Windows x64 EXE](https://github.com/enginkulakli/kelebek/actions/runs/46644620437/artifacts/15486437873) · [Chrome eklentisi](https://github.com/enginkulakli/kelebek/actions/runs/46644620437/artifacts/15486642552). GitHub artifact ZIP’ini açın. Safari uzantısı Mac PKG’ye dahildir.
+
 ## İndirmeleri yönetme
 
 - URL’yi yapıştırıp **Kaliteleri getir** seçeneğini kullanın veya oynatıcı üzerindeki **🦋 Videoyu İndir** düğmesinden kaliteyi seçin. Kelebek kuyruğu, dosya adını ve indirme klasörünü yönetir.
@@ -36,3 +38,18 @@ Safari JavaScript’i yalnızca kendi yerel uzantı işleyicisine Native Messagi
 ## Lisanslar
 
 Youwee’nin MIT lisanslı site eşleştirme ve adres normalleştirme kodları kullanılmıştır; telif bildirimi ve MIT lisansı projede ve eklentide bulunur. Youwee kurulumu gerekmez. yt-dlp kaynak kodu Unlicense ile yayımlanır; dağıtılmış ikililer üçüncü taraf bileşenler içerir. FFmpeg ayrı kurulumdan çağrılır. [Youwee kaynak sürümü](https://github.com/vanloctech/youwee/tree/5fed7acda9c15795224de95582fc2ccd20e91b65) · [yt-dlp lisansları](https://github.com/yt-dlp/yt-dlp#license) · [FFmpeg lisansları](https://ffmpeg.org/legal.html).
+
+## v0.2.0 test raporu
+
+| Ortam | Doğrulanan davranış |
+|---|---|
+| GitHub macOS ARM64 | Gerçek HTTP aktarımını durdurma, bayt sayısının sabit kalması, diskten yüklenmiş kaydı aynı aralıkla sürdürme ve nihai bayt eşitliği. Range reddinde kısmi dosyanın korunması ve açık yeniden başlatma. Bağlantı kopması ve kuyruk sırası. |
+| Silme | Mac’te çalışan görevde her iki seçenek, tamamlanan dosyayı silme, listeden kaldırınca baytların korunması ve yerine başka dosya konmuşsa silmenin reddi. Windows’ta gerçek işçi dosyası ve kimlik kontrollü silme. |
+| Masaüstü arayüzü | SwiftUI satırına AppKit tek/çift tık olayları gönderildi. Çift tık doğru URL ile Finder seçimini çağırdı. Windows Tk satırına gönderilen tek ve çift tıklarla Explorer seçim komutu yakalandı. Dosya yöneticilerinin ekrandaki son seçimi ayrıca gözlemlenmedi. |
+| Windows x64 | Paketlenmiş işçi süreç grubu durduruldu; yeni bir işlem kalan baytlardan indirdi. Son dosya kaynakla birebir eşleşti. EXE kurulum paketi üretildi. |
+| Chromium | Gerçek Chromium profiline yüklenen MV3 eklentisi, dinamik video, güvenilir düğme tıklamaları, kalite seçimi, Native Messaging ve masaüstünde kaydedilen dosyanın bayt karşılaştırması. |
+| Safari | Paket imzası, uzantı tanımı ve PlugInKit kaydı doğrulandı. Gerçek Safari WebDriver oturumunda dinamik MP4, oynatıcı katmanı ve indirme seçimi sınandı. Test, Safari’nin uzantı API’sini bir test bağlantısıyla yerel işleyiciye yönlendirdi. Şifreli kanal üzerinden gerçek Kelebek indirmesi ve dosya eşitliği geçti. Yanlış eşleştirme anahtarı reddedildi. Son koşuda Safari WebDriver oturumu açılamadığından aynı test WebKit ile geçti. |
+
+[Başarılı dört Actions işi ve paketler](https://github.com/enginkulakli/kelebek/actions/runs/46644620437) · [Gerçek Safari sayfasındaki test günlüğü](https://github.com/enginkulakli/kelebek/actions/runs/46643625153/job/142628978057).
+
+Kullanıcının Safari profilinde Ayarlar → Uzantılar üzerinden etkinleştirme, site izinleri ve Safari’nin gerçek native-messaging yönlendirmesi fiziksel cihazda birlikte doğrulanmayı bekliyor. Üçüncü taraf HLS/DASH siteleri ve FFmpeg birleştirmesinin ortasında kesinti ayrı birer gerçek kullanım testi olarak bekliyor. Firefox paketi bulunmuyor.
