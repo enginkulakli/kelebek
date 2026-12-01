@@ -6,7 +6,9 @@ from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.common.by import By
 
 root=pathlib.Path.cwd()
+windows=os.name=="nt"
 app=root/"build/root/Kelebek.app"
+exe=(root/"dist/Kelebek/Kelebek.exe") if windows else (app/"Contents/MacOS/Kelebek")
 extension=root/"build/Kelebek-Firefox-0.3.0.xpi"
 page=b"""<!doctype html><button id=play>Oynat</button><script>
 document.querySelector('button').onclick=()=>{
@@ -28,10 +30,17 @@ with tempfile.TemporaryDirectory() as folder:
             if not head:self.wfile.write(data)
         def do_GET(self):self.send()
         def do_HEAD(self):self.send(True)
-    subprocess.run(["defaults","write","tr.kelebek.indir","folder","-string",str(dest)],check=True)
-    desktop=subprocess.Popen([str(app/"Contents/MacOS/Kelebek")])
-    try:
+    if windows:
+        import json
+        os.environ["LOCALAPPDATA"]=str(temp)
+        data=temp/"Kelebek/Veriler";data.mkdir(parents=True)
+        (data/"ayarlar.json").write_text(json.dumps({"klasor":str(dest)}),encoding="utf8")
+        manifest=data/"firefox-host.json"
+    else:
+        subprocess.run(["defaults","write","tr.kelebek.indir","folder","-string",str(dest)],check=True)
         manifest=pathlib.Path.home()/"Library/Application Support/Mozilla/NativeMessagingHosts/tr.kelebek.indir.json"
+    desktop=subprocess.Popen([str(exe)])
+    try:
         for _ in range(30):
             if manifest.exists():break
             time.sleep(.5)

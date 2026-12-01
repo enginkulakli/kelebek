@@ -1,11 +1,11 @@
 """Download a small, independent public media file and attempt public extractor fixtures."""
 import concurrent.futures, json, os, pathlib, shutil, subprocess, tempfile, urllib.request
 sources={
-    "YouTube":"https://www.youtube.com/watch?v=BaW_jenozKc",
+    "YouTube":"https://www.youtube.com/watch?v=jNQXAC9IVRw",
     "Shorts":"https://www.youtube.com/shorts/BGQWPY4IigY",
-    "X":"https://twitter.com/starwars/status/665052190608723968",
+    "X":"https://x.com/SpaceX/status/2077785645645209727",
     "TikTok":"https://www.tiktok.com/@patroxofficial/video/6742501081818877190",
-    "Facebook":"https://www.facebook.com/radiokicksfm/videos/3676516585958356/",
+    "Facebook":"https://www.facebook.com/cnn/videos/10155529876156509/",
     "Instagram Reels":"https://www.instagram.com/reel/Chunk8-jurw/",
 }
 binary=pathlib.Path.home()/"Library/Application Support/Kelebek/yt-dlp-2026.11.23"

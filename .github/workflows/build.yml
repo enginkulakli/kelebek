@@ -53,6 +53,12 @@ jobs:
       - run: node tests/overlay.cjs
       - run: pyinstaller --noconfirm --onedir --name Kelebek --collect-all yt_dlp --copy-metadata yt-dlp --add-data "extension;extension" --add-data "extension-id.txt;." --add-data "LICENSE;." --add-data "windows/version.txt;." windows/kelebek.py
       - run: python tests/windows-management.py
+      - run: python scripts/firefox.py
+      - run: |
+          $firefox = Join-Path $env:ProgramFiles "Mozilla Firefox\firefox.exe"
+          if (!(Test-Path $firefox)) { choco install firefox --yes --no-progress }
+      - run: python -m pip install imageio-ffmpeg==0.6.0 selenium==4.35.0
+      - run: python tests/firefox.py
       - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" windows/setup.iss'
       - uses: actions/upload-artifact@v4
         with:
