@@ -57,7 +57,7 @@ class Store: ObservableObject {
     func registerForCurrentApp()->[String]{
         let preferred=URL(fileURLWithPath:"/Applications/Kelebek.app",isDirectory:true)
         if let installed=Bundle(url:preferred), installed.bundleIdentifier==Bundle.main.bundleIdentifier,
-           Bundle.main.bundleURL.resolvingSymlinksInPath()!=preferred.resolvingSymlinksInPath(){
+           Bundle.main.bundleURL.resolvingSymlinksInPath() != preferred.resolvingSymlinksInPath(){
             return ["Birden fazla Kelebek kopyası var. Tarayıcı kaydı için /Applications/Kelebek.app uygulamasını açın."]
         }
         return register()
