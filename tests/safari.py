@@ -31,10 +31,11 @@ def main():
             # Make test controls inspectable while retaining the actual event and trusted-click checks.
             scripts=scripts.replace("mode:'closed'","mode:'open'")
             html="""<!doctype html><meta charset=utf-8><button id=play>Oynat</button><script>
+window.messages=[];window.addEventListener('error',e=>window.messages.push(e.message));window.addEventListener('unhandledrejection',e=>window.messages.push(String(e.reason)));
 window.browser={storage:{local:{get:async d=>typeof d==='string'?{pairKey:'fixture'}:d},onChanged:{addListener(){}}},
 runtime:{onMessage:{addListener(fn){this.fn=fn}},sendMessage(m){return this.onMessage.fn(m,{tab:{url:location.href},url:location.href})},
 sendNativeMessage:async(id,msg)=>(await fetch('/native',{method:'POST',body:JSON.stringify(msg.request)})).json()}};
-document.querySelector('#play').onclick=()=>{const v=document.createElement('video');v.width=480;v.muted=true;v.controls=true;document.body.append(v);v.src='/safari-test.mp4';v.play()};
+document.querySelector('#play').onclick=()=>{const v=document.createElement('video');v.width=480;v.height=270;v.playsInline=true;v.preload='auto';v.muted=true;v.controls=true;for(const ev of ['loadstart','error','playing','play','stalled'])v.addEventListener(ev,()=>messages.push(ev));document.body.append(v);v.src='/safari-test.mp4';v.load();v.play().catch(e=>messages.push(String(e)))};
 </script><script src=/scripts.js></script>"""
             class Handler(BaseHTTPRequestHandler):
                 def serve(self,head=False):
@@ -70,9 +71,13 @@ document.querySelector('#play').onclick=()=>{const v=document.createElement('vid
                         driver.get(pageurl);driver.find_element("id","play").click()
                         def locate(d, selector):
                             return d.execute_script("return [...document.querySelectorAll('div')].map(e=>e.shadowRoot?.querySelector(arguments[0])).find(e=>e && !e.hidden) || null",selector)
+                        print("Safari oynatıcı:",driver.execute_script("return [document.readyState,document.querySelectorAll('video').length,window.messages]"),flush=True)
                         for selector in ["section > button","aside button"]:
                             WebDriverWait(driver,15).until(lambda d:locate(d,selector)).click()
                         print("Safari WebDriver: gerçek Safari sayfasında video ve düğme tıklamaları geçti.",flush=True)
+                    except Exception:
+                        print("Safari tanısı:",driver.execute_script("return [window.messages,document.querySelector('video')?.currentSrc,document.querySelector('video')?.readyState,document.querySelector('video')?.error?.message,[...document.querySelectorAll('div')].map(e=>e.shadowRoot?.textContent?.slice(-180))]"),flush=True)
+                        raise
                     finally:driver.quit()
                 else:
                     with sync_playwright() as pw:
