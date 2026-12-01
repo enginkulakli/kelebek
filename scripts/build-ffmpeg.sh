@@ -5,6 +5,7 @@ mkdir -p build/ffmpeg-src build/media
 cd build/ffmpeg-src
 curl --fail --location --retry 3 "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/$revision" -o ../ffmpeg-source.tar.gz
 tar xzf ../ffmpeg-source.tar.gz --strip-components=1
+cp RELEASE VERSION
 extra=()
 tls=--enable-securetransport
 case "$(uname -s)" in MINGW*|MSYS*) tls=--enable-schannel; extra+=(--extra-ldflags=-static);; esac

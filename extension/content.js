@@ -1,6 +1,34 @@
 (() => {
   let dismissed=false;
-  function dismiss(){dismissed=true;for(const player of players.values())player.reset();layout();}
+  function route(){
+    const u=new URL(location.href);
+    return u.origin+u.pathname+u.search+(/^#!?\//.test(u.hash)?u.hash:'');
+  }
+  const topFrame=!globalThis.top || globalThis.top===globalThis;
+  let visibilityEpoch=0;
+  function setVisibility(hidden){
+    visibilityEpoch++;
+    dismissed=hidden;
+    for(const player of players.values())player.reset();
+    layout();
+  }
+  function relay(action){
+    return chrome.runtime.sendMessage({action}).catch(()=>undefined);
+  }
+  function dismiss(){
+    setVisibility(true);
+    if(!topFrame || globalThis.frames?.length)void relay('overlay-hide');
+  }
+  chrome.runtime.onMessage?.addListener((m,_sender,reply)=>{
+    if(m.action==='overlay-state' && topFrame){reply({dismissed});return false;}
+    if(m.action==='overlay-hidden')setVisibility(true);
+    if(m.action==='overlay-visible')setVisibility(false);
+    return false;
+  });
+  if(!topFrame){
+    const epoch=visibilityEpoch;
+    void relay('overlay-read').then(s=>{if(epoch===visibilityEpoch && s?.dismissed)setVisibility(true);});
+  }
   const players = new Map();
   const protectedVideos = new WeakSet();
   let prefs = {small:true, decorative:true, ads:true};
@@ -52,11 +80,12 @@
     send.onclick=async e=>{
       if (!e.isTrusted || !target || blocked()) return;
       send.disabled=true;
-      const current=sequence;
+      const sendingPage=route();
       jobId=jobId||crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('').replace(/^(........)(....)(....)(....)(............)$/,'$1-$2-$3-$4-$5');
+      const submitted=jobId;
       try {const r=await chrome.runtime.sendMessage({action:'enqueue',url:target,format:select.value,title,jobId,quality:select.selectedOptions[0]?.text});
-        if(current!==sequence)return;
-        if(!r?.ok || typeof r.jobId!=="string" || r.jobId.replace(/-/g,"").toLowerCase()!==jobId.replace(/-/g,"").toLowerCase()){note.textContent=r?.error||'Kelebek kuyruğu görevi onaylamadı.';return;}
+        if(sendingPage!==route())return;
+        if(!r?.ok || typeof r.jobId!=="string" || r.jobId.replace(/-/g,"").toLowerCase()!==submitted.replace(/-/g,"").toLowerCase()){note.textContent=r?.error||'Kelebek kuyruğu görevi onaylamadı.';return;}
         dismiss();
       } catch {note.textContent='Kelebek bağlantısı kesildi.';} finally {send.disabled=false;}
     };
@@ -83,6 +112,6 @@
   document.addEventListener('fullscreenchange',layout);
   addEventListener('resize',layout);
   addEventListener('scroll',layout,true);
-  let page=location.href;
-  setInterval(()=>{if(page!==location.href){page=location.href;dismissed=false;for(const p of players.values())p.reset();}layout();},500);
+  let page=route();
+  setInterval(()=>{if(page!==route()){page=route();for(const p of players.values())p.reset();if(topFrame){setVisibility(false);if(globalThis.frames?.length)void relay('overlay-reset');}}layout();},500);
 })();

@@ -66,11 +66,22 @@ jobs:
       - if: steps.media.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: scripts/build-ffmpeg.sh > ffmpeg-build.log || { tail -80 ffmpeg-build.log; exit 1; }
-      - run: python -m pip install yt-dlp==2026.11.23 pyinstaller==6.16.0
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.8
+      - run: |
+          Copy-Item (Get-Command deno.exe).Source build/media/deno.exe
+          foreach ($tool in "ffmpeg","ffprobe") {
+            & "build/media/$tool.exe" -version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - run: python -m pip install "yt-dlp[default]==2026.11.23" pyinstaller==6.16.0
+      - run: python scripts/runtime-licenses.py build/media/Lisanslar
+      - run: Invoke-WebRequest https://raw.githubusercontent.com/denoland/deno/v2.9.8/LICENSE.md -OutFile build/media/Lisanslar/Deno.txt
       - run: python -m compileall -q windows
       - run: node tests/extension.cjs
       - run: node tests/overlay.cjs
-      - run: pyinstaller --noconfirm --onedir --name Kelebek --collect-all yt_dlp --copy-metadata yt-dlp --add-data "extension;extension" --add-data "extension-id.txt;." --add-data "LICENSE;." --add-data "windows/version.txt;." --add-data "build/media;media" windows/kelebek.py
+      - run: pyinstaller --noconfirm --onedir --name Kelebek --collect-all yt_dlp --collect-all yt_dlp_ejs --copy-metadata yt-dlp --add-data "extension;extension" --add-data "extension-id.txt;." --add-data "LICENSE;." --add-data "windows/version.txt;." --add-data "build/media;media" windows/kelebek.py
       - run: python tests/windows-management.py
       - run: python scripts/firefox.py
       - run: |

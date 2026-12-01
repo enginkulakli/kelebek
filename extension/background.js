@@ -1,4 +1,5 @@
 importScripts('source.js');
+installOverlayRelay(chrome);
 const host = 'tr.kelebek.indir';
 const observed = new Map();
 const frameKey = d => d.tabId + ':' + d.frameId;

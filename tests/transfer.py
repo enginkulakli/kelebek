@@ -33,7 +33,9 @@ class Transfer(unittest.TestCase):
                 for name in ['Deneme.mp4','Deneme (1).mp4']:
                     self.assertEqual(run('/test.mp4').returncode,0)
                     self.assertEqual((pathlib.Path(temp)/name).read_bytes(),payload)
-                self.assertNotEqual(run('/yok.mp4').returncode,0)
+                failed=run('/yok.mp4')
+                self.assertNotEqual(failed.returncode,0)
+                self.assertIn('Sunucu medya isteğini reddetti',failed.stderr.decode())
                 self.assertEqual(len(list(pathlib.Path(temp).iterdir())),2)
                 web=run('/watch')
                 self.assertEqual(web.returncode,0,web.stderr.decode())

@@ -61,6 +61,18 @@ with tempfile.TemporaryDirectory() as folder:
                              if "2147483647" in (el.get_attribute("style") or "")),None)
             layer=wait.until(overlay)
             shadow=layer.shadow_root
+            shadow.find_element(By.CSS_SELECTOR,"button[aria-label]").click()
+            wait.until(lambda _: not layer.is_displayed())
+            driver.execute_script("document.getElementById('play').click()")
+            wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR,"html > div"))>=2)
+            assert all(not el.is_displayed() for el in driver.find_elements(By.CSS_SELECTOR,"html > div"))
+            driver.execute_script("history.pushState({}, '', '/sonraki')")
+            wait.until(lambda _: layer.is_displayed())
+            shadow.find_element(By.CSS_SELECTOR,"button[aria-label]").click()
+            driver.refresh()
+            driver.find_element(By.ID,"play").click()
+            layer=wait.until(overlay)
+            shadow=layer.shadow_root
             shadow.find_element(By.CSS_SELECTOR,"section > button").click()
             control=wait.until(lambda _: (el if (el:=shadow.find_element(By.CSS_SELECTOR,"aside button")).is_displayed() else None))
             control.click()
@@ -69,6 +81,7 @@ with tempfile.TemporaryDirectory() as folder:
                 if file.exists():break
                 time.sleep(.2)
             assert file.read_bytes()==payload
+            wait.until(lambda _: not layer.is_displayed())
             print("FIREFOX_NATIVE_DOWNLOAD_OK")
             server.shutdown()
     finally:

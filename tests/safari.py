@@ -33,7 +33,7 @@ def main():
             html="""<!doctype html><meta charset=utf-8><button id=play>Oynat</button><script>
 window.messages=[];window.addEventListener('error',e=>window.messages.push(e.message));window.addEventListener('unhandledrejection',e=>window.messages.push(String(e.reason)));
 window.browser={storage:{local:{get:async d=>typeof d==='string'?{pairKey:'fixture'}:d},onChanged:{addListener(){}}},
-runtime:{onMessage:{addListener(fn){this.fn=fn}},sendMessage(m){return this.onMessage.fn(m,{tab:{url:location.href},url:location.href})},
+runtime:{onMessage:{handlers:[],addListener(fn){this.handlers.push(fn)}},sendMessage(m){for(const fn of this.onMessage.handlers){const r=fn(m,{tab:{url:location.href},url:location.href},()=>{});if(r)return r;}return Promise.resolve()},
 sendNativeMessage:async(id,msg)=>(await fetch('/native',{method:'POST',body:JSON.stringify(msg.request)})).json()}};
 document.querySelector('#play').onclick=()=>{const v=document.createElement('video');v.width=480;v.height=270;v.playsInline=true;v.preload='auto';v.muted=true;v.controls=true;for(const ev of ['loadstart','error','playing','play','stalled'])v.addEventListener(ev,()=>messages.push(ev));document.body.append(v);v.src='/safari-test.mp4';v.load();v.play().catch(e=>messages.push(String(e)))};
 </script><script src=/scripts.js></script>"""

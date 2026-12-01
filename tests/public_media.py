@@ -12,7 +12,7 @@ binary=pathlib.Path("build/root/Kelebek.app/Contents/Resources/yt-dlp/yt-dlp").r
 def attempt(item):
     name, url=item
     with tempfile.TemporaryDirectory() as root:
-        command=[str(binary),"--ignore-config","--no-playlist","--test","--socket-timeout","8","--retries","0",
+        command=[str(binary),"--ignore-config","--no-cache-dir","--no-playlist","--test","--socket-timeout","8","--retries","0",
                  "--print","after_move:filepath","--no-simulate","-f","b[ext=mp4]/b","-o",root+"/video.%(ext)s"]
         command+=["--js-runtimes","deno:"+str(binary.parents[1]/"media/deno"),"--ffmpeg-location",str(binary.parents[1]/"media")]
         try:

@@ -84,3 +84,18 @@
   }
 
 
+
+// Relay only overlay visibility within the sender's tab. The top document holds the
+// state so that replacing an iframe or suspending the background worker preserves it.
+function installOverlayRelay(api) {
+  if (!api.tabs?.sendMessage) return;
+  api.runtime.onMessage.addListener((message, sender, reply) => {
+    if (!sender.tab || !['overlay-read','overlay-hide','overlay-reset'].includes(message.action)) return false;
+    if (message.action==='overlay-reset' && sender.frameId!==0) return false;
+    const read=message.action==='overlay-read';
+    const value={action:read?'overlay-state':message.action==='overlay-hide'?'overlay-hidden':'overlay-visible'};
+    const result=read ? api.tabs.sendMessage(sender.tab.id,value,{frameId:0}) : api.tabs.sendMessage(sender.tab.id,value);
+    Promise.resolve(result).then(reply,()=>reply(undefined));
+    return true;
+  });
+}

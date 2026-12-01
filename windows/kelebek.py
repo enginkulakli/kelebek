@@ -49,7 +49,7 @@ def diagnostic(exc):
         (("drm protected","drm-protected"),"Video DRM ile korunuyor."),
         (("not a bot",),"Site otomatik erişim doğrulaması istiyor."),
         (("sign in","login","cookies","private video","403"),"Site erişimi reddetti veya oturum istiyor."),
-        (("javascript runtime","challenge solving"),"YouTube çözümlemesi için Deno kurulumunu kontrol edin."),
+        (("javascript runtime","challenge solving"),"YouTube JavaScript doğrulaması tamamlanamadı."),
         (("timed out","network","connection"),"Ağ bağlantısı kurulamadı veya süre doldu."),
         (("unsupported url",),"Bu video bağlantısı desteklenmiyor."),
 
@@ -63,7 +63,7 @@ def ffmpeg():
 
 def opts():
     return dict(quiet=True,noplaylist=True,socket_timeout=20,cachedir=False,logtostderr=True,
-                ffmpeg_location=ffmpeg(),concurrent_fragment_downloads=4,js_runtimes={"deno":{}})
+                ffmpeg_location=ffmpeg(),concurrent_fragment_downloads=4,js_runtimes={"deno":{"path":str(ROOT/"media"/"deno.exe")}} if (ROOT/"media"/"deno.exe").exists() else {"deno":{}})
 
 def probe(value):
     with YoutubeDL(opts()) as ydl:
@@ -283,7 +283,7 @@ def transfer_worker(job):
                  continuedl=True,progress_hooks=[progress],windowsfilenames=True)
     with YoutubeDL(options) as ydl:
         check_resume(ydl,job,directory)
-        if ydl.download([url(job["url"])]):raise ValueError("İndirme kesildi. Kısmi dosya korundu.")
+        if ydl.download([url(job["url"])]):raise ValueError("İndirme motoru dosyayı tamamlayamadı.")
     products=[p for p in directory.glob("video.*") if p.stem=="video" and p.suffix not in (".part",".ytdl")]
     if len(products)!=1:raise ValueError("Tamamlanan dosya belirlenemedi.")
     stem=re.sub(r'[<>:"/\\|?*%\x00-\x1f]',"_",job["title"]).strip(". ")[:90] or "Video"
@@ -492,7 +492,10 @@ def gui(ready=None,open_explorer=subprocess.Popen):
                 if action=="done":
                     active.pop(key,None)
                     receipt=DATA/"Sonuclar"/(key+".json")
-                    if receipt.is_file():job.update(output=json.loads(receipt.read_text(encoding="utf8")),status="Tamamlandı",detail="%100")
+                    if receipt.is_file():
+                        job.update(output=json.loads(receipt.read_text(encoding="utf8")),status="Tamamlandı",detail="%100",completedAt=time.time())
+                        try:job["size"]=Path(job["output"]["path"]).stat().st_size
+                        except OSError:pass
                     elif job["status"]=="Durduruluyor":job.update(status="Duraklatıldı",detail="Kısmi dosya korundu.")
                     else:job.update(status="Yarım Kaldı" if job["status"]=="İndiriliyor" else "Hata",detail=result)
                     changed=True
@@ -512,12 +515,12 @@ def gui(ready=None,open_explorer=subprocess.Popen):
             detail=job["detail"]
             title=job["title"]
             if done and job.get("output"):
-                file=Path(job["output"]["path"])
-                title=file.name
-                try:
-                    stat=file.stat()
-                    detail=f"{stat.st_size/1e6:.2f} MB · "+time.strftime("%d.%m.%Y %H:%M",time.localtime(stat.st_mtime))
-                except OSError:pass
+                title=Path(job["output"]["path"]).name
+                date=job.get("completedAt") or job["output"].get("created",0)/1e9
+                parts=[]
+                if "size" in job:parts.append(f"{job['size']/1e6:.2f} MB")
+                if date:parts.append(time.strftime("%d.%m.%Y %H:%M",time.localtime(date)))
+                detail=" · ".join(parts) or detail
             values=(job["quality"],job["status"],detail)
             if tree.exists(job["id"]):tree.item(job["id"],values=values)
             else:tree.insert("","end",iid=job["id"],text=title,values=values)

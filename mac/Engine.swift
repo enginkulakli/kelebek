@@ -94,6 +94,9 @@ func run(_ path:String,_ args:[String],extractor:Bool=false) throws -> Data {
         if !detail.isEmpty{logDetail(URL(fileURLWithPath:path).lastPathComponent,detail)}
         throw Problem("Kaynağa erişilemedi. Ağ veya kaynak yanıtını kontrol edin.")
     }
+    if extractor,let warnings=try? String(contentsOf:errorURL,encoding:.utf8),!warnings.isEmpty {
+        logDetail("yt-dlp",warnings)
+    }
     return data
 }
 // Test executables live next to the staged app. Installed applications only use their own resources.
@@ -112,7 +115,8 @@ func toolPath(_ name:String)->String? {
     return fm.isExecutableFile(atPath:path) ? path : nil
 }
 func ffmpeg()->String? {toolPath("ffmpeg")}
-let common=["--ignore-config","--no-playlist","--socket-timeout","20","--retries","2"]
+let common=["--ignore-config","--no-cache-dir","--no-playlist","--socket-timeout","20","--retries","2"]
+    + (ffmpeg().map{["--ffmpeg-location",$0]} ?? [])
     + (toolPath("deno").map{["--js-runtimes","deno:"+$0]} ?? [])
 func direct(_ u:URL)->Bool {["mp4","webm"].contains(u.pathExtension.lowercased())}
 func validID(_ s:String)->Bool {s.range(of:#"\A[A-Za-z0-9_.-]{1,100}(\+[A-Za-z0-9_.-]{1,100})?\z"#,options:.regularExpression) != nil}
@@ -179,6 +183,14 @@ final class TransferControl {
     }
 }
 func workDirectory(_ job:Job,_ folder:URL)->URL{folder.appendingPathComponent(".kelebek-"+job.id.uuidString)}
+func hasPartialTransfer(_ job:Job,_ folder:URL)->Bool {
+    let dir=workDirectory(job,folder)
+    let files=(try? fm.contentsOfDirectory(at:dir,includingPropertiesForKeys:[.fileSizeKey])) ?? []
+    return files.contains { file in
+        let payload=file.lastPathComponent=="veri" || file.lastPathComponent.hasPrefix("video.")
+        return payload && ((try? file.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0)>0
+    }
+}
 func partialDirectory(_ job:Job,_ folder:URL,create:Bool)throws -> URL? {
     let dir=workDirectory(job,folder), marker=dir.appendingPathComponent(".sahip")
     if !fm.fileExists(atPath:dir.path){
@@ -288,7 +300,7 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
             let bytes=(try? tmp.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0
             let speed=Double(max(0,bytes-existing))/max(0.1,Date().timeIntervalSince(start))
             let eta=total.flatMap{speed>0 ? Int(max(0,$0-Double(bytes))/speed):nil}
-            progress(total.map{$0>0 ? min(0.99,Double(bytes)/$0):0} ?? 0,String(format:"%.1f MB · %.1f KB/sn",Double(bytes)/1e6,speed/1000)+(eta.map{" · "+String($0)+" sn"} ?? ""))
+            if bytes>existing {progress(total.map{$0>0 ? min(0.99,Double(bytes)/$0):0} ?? 0,String(format:"%.1f MB · %.1f KB/sn",Double(bytes)/1e6,speed/1000)+(eta.map{" · "+String($0)+" sn"} ?? ""))}
             Thread.sleep(forTimeInterval:0.12)
         }
         p.waitUntilExit();try control.check()
@@ -311,8 +323,7 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
         try control.check()
         let p=Process(),pipe=Pipe()
         p.executableURL=URL(fileURLWithPath:try engine())
-        var args=common+["-f",job.format,"--newline","--no-color","--progress","--progress-template","download:K|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s","--concurrent-fragments","4","--print","after_move:KELEBEK_PATH:%(filepath)s","-P",work.path,"-o","video.%(ext)s"]
-        if let f=ffmpeg(){args+=["--ffmpeg-location",f]}
+        let args=common+["-f",job.format,"--newline","--no-color","--progress","--progress-template","download:K|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s","--concurrent-fragments","4","--print","after_move:KELEBEK_PATH:%(filepath)s","-P",work.path,"-o","video.%(ext)s"]
         p.arguments=args+["--",u.absoluteString];p.standardOutput=pipe;p.standardError=pipe;p.standardInput=lease.file;try control.start(p)
         var buffer=Data()
         var diagnostic=""

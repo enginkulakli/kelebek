@@ -150,10 +150,11 @@ class Store: ObservableObject {
                     self.active.removeValue(forKey:job.id)
                     if let i=self.jobs.firstIndex(where:{$0.id==job.id}){
                         self.jobs[i].output=output
-                        self.jobs[i].status=wasPaused ? "Duraklatıldı" : result==nil ? "Tamamlananlar":(self.jobs[i].fraction>0 || ((try? fm.contentsOfDirectory(atPath:workDirectory(job,folder).path)) ?? []).contains(where:{$0=="veri" || $0.hasSuffix(".part")}) ? "Yarım Kaldı":"Hata")
+                        self.jobs[i].status=wasPaused ? "Duraklatıldı" : result==nil ? "Tamamlananlar":(hasPartialTransfer(job,folder) ? "Yarım Kaldı":"Hata")
+                        if output != nil {self.jobs[i].fraction=1;self.jobs[i].completedAt=Date()}
                         self.jobs[i].detail=result ?? (wasPaused ? "Kısmi dosya korundu." : "Tamamlandı")
                     }
-                    if output != nil,let i=self.jobs.firstIndex(where:{$0.id==job.id}){self.jobs[i].fraction=1;self.jobs[i].completedAt=Date()}
+
                     if let files=self.pendingDelete.removeValue(forKey:job.id){self.erase(job.id,files:files)}
                     self.persist()
                     if self.quitting && self.active.isEmpty {NSApp.reply(toApplicationShouldTerminate:true)}
