@@ -1,8 +1,8 @@
-# Kelebek 🦋 · v0.2.0
+# Kelebek 🦋 · macOS v0.2.1 / Windows v0.2.0
 
 Türkçe masaüstü video indiricisi. Bu sürümün geliştirme dalı `feature/v0.2.0`. Önceki sürüm [v0.1.0 dalında](https://github.com/enginkulakli/kelebek/tree/feature/v0.1.0) bulunur.
 
-**Kurulum:** [macOS Apple Silicon PKG](https://github.com/enginkulakli/kelebek/actions/runs/46644620437/artifacts/15486677716) · [Windows x64 EXE](https://github.com/enginkulakli/kelebek/actions/runs/46644620437/artifacts/15486437873) · [Chrome eklentisi](https://github.com/enginkulakli/kelebek/actions/runs/46644620437/artifacts/15486642552). GitHub artifact ZIP’ini açın. Safari uzantısı Mac PKG’ye dahildir.
+**Kurulum:** [macOS Apple Silicon PKG](https://github.com/enginkulakli/kelebek/actions/runs/46699423709/artifacts/15514394845) · [Windows x64 EXE](https://github.com/enginkulakli/kelebek/actions/runs/46644620437/artifacts/15486437873) · [Chrome eklentisi](https://github.com/enginkulakli/kelebek/actions/runs/46644620437/artifacts/15486642552). GitHub artifact ZIP’ini açın. Safari uzantısı Mac PKG’ye dahildir.
 
 ## İndirmeleri yönetme
 
@@ -29,15 +29,27 @@ Kelebek’te **Ayarlar → Chrome eklenti klasörünü göster**, ardından Chro
 
 Safari JavaScript’i yalnızca kendi yerel uzantı işleyicisine Native Messaging ile ulaşır. İşleyici 127.0.0.1:49736 üzerinden masaüstüne bağlanır. İletiler eşleştirme anahtarıyla ChaCha20-Poly1305 kullanılarak şifrelenir ve doğrulanır; yeniden oynatılan istekler reddedilir. Eşleştirme anahtarını kimseyle paylaşmayın. Masaüstünde Safari eşleştirmesi açılıncaya kadar bağlantı noktası dinlenmez. Chrome kendi sabit kimlikli Native Messaging kanalını kullanır.
 
+### Safari uzantısı görünmüyorsa
+
+Kelebek’te **Ayarlar → Safari uzantı durumunu denetle** seçeneği, SafariServices’in kendi sonucunu ve varsa hata kodunu gösterir. Terminalde aynı tanı için `/Applications/Kelebek.app/Contents/MacOS/Kelebek --safari-status` komutunu çalıştırabilirsiniz. `pluginkit` kaydı macOS’un paketi bulduğunu, `codesign --verify` ise imzanın bütünlüğünü gösterir. Ad hoc paket Safari’nin imzasız uzantı iznine tabidir. Bu izin Safari tamamen kapatıldığında sıfırlanır.
+
+0.2.1, Safari uzantısı için Apple şablonundaki Swift modül nitelikli giriş sınıfını kullanır, uygulama ile uzantının yapı numarasını birlikte artırır ve kurulumu `/Applications` konumuna sabitler. Apple’ın paketleyicisi mevcut Manifest V2’yi kabul etti. Chrome manifestinde veya tarayıcı mesajlaşma protokolünde değişiklik yok.
+
+Geliştirici ayarı olmadan dağıtılacak paket için aynı Apple takımına ait **Developer ID Application** ve **Developer ID Installer** kimlikleri ile `notarytool` anahtar zinciri profili gerekir. İmzalama makinesinde `KELEBEK_SIGN_ID`, `KELEBEK_INSTALLER_ID` ve `KELEBEK_NOTARY_PROFILE` ortam değişkenlerini ayarlayıp `scripts/package-mac.sh` çalıştırın. Bu yol uzantı ve uygulamayı Hardened Runtime ile imzalar, PKG’yi imzalar ve noter onayını pakete iliştirir. GitHub’ın varsayılan test paketi ad hoc imzalıdır.
+
 ### Ücretsiz Apple hesabı ve yerel derleme
 
 - Kişisel Mac’te geliştirici testi için ücretli üyelik gerekmez. Bu pakette App Groups ve ücretli takım sertifikası kullanılmaz. Safari geliştirme ayarıyla ad hoc test yapılabilir.
-- Yerelde Xcode’u açıp ilk kurulumu tamamlayın. Proje klasöründe `xcrun --find swiftc`, ardından `bash scripts/package-mac.sh` çalıştırın. Çıktı `build/Kelebek-0.2.0-macOS-arm64.pkg`. Uyumlu bir Apple Development kimliğiniz varsa `KELEBEK_SIGN_ID` ile seçebilirsiniz. Personal Team hesabı App Store, TestFlight, Developer ID genel dağıtımı ve noter onayı yetkisi sağlamaz.
+- Yerelde Xcode’u açıp ilk kurulumu tamamlayın. Proje klasöründe `xcrun --find swiftc`, ardından `bash scripts/package-mac.sh` çalıştırın. Çıktı `build/Kelebek-0.2.1-macOS-arm64.pkg`. Uyumlu bir Apple Development kimliğiniz varsa `KELEBEK_SIGN_ID` ile seçebilirsiniz. Personal Team hesabı App Store, TestFlight, Developer ID genel dağıtımı ve noter onayı yetkisi sağlamaz.
 - Apple kaynakları: [Safari’de yerel geliştirme ve imzasız uzantı ayarı](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension) · [Safari yerel mesajlaşması](https://developer.apple.com/documentation/safariservices/messaging-between-the-app-and-javascript-in-a-safari-web-extension) · [Dağıtım](https://developer.apple.com/documentation/safariservices/distributing-your-safari-web-extension) · [Hesap ve üyelik](https://developer.apple.com/support/compare-memberships/).
 
 ## Lisanslar
 
 Youwee’nin MIT lisanslı site eşleştirme ve adres normalleştirme kodları kullanılmıştır; telif bildirimi ve MIT lisansı projede ve eklentide bulunur. Youwee kurulumu gerekmez. yt-dlp kaynak kodu Unlicense ile yayımlanır; dağıtılmış ikililer üçüncü taraf bileşenler içerir. FFmpeg ayrı kurulumdan çağrılır. [Youwee kaynak sürümü](https://github.com/vanloctech/youwee/tree/5fed7acda9c15795224de95582fc2ccd20e91b65) · [yt-dlp lisansları](https://github.com/yt-dlp/yt-dlp#license) · [FFmpeg lisansları](https://ffmpeg.org/legal.html).
+
+## macOS v0.2.1 Safari doğrulaması
+
+[Paket ve GitHub Actions](https://github.com/enginkulakli/kelebek/actions/runs/46699423709) koşusunda PKG’den çıkarılan uzantıyı Apple WebKit Manifest V2 olarak kabul etti. İmzasız geliştirici paketiyle SafariServices sorgusu `SFErrorDomain 1` döndürdü. Bu hata tek başına Safari’nin reddetme gerekçesini belirtmez. Safari WebDriver oturumu açılamadı; görüntü üstü düğme ve indirme zinciri WebKit ile geçti. Safari ayarlarında etkinleştirme ve Developer ID imzalı paketin Safari’de görünmesi doğrulanmadı.
 
 ## v0.2.0 test raporu
 
