@@ -49,3 +49,17 @@ jobs:
       - run: python -m pip install playwright==1.55.0
       - run: python -m playwright install chromium
       - run: python tests/chrome.py
+  safari:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: scripts/package-mac.sh
+      - run: swiftc -swift-version 5 -parse-as-library safari/{Channel,Handler}.swift tests/safari-client.swift -o build/safari-client
+      - run: python -m pip install playwright==1.55.0 imageio-ffmpeg==0.6.0 selenium==4.35.0
+      - run: python -m playwright install webkit
+      - run: sudo safaridriver --enable || true
+      - run: python tests/safari.py

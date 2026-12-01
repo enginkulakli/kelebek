@@ -9,6 +9,9 @@ final class SafariWebExtensionHandler:NSObject,NSExtensionRequestHandling {
             result.userInfo=[SFExtensionMessageKey:value]
             context.completeRequest(returningItems:[result],completionHandler:nil)
         }
+        Self.receive(envelope,reply:reply)
+    }
+    static func receive(_ envelope:[String:Any]?,reply:@escaping ([String:Any])->Void){
         guard let key=envelope?["key"] as? String,let body=envelope?["request"] as? [String:Any] else{reply(["error":"Geçersiz Safari isteği."]);return}
         SafariChannel.request(body,secret:key,done:reply)
     }
