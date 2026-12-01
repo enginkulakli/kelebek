@@ -62,7 +62,7 @@
             const value=await chrome.runtime.sendMessage({action:'status',jobId:r.jobId});
             if(current!==sequence)return;
             if(value?.status){
-              note.textContent=value.status+(value.detail?' · '+value.detail:'');
+              note.textContent=value.status+(typeof value.progress==='number' && value.status==='Devam Edenler'?' · %'+Math.round(value.progress*100):'')+(value.detail?' · '+value.detail:'');
               if(!['Tamamlananlar','Tamamlandı','Yarım Kaldı','Duraklatıldı'].includes(value.status))setTimeout(track,2500);
             }else if(value?.error)note.textContent=value.error;
           }catch{if(current===sequence)note.textContent='Kelebek bağlantısı kesildi.';}

@@ -106,6 +106,7 @@ def handle(msg):
         raise ValueError("Bilinmeyen işlem.")
     job=ticket(msg)
     if msg.get("jobId"):job["id"]=uuid.UUID(msg["jobId"]).hex
+    job["deadline"]=time.time()+7
     existing=find_job(job["id"])
     if existing:return dict(ok=True,jobId=job["id"],status=existing["status"])
     write(INBOX/(job["id"]+".json"),job)
@@ -307,7 +308,10 @@ def gui(ready=None,open_explorer=subprocess.Popen):
     except OSError as e:diagnostic(e)
     INBOX.mkdir(parents=True,exist_ok=True)
     history=DATA/"gecmis.json"
-    jobs=json.loads(history.read_text(encoding="utf8")) if history.exists() else []
+    history_issue=False
+    try:jobs=read_jobs()
+    except (OSError,ValueError) as e:
+        diagnostic(e);jobs=[];history_issue=True
     for job in jobs:
         if job["status"] in ("İndiriliyor","Durduruluyor","Hata"):
             job.update(status="Yarım Kaldı",detail="Kısmi veri korundu.")
@@ -318,7 +322,7 @@ def gui(ready=None,open_explorer=subprocess.Popen):
     settings=DATA/"ayarlar.json"
     prefs=json.loads(settings.read_text(encoding="utf8")) if settings.exists() else {}
     folder=tk.StringVar(value=prefs.get("klasor",str(Path.home()/"Downloads")))
-    text=tk.StringVar(); status=tk.StringVar(); labels=[]; active={}; deletion={}; closing=False
+    text=tk.StringVar(); status=tk.StringVar(value="İndirme geçmişi okunamadı. Mevcut kayıt dosyası korundu." if history_issue else ""); labels=[]; active={}; deletion={}; closing=False
     version=(ROOT/"version.txt").read_text().strip() if (ROOT/"version.txt").exists() else "Geliştirme"
     ttk.Label(window,text="Kelebek v"+version if version!="Geliştirme" else "Kelebek · Geliştirme").pack(side="bottom",anchor="w",padx=14,pady=6)
     tabs=ttk.Notebook(window);tabs.pack(fill="both",expand=True)
@@ -343,7 +347,7 @@ def gui(ready=None,open_explorer=subprocess.Popen):
         labels.clear();quality.set("");quality["values"]=()
     text.trace_add("write",invalidate)
     def enqueue():
-        if quality.current()<0:return
+        if history_issue or quality.current()<0:return
         fmt=labels[quality.current()]
         job=ticket(dict(url=text.get().strip(),format=fmt["id"],quality=fmt["label"],title=name.get()))
         write(INBOX/(job["id"]+".json"),job);tabs.select(listing)
@@ -446,11 +450,17 @@ def gui(ready=None,open_explorer=subprocess.Popen):
         if not active:window.destroy()
     window.protocol("WM_DELETE_WINDOW",close)
     def tick():
+        if history_issue:return
         changed=False
         for file in sorted(INBOX.glob("*.json")):
-            job=json.loads(file.read_text(encoding="utf8"))
-            if all(j["id"]!=job["id"] for j in jobs):jobs.append(job)
-            write(history,jobs);file.unlink()
+            try:
+                job=json.loads(file.read_text(encoding="utf8"))
+                if job.pop("deadline",time.time()+1)<time.time():file.unlink();continue
+                if all(j["id"]!=job["id"] for j in jobs):
+                    write(history,jobs+[job]);jobs.append(job)
+                file.unlink()
+            except (ValueError,OSError) as e:
+                diagnostic(e);status.set("Tarayıcı görevi kaydedilemedi.")
         while not events.empty():
             action,key,result=events.get_nowait()
             if action=="formats" and key==text.get().strip():

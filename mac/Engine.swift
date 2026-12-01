@@ -107,9 +107,13 @@ func engine() throws -> String {
     } catch {throw Problem("İndirme motoru kurulamadı. İlk kullanım için GitHub bağlantısını kontrol edin.")}
     return file.path
 }
-func ffmpeg()->String? {["/opt/homebrew/bin/ffmpeg","/usr/local/bin/ffmpeg"].first{fm.isExecutableFile(atPath:$0)}}
+func toolPath(_ name:String)->String? {
+    let path=ProcessInfo.processInfo.environment["PATH"]?.split(separator:":").map(String.init) ?? []
+    return (["/opt/homebrew/bin","/usr/local/bin"]+path).filter{$0.hasPrefix("/")}.map{$0+"/"+name}.first{fm.isExecutableFile(atPath:$0)}
+}
+func ffmpeg()->String? {toolPath("ffmpeg")}
 let common=["--ignore-config","--no-playlist","--socket-timeout","20","--retries","2"]
-    + (["/opt/homebrew/bin/deno","/usr/local/bin/deno"].first{fm.isExecutableFile(atPath:$0)}.map{["--js-runtimes","deno:"+$0]} ?? [])
+    + (toolPath("deno").map{["--js-runtimes","deno:"+$0]} ?? [])
 func direct(_ u:URL)->Bool {["mp4","webm"].contains(u.pathExtension.lowercased())}
 func validID(_ s:String)->Bool {s.range(of:#"\A[A-Za-z0-9_.-]{1,100}(\+[A-Za-z0-9_.-]{1,100})?\z"#,options:.regularExpression) != nil}
 struct Info {let title:String;let formats:[Format];let thumbnail:String?}
@@ -127,6 +131,7 @@ func probe(_ u:URL)throws ->Info {
         let h=(r["height"] as? Int).map{String($0)+"p"} ?? "Özgün"
         return Format(id:id,label:h+" · "+((r["ext"] as? String) ?? "video").uppercased()+" · "+id)
     }
+    if rows.isEmpty && (item["formats"] as? [[String:Any]])?.contains(where:{($0["has_drm"] as? Bool)==true})==true{throw Problem("Video DRM ile korunuyor.")}
     guard !formats.isEmpty else{throw Problem("İndirilebilir format bulunamadı. Ayrı ses ve video akışları için FFmpeg kurulumunu kontrol edin.")}
     return Info(title:item["title"] as? String ?? "Video",formats:formats,thumbnail:item["thumbnail"] as? String)
 }

@@ -1,4 +1,5 @@
 const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
+let accepted=false;
 const listeners={}, replies=[], button={}, submit={}, panel={hidden:true}, note={};
 const select={replaceChildren(...items){this.value=items[0].id;this.selectedOptions=[{text:items[0].label}]}};
 const parent={append(root){root.parentNode=this;this.root=root}};
@@ -10,7 +11,7 @@ class Video {
 }
 const ctx=vm.createContext({crypto:require('node:crypto').webcrypto,setTimeout(){},URL,Map,WeakSet,Date,HTMLVideoElement:Video,document:doc,location:{href:'https://site.test/a'},innerWidth:900,innerHeight:600,addEventListener(){},setInterval(){},Option:class{constructor(label,id){Object.assign(this,{label,id})}},chrome:{
   storage:{local:{get:async p=>p},onChanged:{addListener(){}}},
-  runtime:{async sendMessage(m){replies.push(m);return m.action==='sources'?[]:m.action==='probe'?{title:'Deneme',formats:[{id:'best',label:'Özgün · MP4'}]}:{ok:true,jobId:'fixture'}}}
+  runtime:{async sendMessage(m){replies.push(m);return m.action==='sources'?[]:m.action==='probe'?{title:'Deneme',formats:[{id:'best',label:'Özgün · MP4'}]}:{ok:true,jobId:accepted?'fixture':undefined}}}
 }});
 for(const f of ['source','content'])vm.runInContext(fs.readFileSync('extension/'+f+'.js','utf8'),ctx);
 (async()=>{
@@ -23,6 +24,10 @@ for(const f of ['source','content'])vm.runInContext(fs.readFileSync('extension/'
   await submit.onclick({isTrusted:true});
   assert.equal(replies.at(-1).action,'enqueue');
   assert.equal(replies.at(-1).url,'https://media.test/deneme.mp4');
+  assert.match(note.textContent,/onaylamadı/);
+  accepted=true;
+  await submit.onclick({isTrusted:true});
+  assert.equal(replies.at(-1).jobId,replies.at(-2).jobId);
   assert.match(note.textContent,/kuyruğuna/);
   console.log('Sentetik dinamik HTML5 oynatıcı, düğme, kalite seçimi ve kuyruğa gönderme geçti.');
 })().catch(e=>{console.error(e);process.exit(1)});

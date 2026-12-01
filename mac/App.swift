@@ -14,6 +14,7 @@ class Store: ObservableObject {
     private var historyWritable=true
     private var nextSafariRetry=Date.distantPast
     var active=[UUID:TransferControl]()
+    private var lastProgressWrite=Date.distantPast
     var quitting=false
     private var pendingDelete=[UUID:Bool]()
     var safari:SafariBridge?
@@ -107,7 +108,7 @@ class Store: ObservableObject {
                 url=try legacyFile(job,defaultFolder:fm.urls(for:.downloadsDirectory,in:.userDomainMask)[0])
             }
             select([url])
-        }catch{warning=(error as? Problem)?.message ?? "Dosya taşınmış veya silinmiş."}
+        }catch{logFailure("Finder seçimi",error);warning=(error as? Problem)?.message ?? "Dosya taşınmış veya silinmiş."}
     }
     func browserTick(){
         guard !quitting else{return}
@@ -140,7 +141,9 @@ class Store: ObservableObject {
                 var saved:SavedFile?
                 var paused=false
                 do {saved=try download(job,folder:folder,control:control){value,detail in DispatchQueue.main.async{
-                    if let i=self.jobs.firstIndex(where:{$0.id==job.id}){self.jobs[i].fraction=value;self.jobs[i].detail=detail}
+                    if let i=self.jobs.firstIndex(where:{$0.id==job.id}){self.jobs[i].fraction=value;self.jobs[i].detail=detail
+                        if self.lastProgressWrite.timeIntervalSinceNow < -2 {self.lastProgressWrite=Date();self.persist()}
+                    }
                 }}} catch is Paused {paused=true} catch {errorText=(error as? Problem)?.message ?? "Dosya kaydedilemedi. Klasör erişimini kontrol edin."}
                 let result=errorText, output=saved, wasPaused=paused
                 DispatchQueue.main.async{
