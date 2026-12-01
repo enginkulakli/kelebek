@@ -139,6 +139,30 @@ private func validator(_ h:[String:String])->String? {
     if let e=h["etag"],e.hasPrefix("\""){return e}
     return h["last-modified"]
 }
+private func checkExtractorResume(_ work:URL, _ url:URL, _ format:String)throws {
+    let files=try fm.contentsOfDirectory(at:work,includingPropertiesForKeys:nil)
+    let partials=files.filter{$0.pathExtension=="part"}
+    guard !partials.isEmpty,!files.contains(where:{$0.pathExtension=="ytdl"}) else{return}
+    let data=try run(try engine(),common+["-J","-f",format,"--",url.absoluteString])
+    guard let info=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw Problem("Kaynak doğrulanamadı.")}
+    let formats=info["requested_formats"] as? [[String:Any]] ?? [info]
+    for part in partials {
+        let size=try part.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
+        if size==0{continue}
+        let begin=max(0,size-4096),reason=Problem("Kaynak kısmi dosyayı doğrulamadı. Yeniden Başlat seçeneğini kullanın.")
+        let matches=formats.filter{formats.count==1 || part.lastPathComponent.contains(".f"+($0["format_id"] as? String ?? "")+".")}
+        guard matches.count==1,let media=matches[0]["url"] as? String,let link=try? checked(media) else{throw reason}
+        let response=work.appendingPathComponent("aralik-yaniti")
+        var args=["-fsSL","--proto","=http,https","--proto-redir","=http,https","--max-time","20","--max-filesize","4096","-D",response.path,"-r","\(begin)-\(size-1)"]
+        for (k,v) in matches[0]["http_headers"] as? [String:String] ?? [:] where !k.contains("\n") && !v.contains("\n") && !v.contains("\r"){args+=["-H",k+": "+v]}
+        guard let tail=try? run("/usr/bin/curl",args+["--",link.absoluteString]),
+              let raw=try? String(contentsOf:response,encoding:.isoLatin1),
+              headers(raw)["content-range"]?.lowercased().hasPrefix("bytes \(begin)-\(size-1)/")==true else{throw reason}
+        let file=try FileHandle(forReadingFrom:part);defer{try? file.close()}
+        try file.seek(toOffset:UInt64(begin))
+        guard tail==file.readDataToEndOfFile() else{throw reason}
+    }
+}
 @discardableResult
 func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),progress:@escaping(Double,String)->Void)throws -> SavedFile {
     let u=try checked(job.url)
@@ -150,7 +174,7 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
     if direct(u) {
         let tmp=work.appendingPathComponent("veri"), headFile=work.appendingPathComponent("yanit")
         let meta=work.appendingPathComponent("dogrulama")
-        let prior=validator(headers((try? String(contentsOf:headFile,encoding:.isoLatin1)) ?? "")) ?? (try? String(contentsOf:meta,encoding:.utf8))
+        let prior=(try? String(contentsOf:meta,encoding:.utf8)) ?? validator(headers((try? String(contentsOf:headFile,encoding:.isoLatin1)) ?? ""))
         let h=try? run("/usr/bin/curl",["-fsIL","--max-time","8","--proto","=http,https","--proto-redir","=http,https","--",u.absoluteString])
         let current=headers(String(decoding:h ?? Data(),as:UTF8.self))
         let total=current["content-length"].flatMap(Double.init)
@@ -182,6 +206,8 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
         }
         output=try place(tmp,folder,name,u.pathExtension.lowercased())
     } else {
+        try checkExtractorResume(work,u,job.format)
+        try control.check()
         let p=Process(),pipe=Pipe()
         p.executableURL=URL(fileURLWithPath:try engine())
         var args=common+["-f",job.format,"--newline","--no-color","--progress","--progress-template","download:K|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s","--concurrent-fragments","4","-P",work.path,"-o","video.%(ext)s"]

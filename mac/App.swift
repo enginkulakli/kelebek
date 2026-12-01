@@ -23,15 +23,17 @@ class Store: ObservableObject {
         }catch{warning="Safari bağlantısı başlatılamadı."}
     }
     var timer:Timer?
-    let state=support.appendingPathComponent("indirilenler.json")
-    init(){
+    let state:URL
+    let incoming:URL
+    init(root:URL=support, integrate:Bool=true){
+        state=root.appendingPathComponent("indirilenler.json");incoming=root.appendingPathComponent("Gelen")
         do {
-            try mkdir(inbox)
+            try mkdir(incoming)
             if fm.fileExists(atPath:state.path){jobs=try JSONDecoder().decode([Job].self,from:Data(contentsOf:state))}
             for i in jobs.indices where ["Devam Edenler","Durduruluyor","Hata"].contains(jobs[i].status) {jobs[i].status="Yarım Kaldı";jobs[i].detail="Devam ettirebilir veya yeniden başlatabilirsiniz."}
-            try register()
-            if UserDefaults.standard.string(forKey:"safariKey") != nil{enableSafari(copy:false)}
+            if integrate {try register();if UserDefaults.standard.string(forKey:"safariKey") != nil{enableSafari(copy:false)}}
         } catch {warning="Ayarlar veya tarayıcı bağlantısı yüklenemedi."}
+        guard integrate else{return}
         timer=Timer.scheduledTimer(withTimeInterval:1,repeats:true){[weak self] _ in self?.tick()}
     }
     func save() throws {try JSONEncoder().encode(jobs).write(to:state,options:.atomic)}
@@ -65,7 +67,7 @@ class Store: ObservableObject {
     func stopAll(){quitting=true;for id in Array(active.keys){pause(id)}}
     func tick(){
         guard !quitting else{return}
-        for file in (try? fm.contentsOfDirectory(at:inbox,includingPropertiesForKeys:nil)) ?? [] where file.pathExtension=="json" {
+        for file in (try? fm.contentsOfDirectory(at:incoming,includingPropertiesForKeys:nil)) ?? [] where file.pathExtension=="json" {
             do{
                 let job=try JSONDecoder().decode(Job.self,from:Data(contentsOf:file))
                 if !jobs.contains(where:{$0.id==job.id}){jobs.insert(job,at:0)}

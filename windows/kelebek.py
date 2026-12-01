@@ -10,6 +10,9 @@ import struct
 import subprocess
 import sys
 import threading
+import time
+import hashlib
+from urllib.request import Request, urlopen
 import uuid
 from urllib.parse import urlsplit
 
@@ -102,9 +105,88 @@ def register():
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER,"Software\\"+browser+"\\NativeMessagingHosts\\"+HOST) as key:
             winreg.SetValueEx(key,"",0,winreg.REG_SZ,str(manifest))
 
+def jobdir(job, create=False):
+    directory=Path(job["folder"])/(".kelebek-"+uuid.UUID(job["id"]).hex)
+    marker=directory/".sahip"
+    if not directory.exists():
+        if not create:return None
+        directory.mkdir(parents=True)
+        marker.write_text(job["id"])
+    if directory.is_symlink() or getattr(directory,"is_junction",lambda:False)() or marker.read_text()!=job["id"]:
+        raise ValueError("Kısmi dosya klasörü doğrulanamadı.")
+    return directory
+
+def identity(path):
+    st=path.stat()
+    return dict(path=str(path),inode=st.st_ino,device=st.st_dev,created=st.st_ctime_ns)
+
+def saved_path(job):
+    record=job.get("output")
+    if not record:raise ValueError("Bu eski kayıtta dosya yolu saklanmamış.")
+    path=Path(record["path"])
+    if not path.is_file() or identity(path)!=record:raise ValueError("Dosya taşınmış, silinmiş veya değiştirilmiş.")
+    return path
+
+def erase_files(job):
+    if job.get("output") and Path(job["output"]["path"]).exists():
+        saved_path(job).unlink()
+    if job.get("folder"):
+        directory=jobdir(job)
+        if directory:shutil.rmtree(directory)
+
+def check_resume(ydl, job, directory):
+    partials=list(directory.glob("*.part"))
+    if not partials or list(directory.glob("*.ytdl")):return
+    info=ydl.extract_info(url(job["url"]),download=False)
+    formats=info.get("requested_formats") or [info]
+    for part in partials:
+        length=part.stat().st_size
+        if not length:continue
+        candidates=[f for f in formats if len(formats)==1 or ".f"+str(f.get("format_id"))+"." in part.name]
+        msg="Kaynak devam isteğini doğrulamadı. Kısmi dosya korundu. Yeniden Başlat seçeneğini kullanın."
+        if len(candidates)!=1:raise ValueError(msg)
+        f=candidates[0];begin=max(0,length-4096)
+        if not str(f.get("url","")).startswith(("http://","https://")):raise ValueError(msg)
+        headers=dict(f.get("http_headers") or {});headers["Range"]=f"bytes={begin}-{length-1}"
+        try:
+            with urlopen(Request(f["url"],headers=headers),timeout=20) as r, part.open("rb") as local:
+                local.seek(begin)
+                if r.status!=206 or not r.headers.get("Content-Range","").startswith(f"bytes {begin}-{length-1}/") or r.read(length-begin)!=local.read():raise ValueError(msg)
+        except Exception as exc:raise ValueError(msg) from exc
+
+def transfer_worker(job):
+    def emit(**value):
+        print(json.dumps(value),flush=True)
+    def progress(d):
+        total=d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+        done=d.get("downloaded_bytes") or 0
+        value=f"%{done*100/total:.0f}" if total else f"{done/1e6:.1f} MB"
+        if d.get("speed"):value+=f" · {d['speed']/1000:.0f} KB/sn"
+        if d.get("eta") is not None:value+=f" · {d['eta']} sn"
+        emit(progress=value)
+    directory=jobdir(job,True)
+    options=dict(opts(),format=job["format"],paths={"home":str(directory)},outtmpl="video.%(ext)s",
+                 continuedl=True,progress_hooks=[progress],windowsfilenames=True)
+    with YoutubeDL(options) as ydl:
+        check_resume(ydl,job,directory)
+        if ydl.download([url(job["url"])]):raise ValueError("İndirme kesildi. Kısmi dosya korundu.")
+    products=[p for p in directory.glob("video.*") if p.stem=="video" and p.suffix not in (".part",".ytdl")]
+    if len(products)!=1:raise ValueError("Tamamlanan dosya belirlenemedi.")
+    stem=re.sub(r'[<>:"/\\|?*%\x00-\x1f]',"_",job["title"]).strip(". ")[:90] or "Video"
+    if stem.split(".")[0].upper() in {"CON","PRN","AUX","NUL",*(f"COM{i}" for i in range(1,10)),*(f"LPT{i}" for i in range(1,10))}:stem="_"+stem
+    for n in range(10000):
+        dest=Path(job["folder"])/(stem+(" ("+str(n)+")" if n else "")+products[0].suffix)
+        try:products[0].rename(dest);break
+        except FileExistsError:continue
+    else:raise ValueError("Kullanılabilir dosya adı bulunamadı.")
+    output=identity(dest)
+    write(DATA/"Sonuclar"/(job["id"]+".json"),output)
+    shutil.rmtree(directory)
+    emit(output=output)
+
 def gui():
     import tkinter as tk
-    from tkinter import ttk, filedialog
+    from tkinter import ttk, filedialog, messagebox
     handle_mutex=ctypes.windll.kernel32.CreateMutexW(None,False,"Local\\KelebekDesktop01")
     if not handle_mutex or ctypes.windll.kernel32.GetLastError()==183:
         return
@@ -117,13 +199,16 @@ def gui():
     history=DATA/"gecmis.json"
     jobs=json.loads(history.read_text(encoding="utf8")) if history.exists() else []
     for job in jobs:
-        if job["status"]=="İndiriliyor":
-            job.update(status="Hata",detail="Oturum kapandı.")
+        if job["status"] in ("İndiriliyor","Durduruluyor","Hata"):
+            job.update(status="Yarım Kaldı",detail="Kısmi veri korundu.")
+        receipt=DATA/"Sonuclar"/(job["id"]+".json")
+        if receipt.is_file():
+            job.update(output=json.loads(receipt.read_text(encoding="utf8")),status="Tamamlandı",detail="%100")
     events=queue.Queue()
     settings=DATA/"ayarlar.json"
     prefs=json.loads(settings.read_text(encoding="utf8")) if settings.exists() else {}
     folder=tk.StringVar(value=prefs.get("klasor",str(Path.home()/"Downloads")))
-    text=tk.StringVar(); status=tk.StringVar(); labels=[]; active=set()
+    text=tk.StringVar(); status=tk.StringVar(); labels=[]; active={}; deletion={}; closing=False
     tabs=ttk.Notebook(window);tabs.pack(fill="both",expand=True)
     form=ttk.Frame(tabs,padding=20); listing=ttk.Frame(tabs,padding=12); config=ttk.Frame(tabs,padding=16)
     for panel,title in [(form,"Bağlantıdan İndir"),(listing,"İndirilenler"),(config,"Ayarlar")]:
@@ -156,30 +241,87 @@ def gui():
     for key,title in [("#0","Video"),("quality","Kalite"),("state","Durum"),("progress","İlerleme")]:
         tree.heading(key,text=title);tree.column(key,width=150)
     tree.pack(fill="both",expand=True)
-    def retry():
-        for job in jobs:
-            if job["id"] in tree.selection() and job["status"]=="Hata":
-                job.update(status="Sırada",detail="")
-    ttk.Button(listing,text="Yeniden dene",command=retry).pack(anchor="w")
+    def picked():
+        selection=tree.selection()
+        return next((j for j in jobs if j["id"] in selection),None)
+    def stop(job):
+        p=active.get(job["id"])
+        if p and p.poll() is None:
+            job["status"]="Durduruluyor";write(history,jobs)
+            subprocess.run(["taskkill","/PID",str(p.pid),"/T","/F"],capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW)
+    def pause():
+        if (j:=picked()):stop(j)
+    def resume(fresh=False):
+        j=picked()
+        if not j or j["id"] in active:return
+        try:
+            if fresh:erase_files(j)
+            j.update(status="Sırada",detail="");write(history,jobs)
+        except (OSError,ValueError):messagebox.showerror("Kelebek","Kısmi dosya temizlenemedi.")
+    def remove(j,files):
+        if j["id"] in active:
+            deletion[j["id"]]=files;stop(j);return
+        try:
+            if files:erase_files(j)
+            write(history,[x for x in jobs if x["id"]!=j["id"]])
+            jobs.remove(j);tree.delete(j["id"])
+            (DATA/"Sonuclar"/(j["id"]+".json")).unlink(missing_ok=True)
+        except (OSError,ValueError):messagebox.showerror("Kelebek","Dosya konumu doğrulanamadı veya silinemedi.")
+    def delete():
+        j=picked()
+        if not j:return
+        dialog=tk.Toplevel(window);dialog.title("İndirmeyi sil");dialog.transient(window);dialog.grab_set()
+        ttk.Label(dialog,text=j["title"]).pack(padx=16,pady=10)
+        def decision(files):
+            dialog.destroy();remove(j,files)
+        ttk.Button(dialog,text="Listeden Kaldır",command=lambda:decision(False)).pack(fill="x")
+        ttk.Button(dialog,text="Dosyayla Birlikte Sil",command=lambda:decision(True),state="disabled" if j["status"]=="Tamamlandı" and not j.get("output") else "normal").pack(fill="x")
+        ttk.Button(dialog,text="Vazgeç",command=dialog.destroy).pack(fill="x")
+    def reveal(event=None):
+        j=picked()
+        if event is not None and (not j or tree.identify_row(event.y)!=j["id"]):return
+        if j and j["status"]=="Tamamlandı":
+            try:subprocess.Popen(["explorer.exe","/select,",str(saved_path(j))])
+            except (OSError,ValueError) as exc:messagebox.showwarning("Kelebek",str(exc) if isinstance(exc,ValueError) else "Dosya konumu açılamadı.")
+    tree.bind("<Double-1>",reveal)
+    bar=ttk.Frame(listing);bar.pack(fill="x")
+    actions=[(ttk.Button(bar,text=title,command=cmd),states) for title,cmd,states in [
+        ("Duraklat",pause,["İndiriliyor"]),("Devam Ettir",resume,["Duraklatıldı","Yarım Kaldı"]),
+        ("Yeniden Başlat",lambda:resume(True),["Yarım Kaldı"]),("Dosya Gezgini’nde Göster",reveal,["Tamamlandı"]),
+        ("Sil",delete,["Sırada","İndiriliyor","Tamamlandı","Duraklatıldı","Yarım Kaldı"])]]
+    def buttons(*_):
+        j=picked()
+        for btn,states in actions:
+            if j and j["status"] in states:btn.pack(side="left")
+            else:btn.pack_forget()
+    tree.bind("<<TreeviewSelect>>",buttons)
     def choose():
         dest=filedialog.askdirectory()
         if dest:folder.set(dest);write(settings,{"klasor":dest})
     ttk.Label(config,textvariable=folder).pack(anchor="w")
     ttk.Button(config,text="İndirme klasörünü seç",command=choose).pack(anchor="w")
     ttk.Button(config,text="Chrome eklenti klasörünü aç",command=lambda:os.startfile(ROOT/"extension")).pack(anchor="w")
-    def transfer(job,dest):
-        def progress(d):
-            size=d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-            done=d.get("downloaded_bytes") or 0
-            events.put(("progress",job["id"],f"%{done*100/size:.0f}" if size else f"{done/1e6:.1f} MB"))
-        try:
-            stem=re.sub(r'[<>:"/\\|?*%\x00-\x1f]',"_",job["title"]).strip(". ")[:90] or "Video"
-            options=dict(opts(),format=job["format"],paths={"home":dest},
-                         outtmpl=stem+"-"+job["id"][:8]+".%(ext)s",progress_hooks=[progress],windowsfilenames=True)
-            with YoutubeDL(options) as ydl:
-                if ydl.download([job["url"]]):raise RuntimeError()
-            events.put(("done",job["id"],"Tamamlandı"))
-        except Exception:events.put(("done",job["id"],"Hata"))
+    def start(job):
+        args=[sys.executable]+([] if getattr(sys,"frozen",False) else [__file__])+["--transfer"]
+        p=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW)
+        active[job["id"]]=p
+        p.stdin.write(json.dumps(job).encode());p.stdin.close()
+        def monitor():
+            error="İndirme kesildi. Kısmi dosya korundu."
+            for line in p.stdout:
+                try:msg=json.loads(line)
+                except ValueError:continue
+                if "progress" in msg:events.put(("progress",job["id"],msg["progress"]))
+                if "error" in msg:error=msg["error"]
+            p.wait();events.put(("done",job["id"],error))
+        threading.Thread(target=monitor,daemon=True).start()
+    def close():
+        nonlocal closing
+        closing=True
+        for j in jobs:
+            if j["id"] in active:stop(j)
+        if not active:window.destroy()
+    window.protocol("WM_DELETE_WINDOW",close)
     def tick():
         changed=False
         for file in sorted(INBOX.glob("*.json")):
@@ -195,20 +337,33 @@ def gui():
             if action in ("progress","done"):
                 job=next(j for j in jobs if j["id"]==key)
                 if action=="done":
-                    active.discard(key);job.update(status=result,detail="Tamamlandı" if result=="Tamamlandı" else "Bağlantıyı kontrol edin.");changed=True
+                    active.pop(key,None)
+                    receipt=DATA/"Sonuclar"/(key+".json")
+                    if receipt.is_file():job.update(output=json.loads(receipt.read_text(encoding="utf8")),status="Tamamlandı",detail="%100")
+                    elif job["status"]=="Durduruluyor":job.update(status="Duraklatıldı",detail="Kısmi dosya korundu.")
+                    else:job.update(status="Yarım Kaldı",detail=result)
+                    changed=True
+                    if key in deletion:remove(job,deletion.pop(key))
                 else:job["detail"]=result
         for job in jobs:
-            if not active and job["status"]=="Sırada":
-                active.add(job["id"]);job["status"]="İndiriliyor";changed=True
-                threading.Thread(target=transfer,args=(job.copy(),folder.get()),daemon=True).start()
+            if not closing and not active and job["status"]=="Sırada":
+                job.setdefault("folder",folder.get());job["status"]="İndiriliyor";write(history,jobs)
+                try:start(job.copy())
+                except OSError:job.update(status="Yarım Kaldı",detail="İndirme işlemi başlatılamadı.");changed=True
             values=(job["quality"],job["status"],job["detail"])
             if tree.exists(job["id"]):tree.item(job["id"],values=values)
             else:tree.insert("","end",iid=job["id"],text=job["title"],values=values)
         if changed:write(history,jobs)
+        buttons()
+        if closing and not active:window.destroy();return
         window.after(400,tick)
     tick();window.mainloop()
 if __name__=="__main__":
-    if len(sys.argv)>1 and sys.argv[1].startswith("chrome-extension://"):
+    if sys.argv[1:]==["--transfer"]:
+        try:transfer_worker(json.load(sys.stdin))
+        except Exception as e:
+            print(json.dumps({"error":str(e) if type(e) is ValueError else "Aktarım kesildi. Kısmi veri korundu."}),flush=True);sys.exit(1)
+    elif len(sys.argv)>1 and sys.argv[1].startswith("chrome-extension://"):
         if sys.argv[1]==ORIGIN:native()
     else:
         hwnd=ctypes.windll.kernel32.GetConsoleWindow()
