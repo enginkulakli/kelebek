@@ -53,7 +53,7 @@ def button(session, title):
                 quad=session.send("DOM.getBoxModel",{"backendNodeId":node["backendDOMNodeId"]})["model"]["content"]
                 return sum(quad[::2])/4,sum(quad[1::2])/4
         time.sleep(.2)
-    raise AssertionError("Düğme görünmedi: "+title)
+    raise AssertionError("Düğme görünmedi: "+title+" · "+str([n.get("name",{}).get("value") for n in nodes if n.get("name",{}).get("value")]))
 
 def main():
     with tempfile.TemporaryDirectory() as temp,http.server.ThreadingHTTPServer(("127.0.0.1",0),Server) as server:
@@ -64,10 +64,20 @@ def main():
         base.mkdir(parents=True,exist_ok=True)
         manifest={"name":"tr.kelebek.indir","description":"Kelebek","type":"stdio","path":str(EXE),"allowed_origins":["chrome-extension://"+ORIGIN+"/"]}
         (base/"tr.kelebek.indir.json").write_text(json.dumps(manifest))
+        profile=temp/"profile"
+        native_dir=profile/"NativeMessagingHosts"
+        native_dir.mkdir(parents=True)
+        (native_dir/"tr.kelebek.indir.json").write_text(json.dumps(manifest))
         threading.Thread(target=server.serve_forever,daemon=True).start()
         with sync_playwright() as pw:
             context=pw.chromium.launch_persistent_context(str(temp/"profile"),channel="chromium",headless=True,
                 args=["--disable-extensions-except="+str(EXT),"--load-extension="+str(EXT)])
+            worker=context.service_workers[0] if context.service_workers else context.wait_for_event("serviceworker")
+            reply=worker.evaluate("""async () => {
+                try {return await chrome.runtime.sendNativeMessage('tr.kelebek.indir',{action:'probe',url:'https://example.org/a.mp4'})}
+                catch(e){return {error:String(e),id:chrome.runtime.id}}
+            }""")
+            assert reply.get("formats"),reply
             page=context.new_page();page.goto("http://127.0.0.1:"+str(server.server_port))
             page.get_by_role("button",name="Oynat").click()
             session=context.new_cdp_session(page)
