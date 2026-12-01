@@ -2,6 +2,8 @@
 
 Türkçe masaüstü video indiricisi, v0.1.0 geliştirme sürümü. macOS 13 ve üzeri, Apple Silicon. Geliştirme dalı `feature/v0.1.0`.
 
+[macOS ARM64 kurulum paketi](https://github.com/enginkulakli/kelebek/actions/runs/46636338972/artifacts/15480709731) · [Windows x64 kurulum paketi](https://github.com/enginkulakli/kelebek/actions/runs/46636338972/artifacts/15480014765) · [Chrome eklentisi](https://github.com/enginkulakli/kelebek/actions/runs/46636338972/artifacts/15481986666) · [Derleme ve test kaydı](https://github.com/enginkulakli/kelebek/actions/runs/46636338972)
+
 ## Mac’te kurulum
 
 1. `Kelebek-0.1.0-macOS-arm64.pkg` paketini açın. Uygulamalar klasöründeki Kelebek’i bir kez başlatın. Bu test paketi ad hoc uygulama imzası taşır. Developer ID imzası ve noter onayı bulunmadığından Gatekeeper ilk açılışta onay isteyebilir.
@@ -20,10 +22,10 @@ Chrome eklentisi oynatma olaylarını ve sekme/çerçeveye ait ağ yanıtların�
 ## Sınırlar ve doğrulama
 
 - Yerel Mac derlemesi, paketin içeriği, ARM64 mimarisi, ad hoc imza ve paketlenmiş uygulamanın dört Native Messaging testi doğrulandı. JavaScript testleri sentetik medya yanıtlarını, oynatma olayını, düğmeyi ve kuyruk mesajını sınar.
-- `tests/transfer.py` geçici bir HTTP sunucusunda dosya bütünlüğünü, aynı adlı iki indirmeyi ve 404 durumunu sınar. Yerel çalışma ortamı dinleme soketi açılmasını engelledi. Test Actions iş akışında da tanımlıdır.
-- Gerçek Chrome oturumunda kurulum, oynatma, indirme, HLS/DASH ve siteye özel kalite akışları henüz doğrulanmadı. Yerel video öğesinin kendisi tam ekrandayken Chrome ayrı katmanı göstermeyebilir. Kapsayıcı oynatıcı tam ekranda desteklenir. Arka plan servisinin yeniden başlaması geçici medya adaylarını temizler.
+- `tests/transfer.py` geçici bir HTTP sunucusunda dosya bütünlüğünü, aynı adlı iki indirmeyi ve 404 durumunu sınar. Yerel çalışma ortamı dinleme soketi açılmasını engelledi. GitHub Actions macOS makinesinde dosya karşılaştırması, 404, ad çakışması ve gerçek yt-dlp ile HTML sayfasından indirme testleri geçti.
+- Gerçek Chromium’da dinamik WebM oynatımı, iki indirme düğmesi, Native Messaging, Mac kuyruğu ve dosyanın kaynakla bayt düzeyinde eşleşmesi test edildi. Markalı Chrome’da elle kurulum, üçüncü taraf sitelerde HLS/DASH ve tam ekran davranışı gerçek cihazda doğrulanmayı bekliyor. Yerel video öğesinin kendisi tam ekrandayken Chrome ayrı katmanı göstermeyebilir. Kapsayıcı oynatıcı tam ekranda desteklenir. Arka plan servisinin yeniden başlaması geçici medya adaylarını temizler.
 - Mac ve Windows v0.1.0’da doğrudan dosyalar için paralel HTTP Range ve kullanıcı kontrollü duraklat/devam et tamamlanmadı. Sayfada birden fazla belirsiz ağ adayı varsa eklenti sayfa adresini analiz eder. Firefox için paket hazırlanmamıştır.
-- Windows x64 için Tk arayüzü, ayrıcalıksız Native Messaging kaydı, yt-dlp, kalıcı kuyruk ve Inno Setup derleme tarifi bulunur. Derleme ve gerçek cihaz testi bekliyor. Windows kurulumunda Chrome/Edge için Kelebek’i bir kez başlatın. FFmpeg birleştirmesi için çalıştırılabilir dosyanın PATH üzerinde olması gerekir.
+- Windows x64 için Tk arayüzü, ayrıcalıksız Native Messaging kaydı, yt-dlp, kalıcı kuyruk ve Inno Setup derleme tarifi bulunur. Windows x64 derlemesi GitHub Actions üzerinde geçti. Windows cihazında kurulum ve oynatıcıdan indirme testi bekliyor. Windows kurulumunda Chrome/Edge için Kelebek’i bir kez başlatın. FFmpeg birleştirmesi için çalıştırılabilir dosyanın PATH üzerinde olması gerekir.
 - Safari araştırma aşamasında. Safari Web Extension, bir taşıyıcı uygulama ve SafariServices mesaj işleyicisi gerektirir. Mac’te Xcode ile yerel geliştirme ve Safari’nin imzasız uzantılara izin veren geliştirici ayarıyla test yapılabilir. Ücretsiz Personal Team yerel geliştirme içindir. App Store dağıtımı ve Developer ID ile imzalama ücretli Apple Developer Program üyeliği gerektirir. [Apple geliştirme](https://developer.apple.com/documentation/safariservices/building-and-testing-a-safari-web-extension) · [Dağıtım](https://developer.apple.com/documentation/safariservices/distributing-your-safari-web-extension)
 
 ## Kaynak ve lisans
