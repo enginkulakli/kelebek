@@ -1,0 +1,9 @@
+import AppKit
+if let origin=CommandLine.arguments.dropFirst().first,origin.hasPrefix("chrome-extension://"){
+    guard let id=try? extID(),origin=="chrome-extension://"+id+"/" else{exit(2)}
+    nativeHost()
+}else{
+    let app=NSApplication.shared
+    let delegate=Delegate()
+    app.setActivationPolicy(.regular);app.delegate=delegate;app.run()
+}

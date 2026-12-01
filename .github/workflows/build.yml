@@ -1,0 +1,39 @@
+name: Kelebek paketleri
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: node tests/extension.cjs
+      - run: node tests/overlay.cjs
+      - run: scripts/package-mac.sh
+      - run: python3 tests/native.py
+      - run: swiftc -swift-version 5 mac/Engine.swift tests/main.swift -o build/test-transfer && python3 tests/transfer.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kelebek-0.1.0-macOS-arm64
+          path: build/*.pkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kelebek-Chrome
+          path: extension/
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install yt-dlp==2026.11.23 pyinstaller==6.16.0
+      - run: python -m compileall -q windows
+      - run: node tests/extension.cjs
+      - run: node tests/overlay.cjs
+      - run: pyinstaller --noconfirm --onedir --name Kelebek --collect-all yt_dlp --copy-metadata yt-dlp --add-data "extension;extension" --add-data "extension-id.txt;." --add-data "LICENSE;." windows/kelebek.py
+      - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" windows/setup.iss'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kelebek-0.1.0-Windows-x64
+          path: build/*.exe

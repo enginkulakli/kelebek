@@ -1,0 +1,9 @@
+const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm');
+const events=()=>({addListener(){}});
+const ctx=vm.createContext({URL,Date,importScripts(){},chrome:{webRequest:{onHeadersReceived:events()},tabs:{onRemoved:events()},runtime:{onMessage:events()}}});
+for(const file of ['source','background'])vm.runInContext(fs.readFileSync('extension/'+file+'.js','utf8'),ctx);
+for(const [url,type,result] of [
+  ['https://s/v.mp4?auth=abc','',true],['https://s/v.webm','',true],['https://s/v.m3u8','',true],
+  ['https://s/x','application/vnd.apple.mpegurl',true],['https://s/v.mpd','',true],['https://s/x','image/png',false]
+]) assert.equal(ctx.mediaType(url,type),result);
+console.log('MP4, WebM, HLS, DASH ve resim filtresi geçti.');

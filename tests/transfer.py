@@ -1,0 +1,34 @@
+"""Integration with a local HTTP server, including a duplicate name and a failed download."""
+import http.server, pathlib, subprocess, tempfile, threading, unittest
+root=pathlib.Path(__file__).resolve().parents[1]
+class Transfer(unittest.TestCase):
+    def test_transfer(self):
+        payload=b'\x00\x00\x00\x18ftypmp42'+b'0'*12000
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_HEAD(self):
+                if self.path!='/test.mp4':
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header('Content-Type','video/mp4')
+                self.send_header('Content-Length',str(len(payload)))
+                self.end_headers()
+            def do_GET(self):
+                self.do_HEAD()
+                if self.path=='/test.mp4':
+                    self.wfile.write(payload)
+        with tempfile.TemporaryDirectory() as temp, http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
+            threading.Thread(target=server.serve_forever,daemon=True).start()
+            base='http://127.0.0.1:'+str(server.server_port)
+            def run(path):
+                return subprocess.run([root/'build/test-transfer',base+path,temp],capture_output=True,timeout=20)
+            try:
+                for name in ['Deneme.mp4','Deneme (1).mp4']:
+                    self.assertEqual(run('/test.mp4').returncode,0)
+                    self.assertEqual((pathlib.Path(temp)/name).read_bytes(),payload)
+                self.assertNotEqual(run('/yok.mp4').returncode,0)
+                self.assertEqual(len(list(pathlib.Path(temp).iterdir())),2)
+            finally:
+                server.shutdown()
+if __name__=='__main__':
+    unittest.main()
