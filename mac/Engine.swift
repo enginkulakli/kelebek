@@ -125,6 +125,7 @@ func partialDirectory(_ job:Job,_ folder:URL,create:Bool)throws -> URL? {
 }
 final class TransferLease {
     let file:FileHandle
+    deinit {try? file.close()}
     init(_ dir:URL)throws {
         let fd=open(dir.appendingPathComponent(".kilit").path,O_CREAT|O_RDWR|O_NOFOLLOW,0o600)
         guard fd>=0 else{throw Problem("Kısmi dosyaya erişilemiyor.")}

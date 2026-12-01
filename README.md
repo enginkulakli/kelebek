@@ -1,39 +1,38 @@
-# Kelebek 🦋
+# Kelebek 🦋 · v0.2.0
 
-Türkçe masaüstü video indiricisi, v0.1.0 geliştirme sürümü. macOS 13 ve üzeri, Apple Silicon. Geliştirme dalı `feature/v0.1.0`.
+Türkçe masaüstü video indiricisi. Bu sürümün geliştirme dalı `feature/v0.2.0`. Önceki sürüm [v0.1.0 dalında](https://github.com/enginkulakli/kelebek/tree/feature/v0.1.0) bulunur.
 
-[macOS ARM64 kurulum paketi](https://github.com/enginkulakli/kelebek/actions/runs/46636338972/artifacts/15480709731) · [Windows x64 kurulum paketi](https://github.com/enginkulakli/kelebek/actions/runs/46636338972/artifacts/15480014765) · [Chrome eklentisi](https://github.com/enginkulakli/kelebek/actions/runs/46636338972/artifacts/15481986666) · [Derleme ve test kaydı](https://github.com/enginkulakli/kelebek/actions/runs/46636338972)
+## İndirmeleri yönetme
 
-## Mac’te kurulum
+- URL’yi yapıştırıp **Kaliteleri getir** seçeneğini kullanın veya oynatıcı üzerindeki **🦋 Videoyu İndir** düğmesinden kaliteyi seçin. Kelebek kuyruğu, dosya adını ve indirme klasörünü yönetir.
+- **Duraklat** gerçek aktarım işlemini durdurur. **Devam Ettir** aynı görevin kısmi dosyalarını ve ilk indirme klasörünü kullanır. Uygulama kapanırken aktarım durdurulur. Kesintiden sonra görev geçmişte görünür.
+- Doğrudan Mac indirmelerinde HTTP Range ve If-Range kullanılır. ETag veya Last-Modified ile doğrulama yapılamazsa ya da kaynak devam isteğini reddederse kısmi dosya saklanır. **Yeniden Başlat** o görevin kısmi verisini temizleyerek sıfırdan başlatır. yt-dlp kendi parça ve segment kayıtlarını kullanır. Ayrı ses/görüntü kaynakları için FFmpeg kuruluysa birleştirme yapılabilir. Kesilmiş bir FFmpeg birleştirmesi gerektiğinde mevcut girdilerden tekrar yapılır.
+- **Sil → Listeden Kaldır** geçmiş kaydını kaldırır, diskteki baytları korur. **Dosyayla Birlikte Sil** seçildiğinde çalışan görev önce durur. Tamamlanan dosyanın kimliği denetlenir. Çalışma klasörü görev kimliğine bağlıdır. Listeden kaldırılan yarım işin geçici klasörü ilk hedef dizindedir.
+- Tamamlanan satıra çift tıklamak Finder veya Dosya Gezgini’nde dosyayı seçer. Aynı işlem satırın düğmesinden de yapılabilir. Taşınmış, değiştirilmiş veya silinmiş dosyalarda Türkçe uyarı gösterilir. v0.1.0’ın kaydetmediği konumlar tahmin edilmez. Eski kayıtta **Sil** ekranından kullanıcının seçtiği dosya ilişkilendirilebilir.
+- Mac’te 1–4 eş zamanlı görev, menü çubuğu, arka planda çalışma, bildirim, sistem/açık/koyu görünüm desteklenir. Windows kuyruğu görevleri sırayla işler. Daha önce mevcut olmayan bir dosyayı eski sürüm adına kurtarmak mümkün olmayabilir.
 
-1. `Kelebek-0.1.0-macOS-arm64.pkg` paketini açın. Uygulamalar klasöründeki Kelebek’i bir kez başlatın. Bu test paketi ad hoc uygulama imzası taşır. Developer ID imzası ve noter onayı bulunmadığından Gatekeeper ilk açılışta onay isteyebilir.
-2. Doğrudan MP4/WebM adresini **Bağlantıdan İndir** alanına yapıştırın. **Kaliteleri getir** düğmesine basın, dosya adını ve kaliteyi seçip indirmeyi başlatın.
-3. Chrome için **Kelebek → Ayarlar → Chrome eklenti klasörünü göster** seçeneğini açın. Chrome’da `chrome://extensions` sayfasında **Geliştirici modu → Paketlenmemiş öğe yükle** ile gösterilen `extension` klasörünü seçin. Finder yolunu seçim penceresine ⌘⇧G ile de girebilirsiniz: `/Applications/Kelebek.app/Contents/Resources/extension`.
-4. Bir videoyu oynatın. Sağ üstte **Videoyu İndir** ile kaliteleri açın ve **İndir** düğmesine basın. İndirme, Kelebek’in kuyruğunda görünür. Tarayıcı izinleri HTTP ve HTTPS sayfalarında oynatıcıları ve medya yanıtlarını görebilmek için kullanılır.
+## Mac ve Chrome
 
-## Motor ve arayüz
+GitHub Actions paketindeki PKG’yi kurup **Uygulamalar → Kelebek**’i açın. Apple Silicon, macOS 13 ve üzeri içindir. Test paketi ad hoc uygulama imzası taşır; Developer ID imzalı/noter onaylı genel dağıtım paketi değildir. Doğrudan MP4/WebM sistem curl’üyle iner. Diğer siteler ilk kullanımda resmi yt-dlp ikilisini indirir ve sabit SHA-256 değerini denetler. FFmpeg için Homebrew konumları desteklenir.
 
-Mac uygulaması doğrudan MP4 ve WebM dosyalarını sistemdeki curl ile alır. Diğer adreslerde ilk analiz sırasında resmi yt-dlp macOS çalıştırılabilir dosyasını GitHub’dan alır ve sabit SHA-256 özeti ile doğrular. Bu ilk işlem internet erişimi gerektirir. FFmpeg, Homebrew konumlarında kuruluysa ayrı ses ve görüntü akışları birleştirilebilir. Özel oturum çerezleri aktarılmaz.
+Kelebek’te **Ayarlar → Chrome eklenti klasörünü göster**, ardından Chrome’da `chrome://extensions` altında **Geliştirici modu → Paketlenmemiş öğe yükle** seçilir. Klasör `/Applications/Kelebek.app/Contents/Resources/extension`. Windows’ta EXE kurulumundan sonra Kelebek’i bir kez açın, Ayarlar’dan eklenti klasörünü açın. Edge’de `edge://extensions` kullanılır. Windows’ta yt-dlp pakete dahildir, FFmpeg PATH üzerinden bulunur.
 
-Kuyruk ve geçmiş diskte tutulur. Mac’te eş zamanlı 1–4 indirme, klasör seçimi, başarısız indirmeyi yeniden deneme, açık/koyu tema, menü çubuğu ve tamamlanma bildirimi bulunur. Doğrudan bağlantı tek dosya sunduğunda kalite listesi yalnızca özgün formatı gösterir. Tahminler kaynak yeterli veri sağladığında gösterilir. İndirme tamamlanırken aynı isimdeki dosya korunur.
+## Safari · macOS
 
-Chrome eklentisi oynatma olaylarını ve sekme/çerçeveye ait ağ yanıtlarını dinler. Küçük, sessiz döngülü veya bilinen reklam alanındaki videolar filtrelenebilir. HLS ve DASH kaynakları analiz için yt-dlp’ye iletilir. Eklenti sabit kimlikle Native Messaging kullanır. Masaüstü uygulamasında herkese açık dinleme portu yoktur. Korunan oynatıcılar ve DRM olarak işaretlenmiş formatlar dışlanır.
+1. PKG’yi kurun ve **Uygulamalar → Kelebek**’i bir kez açın. Safari Web Extension, `Kelebek.app/Contents/PlugIns/KelebekSafari.appex` olarak pakettedir.
+2. Ücretsiz hesapla kullanılan ad hoc test sürümünde Safari → **Ayarlar → Gelişmiş → Web geliştiricileri için özellikleri göster** seçilir. Safari 17 ve üzerinde **Ayarlar → Geliştirici → İmzasız uzantılara izin ver** ayarını açın. Daha eski sürümlerde seçenek **Geliştir** menüsündedir. Apple’a göre Safari tamamen kapatıldığında bu izin sıfırlanır.
+3. **Safari → Ayarlar → Uzantılar → Kelebek** seçeneğini etkinleştirin ve kullanacağınız sitelere erişim izni verin. Profil kullanıyorsanız uzantıyı ilgili profil için etkinleştirin.
+4. Masaüstünde **Kelebek → Ayarlar → Safari eşleştirme kodunu kopyala**. Safari araç çubuğunda Kelebek simgesini açıp kodu yapıştırın ve **Eşleştir**’e basın. İndirme sırasında Kelebek açık kalmalıdır; menü çubuğunda arka planda çalışabilir.
+5. Videoyu oynatın, **Videoyu İndir**’e basın ve kaliteyi seçin. MP4/WebM, dinamik HTML5 ve site adresleri için ortak Chrome oynatıcı kodu kullanılır. Safari’de belgeye ait Resource Timing kayıtlarındaki MP4/WebM/HLS/DASH adresleri ek adaydır. Site veya tarayıcı bu kayıtları gizleyebilir. Yerel video tam ekranı ve DRM korumalı içerikler sınırlıdır.
 
-## Sınırlar ve doğrulama
+Safari JavaScript’i yalnızca kendi yerel uzantı işleyicisine Native Messaging ile ulaşır. İşleyici 127.0.0.1:49736 üzerinden masaüstüne bağlanır. İletiler eşleştirme anahtarıyla ChaCha20-Poly1305 kullanılarak şifrelenir ve doğrulanır; yeniden oynatılan istekler reddedilir. Eşleştirme anahtarını kimseyle paylaşmayın. Masaüstünde Safari eşleştirmesi açılıncaya kadar bağlantı noktası dinlenmez. Chrome kendi sabit kimlikli Native Messaging kanalını kullanır.
 
-- Yerel Mac derlemesi, paketin içeriği, ARM64 mimarisi, ad hoc imza ve paketlenmiş uygulamanın dört Native Messaging testi doğrulandı. JavaScript testleri sentetik medya yanıtlarını, oynatma olayını, düğmeyi ve kuyruk mesajını sınar.
-- `tests/transfer.py` geçici bir HTTP sunucusunda dosya bütünlüğünü, aynı adlı iki indirmeyi ve 404 durumunu sınar. Yerel çalışma ortamı dinleme soketi açılmasını engelledi. GitHub Actions macOS makinesinde dosya karşılaştırması, 404, ad çakışması ve gerçek yt-dlp ile HTML sayfasından indirme testleri geçti.
-- Gerçek Chromium’da dinamik WebM oynatımı, iki indirme düğmesi, Native Messaging, Mac kuyruğu ve dosyanın kaynakla bayt düzeyinde eşleşmesi test edildi. Markalı Chrome’da elle kurulum, üçüncü taraf sitelerde HLS/DASH ve tam ekran davranışı gerçek cihazda doğrulanmayı bekliyor. Yerel video öğesinin kendisi tam ekrandayken Chrome ayrı katmanı göstermeyebilir. Kapsayıcı oynatıcı tam ekranda desteklenir. Arka plan servisinin yeniden başlaması geçici medya adaylarını temizler.
-- Mac ve Windows v0.1.0’da doğrudan dosyalar için paralel HTTP Range ve kullanıcı kontrollü duraklat/devam et tamamlanmadı. Sayfada birden fazla belirsiz ağ adayı varsa eklenti sayfa adresini analiz eder. Firefox için paket hazırlanmamıştır.
-- Windows x64 için Tk arayüzü, ayrıcalıksız Native Messaging kaydı, yt-dlp, kalıcı kuyruk ve Inno Setup derleme tarifi bulunur. Windows x64 derlemesi GitHub Actions üzerinde geçti. Windows cihazında kurulum ve oynatıcıdan indirme testi bekliyor. Windows kurulumunda Chrome/Edge için Kelebek’i bir kez başlatın. FFmpeg birleştirmesi için çalıştırılabilir dosyanın PATH üzerinde olması gerekir.
-- Safari araştırma aşamasında. Safari Web Extension, bir taşıyıcı uygulama ve SafariServices mesaj işleyicisi gerektirir. Mac’te Xcode ile yerel geliştirme ve Safari’nin imzasız uzantılara izin veren geliştirici ayarıyla test yapılabilir. Ücretsiz Personal Team yerel geliştirme içindir. App Store dağıtımı ve Developer ID ile imzalama ücretli Apple Developer Program üyeliği gerektirir. [Apple geliştirme](https://developer.apple.com/documentation/safariservices/building-and-testing-a-safari-web-extension) · [Dağıtım](https://developer.apple.com/documentation/safariservices/distributing-your-safari-web-extension)
+### Ücretsiz Apple hesabı ve yerel derleme
 
-## Kaynak ve lisans
+- Kişisel Mac’te geliştirici testi için ücretli üyelik gerekmez. Bu pakette App Groups ve ücretli takım sertifikası kullanılmaz. Safari geliştirme ayarıyla ad hoc test yapılabilir.
+- Yerelde Xcode’u açıp ilk kurulumu tamamlayın. Proje klasöründe `xcrun --find swiftc`, ardından `bash scripts/package-mac.sh` çalıştırın. Çıktı `build/Kelebek-0.2.0-macOS-arm64.pkg`. Uyumlu bir Apple Development kimliğiniz varsa `KELEBEK_SIGN_ID` ile seçebilirsiniz. Personal Team hesabı App Store, TestFlight, Developer ID genel dağıtımı ve noter onayı yetkisi sağlamaz.
+- Apple kaynakları: [Safari’de yerel geliştirme ve imzasız uzantı ayarı](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension) · [Safari yerel mesajlaşması](https://developer.apple.com/documentation/safariservices/messaging-between-the-app-and-javascript-in-a-safari-web-extension) · [Dağıtım](https://developer.apple.com/documentation/safariservices/distributing-your-safari-web-extension) · [Hesap ve üyelik](https://developer.apple.com/support/compare-memberships/).
 
-Youwee’nin MIT lisanslı tarayıcı kodundan adres doğrulama, alan adı eşleme ve site bağlantısı normalleştirme işlevleri uyarlanmıştır. Telif ve lisans metni LICENSE dosyasında ve Mac paketinde bulunur. SwiftUI masaüstü uygulaması, yerel köprü, ağ gözlemi, kuyruk ve paketleme Kelebek için yazılmıştır. Youwee kurulumu gerekmez. [Kaynak sürüm](https://github.com/vanloctech/youwee/tree/5fed7acda9c15795224de95582fc2ccd20e91b65)
+## Lisanslar
 
-yt-dlp kaynak kodu Unlicense ile yayımlanır, paketlenmiş ikililer ek üçüncü taraf bileşenleri ve lisansları içerir. Mac sürümü resmi ikiliyi ilk ihtiyaçta indirir. FFmpeg bağımsız bir kurulumdan çağrılır. [yt-dlp lisans bilgileri](https://github.com/yt-dlp/yt-dlp#license) · [FFmpeg lisans bilgileri](https://ffmpeg.org/legal.html)
-
-## Geliştirme
-
-Mac için Xcode komut satırı araçlarıyla `scripts/package-mac.sh` çalıştırın. Testler için `python3 tests/native.py`, `node tests/extension.cjs` ve `node tests/overlay.cjs` kullanın. HTTP testi öncesi `swiftc -swift-version 5 mac/Engine.swift tests/main.swift -o build/test-transfer` çalıştırın. GitHub Actions dal gönderiminde macOS ve Windows işlerini başlatır.
+Youwee’nin MIT lisanslı site eşleştirme ve adres normalleştirme kodları kullanılmıştır; telif bildirimi ve MIT lisansı projede ve eklentide bulunur. Youwee kurulumu gerekmez. yt-dlp kaynak kodu Unlicense ile yayımlanır; dağıtılmış ikililer üçüncü taraf bileşenler içerir. FFmpeg ayrı kurulumdan çağrılır. [Youwee kaynak sürümü](https://github.com/vanloctech/youwee/tree/5fed7acda9c15795224de95582fc2ccd20e91b65) · [yt-dlp lisansları](https://github.com/yt-dlp/yt-dlp#license) · [FFmpeg lisansları](https://ffmpeg.org/legal.html).

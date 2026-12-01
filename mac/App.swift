@@ -132,6 +132,10 @@ struct Panel:View {
     @AppStorage("background") var background=true
     @AppStorage("notify") var notify=false
     @AppStorage("theme") var theme="Sistem"
+    init(store:Store,initialSection:String="Bağlantıdan İndir"){
+        self.store=store
+        self._section=LocalState(wrappedValue:initialSection)
+    }
     var body:some View {
         HStack(spacing:0){
             VStack(alignment:.leading,spacing:10){
@@ -171,7 +175,7 @@ struct Panel:View {
                     ScrollView{VStack(spacing:12){ForEach(rows){j in
                         HStack{
                             if let s=j.thumbnail,let u=URL(string:s),u.scheme=="https"{AsyncImage(url:u){img in img.resizable().scaledToFit()}placeholder:{Color.clear}.frame(width:75,height:48)}
-                            VStack(alignment:.leading,spacing:5){Text(j.title).bold();Text(j.quality+" · "+j.status).font(.caption)
+                            VStack(alignment:.leading,spacing:5){Text(j.title).bold().accessibilityIdentifier("kelebek-title-"+j.id.uuidString);Text(j.quality+" · "+j.status).font(.caption)
                                 ProgressView(value:j.fraction);Text("%"+String(Int(max(0,min(1,j.fraction))*100))+" · "+j.detail).font(.caption)
                                 HStack{
                                     if j.status=="Devam Edenler"{Button("Duraklat"){store.pause(j.id)}}
