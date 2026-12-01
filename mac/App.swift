@@ -117,6 +117,26 @@ class Store: ObservableObject {
     }
 }
 let sections=["İndirilenler","Devam Edenler","İndirme Kuyruğu","Tamamlananlar","Bağlantıdan İndir","Ayarlar"]
+struct DownloadRow:View {
+    let j:Job
+    @ObservedObject var store:Store
+    let onDelete:()->Void
+    var body:some View {
+        HStack{
+                            if let s=j.thumbnail,let u=URL(string:s),u.scheme=="https"{AsyncImage(url:u){img in img.resizable().scaledToFit()}placeholder:{Color.clear}.frame(width:75,height:48)}
+                            VStack(alignment:.leading,spacing:5){Text(j.title).bold().accessibilityIdentifier("kelebek-title-"+j.id.uuidString);Text(j.quality+" · "+j.status).font(.caption)
+                                ProgressView(value:j.fraction);Text("%"+String(Int(max(0,min(1,j.fraction))*100))+" · "+j.detail).font(.caption)
+                                HStack{
+                                    if j.status=="Devam Edenler"{Button("Duraklat"){store.pause(j.id)}}
+                                    if ["Yarım Kaldı","Duraklatıldı"].contains(j.status){Button("Devam Ettir"){store.resume(j.id)}}
+                                    if j.status=="Yarım Kaldı"{Button("Yeniden Başlat"){store.resume(j.id,fresh:true)}}
+                                    if j.status=="Tamamlananlar"{Button("Finder’da Göster"){store.reveal(j)}}
+                                    Button("Sil"){onDelete()}.disabled(j.status=="Durduruluyor")
+                                }
+                            }
+                        }.padding(12).background(.regularMaterial).cornerRadius(10).contentShape(Rectangle()).onTapGesture(count:2){if j.status=="Tamamlananlar"{store.reveal(j)}}
+    }
+}
 typealias LocalState<Value> = SwiftUI.State<Value>
 struct Panel:View {
     @ObservedObject var store:Store
@@ -179,19 +199,7 @@ struct Panel:View {
                     let rows=store.jobs.filter{section=="İndirilenler" || $0.status==section}
                     if rows.isEmpty{Text("Burada henüz indirme yok.").foregroundStyle(.secondary)}
                     ScrollView{VStack(spacing:12){ForEach(rows){j in
-                        HStack{
-                            if let s=j.thumbnail,let u=URL(string:s),u.scheme=="https"{AsyncImage(url:u){img in img.resizable().scaledToFit()}placeholder:{Color.clear}.frame(width:75,height:48)}
-                            VStack(alignment:.leading,spacing:5){Text(j.title).bold().accessibilityIdentifier("kelebek-title-"+j.id.uuidString);Text(j.quality+" · "+j.status).font(.caption)
-                                ProgressView(value:j.fraction);Text("%"+String(Int(max(0,min(1,j.fraction))*100))+" · "+j.detail).font(.caption)
-                                HStack{
-                                    if j.status=="Devam Edenler"{Button("Duraklat"){store.pause(j.id)}}
-                                    if ["Yarım Kaldı","Duraklatıldı"].contains(j.status){Button("Devam Ettir"){store.resume(j.id)}}
-                                    if j.status=="Yarım Kaldı"{Button("Yeniden Başlat"){store.resume(j.id,fresh:true)}}
-                                    if j.status=="Tamamlananlar"{Button("Finder’da Göster"){store.reveal(j)}}
-                                    Button("Sil"){deleteJob=j}.disabled(j.status=="Durduruluyor")
-                                }
-                            }
-                        }.padding(12).background(.regularMaterial).cornerRadius(10).onTapGesture(count:2){if j.status=="Tamamlananlar"{store.reveal(j)}}
+                        DownloadRow(j:j,store:store){deleteJob=j}
                     }}}
                 }
                 Spacer()

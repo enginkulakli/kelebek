@@ -13,18 +13,12 @@ final class Observation:Store {
     }
 }
 @main struct FinderClick {
-    static func settle(_ t:Double){RunLoop.current.run(until:Date().addingTimeInterval(t))}
-    static func titleFrame(_ item:NSObject,_ identifier:String,depth:Int=0)->CGRect? {
-        guard depth<28 else{return nil}
-        func attribute(_ key:String)->Any?{
-            item.responds(to:NSSelectorFromString(key)) ? item.value(forKey:key) : nil
+    static func settle(_ t:Double){
+        let end=Date().addingTimeInterval(t)
+        while Date()<end{
+            if let event=NSApp.nextEvent(matching:.any,until:Date().addingTimeInterval(0.01),inMode:.default,dequeue:true){NSApp.sendEvent(event)}
+            RunLoop.main.run(until:Date().addingTimeInterval(0.005))
         }
-        if attribute("accessibilityIdentifier") as? String==identifier,
-           let rect=attribute("accessibilityFrame") as? NSValue{return rect.rectValue}
-        for child in attribute("accessibilityChildren") as? [NSObject] ?? []{
-            if let r=titleFrame(child,identifier,depth:depth+1){return r}
-        }
-        return nil
     }
     static func main()throws{
         let app=NSApplication.shared;app.setActivationPolicy(.regular)
@@ -36,11 +30,11 @@ final class Observation:Store {
         var job=Job(url:"https://example.invalid/test.mp4",format:"best",quality:"Özgün",title:"Finder testi")
         job.output=try SavedFile(file);job.status="Tamamlananlar";job.fraction=1;store.jobs=[job]
         let w=NSWindow(contentRect:NSRect(x:120,y:120,width:820,height:520),styleMask:[.titled,.closable],backing:.buffered,defer:false)
-        w.contentView=NSHostingView(rootView:Panel(store:store,initialSection:"İndirilenler"))
-        w.makeKeyAndOrderFront(nil);app.finishLaunching();app.activate(ignoringOtherApps:true);settle(1)
-        let id="kelebek-title-"+job.id.uuidString
-        guard let screen=titleFrame(w,id) ?? titleFrame(w.contentView!,id) else{throw Problem("Test satırının erişilebilirlik konumu alınamadı.")}
-        let point=w.convertPoint(fromScreen:NSPoint(x:screen.midX,y:screen.midY))
+        let host=NSHostingView(rootView:DownloadRow(j:job,store:store,onDelete:{}).frame(width:520))
+        w.contentView=host;w.setContentSize(host.fittingSize)
+        app.finishLaunching();w.makeKeyAndOrderFront(nil);app.activate(ignoringOtherApps:true);settle(1)
+        // Exercise the actual row at its title, above the explicit action buttons.
+        let point=host.convert(NSPoint(x:30,y:host.isFlipped ? 19 : host.bounds.height-19),to:nil)
         func click(_ count:Int){
             let now=ProcessInfo.processInfo.systemUptime
             for type in [NSEvent.EventType.leftMouseDown,.leftMouseUp]{
