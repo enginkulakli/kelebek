@@ -1,5 +1,7 @@
 import AppKit
-if let origin=CommandLine.arguments.dropFirst().first,origin.hasPrefix("chrome-extension://"){
+if CommandLine.arguments.dropFirst().first == "--safari-status" {
+    SafariStatus.report()
+} else if let origin=CommandLine.arguments.dropFirst().first,origin.hasPrefix("chrome-extension://"){
     guard let id=try? extID(),origin=="chrome-extension://"+id+"/" else{exit(2)}
     nativeHost()
 }else{

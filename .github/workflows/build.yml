@@ -12,12 +12,12 @@ jobs:
       - run: scripts/package-mac.sh
       - run: python3 tests/native.py
       - run: swiftc -swift-version 5 mac/Engine.swift tests/main.swift -o build/test-transfer && python3 tests/transfer.py
-      - run: swiftc -swift-version 5 -parse-as-library mac/{App,Engine,Host,SafariBridge}.swift safari/Channel.swift tests/management.swift -o build/management && python3 tests/management.py
-      - run: swiftc -swift-version 5 -parse-as-library mac/{App,Engine,Host,SafariBridge}.swift safari/Channel.swift tests/finder-click.swift -o build/finder-click && build/finder-click
+      - run: swiftc -swift-version 5 -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/management.swift -o build/management && python3 tests/management.py
+      - run: swiftc -swift-version 5 -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/finder-click.swift -o build/finder-click && build/finder-click
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-0.2.0-macOS-arm64
-          path: build/*.pkg
+          name: Kelebek-0.2.1-macOS-arm64
+          path: build/Kelebek-0.2.1-macOS-arm64.pkg
       - uses: actions/upload-artifact@v4
         with:
           name: Kelebek-Chrome
@@ -70,23 +70,17 @@ jobs:
           plutil -extract NSExtension.NSExtensionPointIdentifier raw "$ext/Contents/Info.plist" | grep -Fx com.apple.Safari.web-extension
           pluginkit -a "$ext"
           pluginkit -m -A -i tr.kelebek.indir.Safari | grep -F tr.kelebek.indir.Safari
+      - name: Validate the shipped bundle with WebKit and query Safari
+        run: |
+          pkgutil --expand-full build/Kelebek-0.2.1-macOS-arm64.pkg build/expanded
+          app="$PWD/build/expanded/Payload/Kelebek.app"
+          codesign --verify --deep --strict "$app"
+          swiftc -parse-as-library tests/safari-bundle.swift -o build/safari-bundle
+          build/safari-bundle "$app/Contents/PlugIns/KelebekSafari.appex"
+          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
+          open -g -a "$app"
+          open -g -a Safari
+          "$app/Contents/MacOS/Kelebek" --safari-status || echo 'Safari did not report an enabled/disabled state in this profile.'
+          pkill -x Kelebek || true
       - run: sudo safaridriver --enable || true
       - run: python tests/safari.py
-  safari-template:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - run: scripts/package-mac.sh
-      - name: Compare against Apple Xcode template
-        run: |
-          ext=build/root/Kelebek.app/Contents/PlugIns/KelebekSafari.appex
-          tool=$(xcrun --find safari-web-extension-converter)
-          "$tool" "$PWD/$ext/Contents/Resources" --project-location "$PWD/build/reference" --app-name KelebekReference --bundle-identifier tr.kelebek.reference --macos-only --swift --copy-resources --no-open --no-prompt
-          find build/reference \( -name '*.plist' -o -name '*.entitlements' -o -name '*.xcodeproj' -o -name '*Handler.swift' \) -print
-          find build/reference -name Info.plist -exec plutil -p {} \;
-          find build/reference -name '*.entitlements' -exec plutil -p {} \;
-          find build/reference -name project.pbxproj -exec grep -E 'PRODUCT_BUNDLE_IDENTIFIER|INFOPLIST|CODE_SIGN|SKIP_INSTALL|MACH_O_TYPE|productType' {} \;
-          codesign -dv --verbose=4 "$ext" 2>&1
-          plutil -p "$ext/Contents/Info.plist"
-          pkgutil --expand-full build/Kelebek-0.2.0-macOS-arm64.pkg build/check-pkg
-          find build/check-pkg -name '*.appex' -print

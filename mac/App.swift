@@ -189,8 +189,21 @@ struct Panel:View {
                     Button("İndirme klasörünü seç"){let p=NSOpenPanel();p.canChooseDirectories=true;p.canChooseFiles=false;if p.runModal() == .OK,let u=p.url{folder=u.path}}
                     Button("Chrome eklenti klasörünü göster"){NSWorkspace.shared.selectFile(nil,inFileViewerRootedAtPath:resources.appendingPathComponent("extension").path)}
                     Button("Safari uzantı ayarlarını aç"){
-                        SFSafariApplication.showPreferencesForExtension(withIdentifier:"tr.kelebek.indir.Safari"){error in
+                        SFSafariApplication.showPreferencesForExtension(withIdentifier:SafariStatus.identifier){error in
                             if error != nil{DispatchQueue.main.async{message="Safari → Ayarlar → Uzantılar bölümünden Kelebek’i etkinleştirin."}}
+                        }
+                    }
+                    Button("Safari uzantı durumunu denetle"){
+                        SafariStatus.query{state,error in
+                            DispatchQueue.main.async{
+                                if let state=state {
+                                    message=state.isEnabled ? "Safari, Kelebek uzantısını etkin olarak tanıyor." : "Safari, Kelebek uzantısını tanıyor. Uzantılar ayarından etkinleştirin."
+                                }else{
+                                    let e=error as NSError?
+                                    let detail=e.map{" (\($0.domain) \($0.code))"} ?? ""
+                                    message="Safari uzantının durumunu bildiremedi"+detail+". Geliştirme paketinde imzasız uzantı iznini kontrol edin."
+                                }
+                            }
                         }
                     }
                     Button("Safari eşleştirme kodunu kopyala"){store.enableSafari(copy:true);message="Kodu Safari araç çubuğundaki Kelebek simgesine yapıştırın."}
