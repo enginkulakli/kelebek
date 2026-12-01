@@ -59,11 +59,11 @@
       const hidden=(prefs.small && (r.width<180 || r.height<95)) ||
         (prefs.decorative && v.muted && v.loop) || (prefs.ads && v.closest('.ad-showing,[data-ad-slot],.video-ad')) ||
         r.bottom<30 || r.top>innerHeight || r.width<1 || (fs && !fs.contains(v));
-      root.style.display=hidden?'none':'block';
+      root.style.setProperty('display',hidden?'none':'block','important');
       const parent=fs && fs!==v?fs:document.documentElement;
       if(root.parentNode!==parent) parent.append(root);
-      root.style.top=Math.max(4,r.top+7)+'px';
-      root.style.right=Math.max(4,innerWidth-r.right+7)+'px';
+      root.style.setProperty('top',Math.max(4,r.top+7)+'px','important');
+      root.style.setProperty('right',Math.max(4,innerWidth-r.right+7)+'px','important');
     }
   }
   function onPlay(e){if(e.target instanceof HTMLVideoElement) attach(e.target);}

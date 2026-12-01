@@ -82,7 +82,9 @@ def main():
             page.get_by_role("button",name="Oynat").click()
             session=context.new_cdp_session(page)
             for title in ["🦋 Videoyu İndir","İndir"]:
-                page.mouse.click(*button(session,title))
+                x,y=button(session,title)
+                print("Düğme",title,x,y,"ekran",page.viewport_size,flush=True)
+                page.mouse.click(x,y)
             target=dest/"kelebek-browser-test.webm"
             for _ in range(240):
                 if target.exists():break
