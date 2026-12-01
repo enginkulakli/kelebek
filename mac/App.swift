@@ -1,3 +1,4 @@
+import SafariServices
 import CryptoKit
 import SwiftUI
 import AppKit
@@ -167,6 +168,11 @@ struct Panel:View {
                     Text(folder).font(.callout)
                     Button("İndirme klasörünü seç"){let p=NSOpenPanel();p.canChooseDirectories=true;p.canChooseFiles=false;if p.runModal() == .OK,let u=p.url{folder=u.path}}
                     Button("Chrome eklenti klasörünü göster"){NSWorkspace.shared.selectFile(nil,inFileViewerRootedAtPath:resources.appendingPathComponent("extension").path)}
+                    Button("Safari uzantı ayarlarını aç"){
+                        SFSafariApplication.showPreferencesForExtension(withIdentifier:"tr.kelebek.indir.Safari"){error in
+                            if error != nil{DispatchQueue.main.async{message="Safari → Ayarlar → Uzantılar bölümünden Kelebek’i etkinleştirin."}}
+                        }
+                    }
                     Button("Safari eşleştirme kodunu kopyala"){store.enableSafari(copy:true);message="Kodu Safari araç çubuğundaki Kelebek simgesine yapıştırın."}
                     Text(message)
                 }else {

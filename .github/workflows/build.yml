@@ -63,5 +63,12 @@ jobs:
       - run: swiftc -swift-version 5 -parse-as-library safari/{Channel,Handler}.swift tests/safari-client.swift -o build/safari-client
       - run: python -m pip install playwright==1.55.0 imageio-ffmpeg==0.6.0 selenium==4.35.0
       - run: python -m playwright install webkit
+      - name: Safari uzantı paketini ve kaydını doğrula
+        run: |
+          ext="$PWD/build/root/Kelebek.app/Contents/PlugIns/KelebekSafari.appex"
+          codesign --verify --deep --strict "$PWD/build/root/Kelebek.app"
+          plutil -extract NSExtension.NSExtensionPointIdentifier raw "$ext/Contents/Info.plist" | grep -Fx com.apple.Safari.web-extension
+          pluginkit -a "$ext"
+          pluginkit -m -A -i tr.kelebek.indir.Safari | grep -F tr.kelebek.indir.Safari
       - run: sudo safaridriver --enable || true
       - run: python tests/safari.py

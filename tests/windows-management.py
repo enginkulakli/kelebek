@@ -46,6 +46,21 @@ def main():
         assert file.read_bytes()==b'X'*(4*1024*1024)
         assert any(start>0 and end==4*1024*1024-1 for start,end in Handler.ranges)
         called=[];k.reveal_file(job,called.append);assert called==[["explorer.exe","/select,"+str(file)]]
+        # Drive the real Tk bindings. The Explorer launch is captured instead of opening a shell window.
+        job.update(status="Tamamlandı",detail="%100");k.write(k.DATA/"gecmis.json",[job])
+        launched=[];events=[]
+        def ready(window,tree):
+            window.deiconify();tree.master.master.select(tree.master);window.update()
+            x,y,width,height=tree.bbox(job["id"],"#0");point=dict(x=x+12,y=y+height//2)
+            def click():
+                stamp=int(time.monotonic()*1000)%2000000000
+                tree.event_generate("<ButtonPress-1>",time=stamp,**point);tree.event_generate("<ButtonRelease-1>",time=stamp+1,**point)
+            click();events.append(len(launched))
+            def double():
+                click();click();window.after(100,window.destroy)
+            window.after(850,double)
+        k.gui(ready=ready,open_explorer=launched.append)
+        assert events==[0] and launched==[["explorer.exe","/select,"+str(file)]],(events,launched)
         k.erase_files(job);assert not file.exists()
         server.shutdown()
 if __name__=="__main__":main()

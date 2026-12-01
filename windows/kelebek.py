@@ -211,7 +211,7 @@ def transfer_worker(job):
     clean_work(directory)
     emit(output=output)
 
-def gui():
+def gui(ready=None,open_explorer=subprocess.Popen):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
     handle_mutex=ctypes.windll.kernel32.CreateMutexW(None,False,"Local\\KelebekDesktop01")
@@ -316,7 +316,7 @@ def gui():
         j=picked()
         if event is not None and (not j or tree.identify_row(event.y)!=j["id"]):return
         if j and j["status"]=="Tamamlandı":
-            try:reveal_file(j)
+            try:reveal_file(j,open_explorer)
             except (OSError,ValueError) as exc:messagebox.showwarning("Kelebek",str(exc) if isinstance(exc,ValueError) else "Dosya konumu açılamadı.")
     tree.bind("<Double-1>",reveal)
     bar=ttk.Frame(listing);bar.pack(fill="x")
@@ -392,7 +392,9 @@ def gui():
         buttons()
         if closing and not active:window.destroy();return
         window.after(400,tick)
-    tick();window.mainloop()
+    tick()
+    if ready:window.after(100,lambda:ready(window,tree))
+    window.mainloop()
 if __name__=="__main__":
     if sys.argv[1:]==["--transfer"]:
         try:
