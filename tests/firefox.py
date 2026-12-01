@@ -1,0 +1,66 @@
+"""Firefox WebDriver installs the real unsigned XPI temporarily and exercises Native Messaging."""
+import http.server, os, pathlib, subprocess, tempfile, threading, time
+import imageio_ffmpeg
+from selenium import webdriver
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.common.by import By
+
+root=pathlib.Path.cwd()
+app=root/"build/root/Kelebek.app"
+extension=root/"build/Kelebek-Firefox-0.3.0.xpi"
+page=b"""<!doctype html><button id=play>Oynat</button><script>
+document.querySelector('button').onclick=()=>{
+ const v=document.createElement('video');v.width=480;v.height=270;v.muted=true;v.controls=true;
+ document.body.append(v);v.src='/firefox-test.webm';v.play();
+};
+</script>"""
+with tempfile.TemporaryDirectory() as folder:
+    temp=pathlib.Path(folder);dest=temp/"target";dest.mkdir()
+    movie=temp/"clip.webm"
+    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-loglevel","error","-f","lavfi","-i","color=c=green:s=480x270:d=6","-c:v","libvpx",str(movie)],check=True)
+    payload=movie.read_bytes()
+    class Server(http.server.BaseHTTPRequestHandler):
+        def send(self,head=False):
+            movie=self.path.endswith(".webm")
+            data=payload if movie else page
+            self.send_response(200);self.send_header("Content-Type","video/webm" if movie else "text/html")
+            self.send_header("Content-Length",str(len(data)));self.end_headers()
+            if not head:self.wfile.write(data)
+        def do_GET(self):self.send()
+        def do_HEAD(self):self.send(True)
+    subprocess.run(["defaults","write","tr.kelebek.indir","folder","-string",str(dest)],check=True)
+    desktop=subprocess.Popen([str(app/"Contents/MacOS/Kelebek")])
+    try:
+        manifest=pathlib.Path.home()/"Library/Application Support/Mozilla/NativeMessagingHosts/tr.kelebek.indir.json"
+        for _ in range(30):
+            if manifest.exists():break
+            time.sleep(.5)
+        assert manifest.exists()
+        opts=webdriver.FirefoxOptions();opts.add_argument("-headless")
+        opts.set_preference("media.autoplay.default",0)
+        opts.set_preference("extensions.webextensions.restrictedDomains","")
+        with http.server.ThreadingHTTPServer(("127.0.0.1",0),Server) as server, webdriver.Firefox(options=opts) as driver:
+            threading.Thread(target=server.serve_forever,daemon=True).start()
+            driver.install_addon(str(extension),temporary=True)
+            driver.get("http://127.0.0.1:"+str(server.server_port))
+            driver.find_element(By.ID,"play").click()
+            # Closed shadow root remains closed in production. Firefox's Marionette
+            # driver exposes it via its native shadow-root lookup.
+            wait=WebDriverWait(driver,24)
+            def overlay(d):
+                return next((el for el in d.find_elements(By.CSS_SELECTOR,"html > div")
+                             if "2147483647" in (el.get_attribute("style") or "")),None)
+            layer=wait.until(overlay)
+            shadow=layer.shadow_root
+            shadow.find_element(By.CSS_SELECTOR,"section > button").click()
+            control=wait.until(lambda _: (el if (el:=shadow.find_element(By.CSS_SELECTOR,"aside button")).is_displayed() else None))
+            control.click()
+            file=dest/"firefox-test.webm"
+            for _ in range(120):
+                if file.exists():break
+                time.sleep(.2)
+            assert file.read_bytes()==payload
+            print("FIREFOX_NATIVE_DOWNLOAD_OK")
+            server.shutdown()
+    finally:
+        desktop.terminate();desktop.wait(timeout=15)

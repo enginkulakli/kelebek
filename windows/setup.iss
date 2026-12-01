@@ -8,7 +8,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\build
-OutputBaseFilename=Kelebek-0.2.0-Windows-x64
+OutputBaseFilename=Kelebek-{#KelebekVersion}-Windows-x64
 [Languages]
 Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
 [Files]

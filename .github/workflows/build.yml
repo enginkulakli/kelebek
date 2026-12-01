@@ -15,14 +15,26 @@ jobs:
       - run: swiftc -swift-version 5 mac/Engine.swift tests/main.swift -o build/test-transfer && python3 tests/transfer.py
       - run: swiftc -swift-version 5 -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/management.swift -o build/management && python3 tests/management.py
       - run: swiftc -swift-version 5 -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/finder-click.swift -o build/finder-click && build/finder-click
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - run: python3 tests/public_media.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kelebek-Gercek-Video-Testleri
+          path: build/public-media.json
       - uses: actions/upload-artifact@v4
         with:
           name: Kelebek-0.3.0-macOS-arm64
           path: build/Kelebek-0.3.0-macOS-arm64.pkg
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-Chrome
+          name: Kelebek-Chrome-Edge-0.3.0
           path: extension/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kelebek-Safari-0.3.0
+          path: build/root/Kelebek.app/Contents/PlugIns/KelebekSafari.appex/Contents/Resources/
       - uses: actions/upload-artifact@v4
         with:
           name: Kelebek-Firefox-0.3.0-unsigned
@@ -89,3 +101,15 @@ jobs:
           pkill -x Kelebek || true
       - run: sudo safaridriver --enable || true
       - run: python tests/safari.py
+  firefox:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: scripts/package-mac.sh && python scripts/firefox.py
+      - run: brew install --cask firefox
+      - run: python -m pip install imageio-ffmpeg==0.6.0 selenium==4.35.0
+      - run: python tests/firefox.py

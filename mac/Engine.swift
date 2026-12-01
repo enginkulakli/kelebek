@@ -52,6 +52,7 @@ struct Job: Codable, Identifiable {
     var folderPath:String?
     var output:SavedFile?
     var fraction = 0.0
+    var requestDeadline:Date?
 }
 func checked(_ s:String) throws -> URL {
     guard s.utf8.count <= 16384, let u=URL(string:s), ["http","https"].contains(u.scheme?.lowercased() ?? ""), u.host != nil, u.user == nil, u.password == nil else { throw Problem("Geçerli bir HTTP veya HTTPS bağlantısı girin.") }

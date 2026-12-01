@@ -13,6 +13,9 @@ for p in source.iterdir():
     if p.is_file() and p.name!="manifest.json":
         shutil.copyfile(p,root/p.name)
 (root/"background.js").write_text((root/"background.js").read_text().replace("importScripts('source.js');",""))
+for name in ("content.js","settings.js"):
+    p=root/name
+    p.write_text(p.read_text().replace("chrome.","browser."))
 (root/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2))
 with zipfile.ZipFile("build/Kelebek-Firefox-0.3.0.xpi","w",zipfile.ZIP_DEFLATED) as package:
     for file in root.iterdir():

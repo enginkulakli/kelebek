@@ -3,6 +3,7 @@ import CryptoKit
 import SwiftUI
 import AppKit
 import UserNotifications
+import Darwin
 
 class Store: ObservableObject {
     @Published var jobs=[Job]()
@@ -109,7 +110,9 @@ class Store: ObservableObject {
         guard !quitting,historyWritable else{return}
         for file in (try? fm.contentsOfDirectory(at:incoming,includingPropertiesForKeys:nil)) ?? [] where file.pathExtension=="json" {
             do{
-                let job=try JSONDecoder().decode(Job.self,from:Data(contentsOf:file))
+                var job=try JSONDecoder().decode(Job.self,from:Data(contentsOf:file))
+                if let deadline=job.requestDeadline,deadline<Date(){try fm.removeItem(at:file);continue}
+                job.requestDeadline=nil
                 if !jobs.contains(where:{$0.id==job.id}){
                     jobs.insert(job,at:0)
                     do{try save()}catch{jobs.removeFirst();throw error}
@@ -287,7 +290,15 @@ struct Panel:View {
 }
 final class Delegate:NSObject,NSApplicationDelegate {
     var window:NSWindow!,item:NSStatusItem!,store:Store!
+    private var storeLock:Int32 = -1
     func applicationDidFinishLaunching(_ n:Notification){
+        do{try mkdir(support)}catch{logFailure("Veri klasörü",error)}
+        storeLock=open(support.appendingPathComponent("desktop.lock").path,O_CREAT|O_RDWR|O_NOFOLLOW,0o600)
+        if storeLock>=0,flock(storeLock,LOCK_EX|LOCK_NB) != 0 {
+            let alert=NSAlert();alert.messageText="Kelebek zaten açık"
+            alert.informativeText="Önce açık Kelebek penceresinden uygulamadan çıkın. Ardından kullanmak istediğiniz sürümü açın."
+            alert.runModal();NSApp.terminate(nil);return
+        }
         UserDefaults.standard.register(defaults:["background":true,"limit":1])
         store=Store()
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:800,height:500),styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
@@ -306,6 +317,6 @@ final class Delegate:NSObject,NSApplicationDelegate {
         store.stopAll();return .terminateLater
     }
     @objc func reveal(){window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)}
-    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{reveal();return true}
+    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{if window != nil{reveal()};return true}
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool{!UserDefaults.standard.bool(forKey:"background")}
 }

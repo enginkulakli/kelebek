@@ -41,6 +41,7 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
         var job=Job(url:u.absoluteString,format:f,quality:String((m["quality"] as? String ?? f).prefix(150)),title:String((m["title"] as? String ?? u.lastPathComponent).prefix(200)))
         if let raw=m["jobId"] as? String,let id=UUID(uuidString:raw){job.id=id}
         if let previous=try persistedJob(job.id){return ["ok":true,"jobId":job.id.uuidString,"status":previous.status]}
+        job.requestDeadline=Date().addingTimeInterval(7)
         try mkdir(inbox)
         let file=inbox.appendingPathComponent(job.id.uuidString+".json")
         try JSONEncoder().encode(job).write(to:file,options:.atomic)
