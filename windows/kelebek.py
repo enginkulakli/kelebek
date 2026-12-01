@@ -47,18 +47,23 @@ def diagnostic(exc):
     s=detail.lower()
     for phrases, message in [
         (("drm protected","drm-protected"),"Video DRM ile korunuyor."),
+        (("not a bot",),"Site otomatik erişim doğrulaması istiyor."),
         (("sign in","login","cookies","private video","403"),"Site erişimi reddetti veya oturum istiyor."),
         (("javascript runtime","challenge solving"),"YouTube çözümlemesi için Deno kurulumunu kontrol edin."),
         (("timed out","network","connection"),"Ağ bağlantısı kurulamadı veya süre doldu."),
         (("unsupported url",),"Bu video bağlantısı desteklenmiyor."),
-        (("ffmpeg",),"Bu akışları birleştirmek için FFmpeg gerekli."),
+
         (("format",),"Seçilen format artık kullanılamıyor.")]:
         if any(p in s for p in phrases):return message
-    return "Video çözümlenemedi veya aktarım kesildi. Ayrıntılar kelebek.log dosyasında."
+    return "Video işlemi başarısız oldu. Ayrıntılar kelebek.log dosyasında."
+
+def ffmpeg():
+    bundled=ROOT/"media"/"ffmpeg.exe"
+    return str(bundled) if bundled.is_file() else shutil.which("ffmpeg")
 
 def opts():
     return dict(quiet=True,noplaylist=True,socket_timeout=20,cachedir=False,logtostderr=True,
-                concurrent_fragment_downloads=4,js_runtimes={"deno":{}})
+                ffmpeg_location=ffmpeg(),concurrent_fragment_downloads=4,js_runtimes={"deno":{}})
 
 def probe(value):
     with YoutubeDL(opts()) as ydl:
@@ -71,14 +76,14 @@ def probe(value):
             continue
         fid=str(row["format_id"])
         if audio and row.get("acodec")=="none":
-            if not shutil.which("ffmpeg"):
+            if not ffmpeg():
                 continue
             fid += "+" + audio
         if re.fullmatch(r"[A-Za-z0-9_.-]+(?:\+[A-Za-z0-9_.-]+)?",fid):
             label=str(row.get("height") or "Özgün")+("p" if row.get("height") else "")
             formats.append(dict(id=fid,label=f"{label} · {row.get('ext','video').upper()} · {fid}"))
     if info.get("has_drm"):raise ValueError("Video DRM ile korunuyor.")
-    if not formats:raise ValueError("İndirilebilir format bulunamadı. FFmpeg kurulumunu kontrol edin.")
+    if not formats:raise ValueError("Kaynak indirilebilir bir video formatı sunmadı.")
     return dict(title=info.get("title") or "Video", formats=formats)
 
 def ticket(msg):
@@ -313,7 +318,7 @@ def gui(ready=None,open_explorer=subprocess.Popen):
     except (OSError,ValueError) as e:
         diagnostic(e);jobs=[];history_issue=True
     for job in jobs:
-        if job["status"] in ("İndiriliyor","Durduruluyor","Hata"):
+        if job["status"] in ("İndiriliyor","Durduruluyor","Hazırlanıyor"):
             job.update(status="Yarım Kaldı",detail="Kısmi veri korundu.")
         receipt=DATA/"Sonuclar"/(job["id"]+".json")
         if receipt.is_file():
@@ -327,7 +332,8 @@ def gui(ready=None,open_explorer=subprocess.Popen):
     ttk.Label(window,text="Kelebek v"+version if version!="Geliştirme" else "Kelebek · Geliştirme").pack(side="bottom",anchor="w",padx=14,pady=6)
     tabs=ttk.Notebook(window);tabs.pack(fill="both",expand=True)
     form=ttk.Frame(tabs,padding=20); listing=ttk.Frame(tabs,padding=12); config=ttk.Frame(tabs,padding=16)
-    for panel,title in [(form,"Bağlantıdan İndir"),(listing,"İndirilenler"),(config,"Ayarlar")]:
+    completed=ttk.Frame(tabs,padding=12)
+    for panel,title in [(listing,"İndirmeler"),(completed,"Tamamlananlar"),(form,"Bağlantıdan İndir"),(config,"Ayarlar")]:
         tabs.add(panel,text=title)
     ttk.Label(form,text="Video bağlantısı").pack(anchor="w")
     ttk.Entry(form,textvariable=text).pack(fill="x",pady=6)
@@ -353,11 +359,17 @@ def gui(ready=None,open_explorer=subprocess.Popen):
         write(INBOX/(job["id"]+".json"),job);tabs.select(listing)
     ttk.Button(form,text="İndirmeyi başlat",command=enqueue).pack(anchor="w")
     ttk.Label(form,textvariable=status).pack(anchor="w")
-    tree=ttk.Treeview(listing,columns=("quality","state","progress"))
-    for key,title in [("#0","Video"),("quality","Kalite"),("state","Durum"),("progress","İlerleme")]:
-        tree.heading(key,text=title);tree.column(key,width=150)
-    tree.pack(fill="both",expand=True)
+    views={}
+    for panel in (listing,completed):
+        tree=ttk.Treeview(panel,columns=("quality","state","progress"))
+        for key,title in [("#0","Dosya"),("quality","Kalite"),("state","Durum"),("progress","Boyut / tarih" if panel is completed else "İlerleme")]:
+            tree.heading(key,text=title);tree.column(key,width=150)
+        tree.pack(fill="both",expand=True)
+        views[panel]=tree
+    def current_tree():
+        return views[completed if tabs.select()==str(completed) else listing]
     def picked():
+        tree=current_tree()
         selection=tree.selection()
         return next((j for j in jobs if j["id"] in selection),None)
     def stop(job):
@@ -380,7 +392,9 @@ def gui(ready=None,open_explorer=subprocess.Popen):
         try:
             if files:erase_files(j)
             write(history,[x for x in jobs if x["id"]!=j["id"]])
-            jobs.remove(j);tree.delete(j["id"])
+            jobs.remove(j)
+            for tree in views.values():
+                if tree.exists(j["id"]):tree.delete(j["id"])
             (DATA/"Sonuclar"/(j["id"]+".json")).unlink(missing_ok=True)
         except (OSError,ValueError):messagebox.showerror("Kelebek","Dosya konumu doğrulanamadı veya silinemedi.")
     def delete():
@@ -403,22 +417,26 @@ def gui(ready=None,open_explorer=subprocess.Popen):
         ttk.Button(dialog,text="Vazgeç",command=dialog.destroy).pack(fill="x")
     def reveal(event=None):
         j=picked()
-        if event is not None and (not j or tree.identify_row(event.y)!=j["id"]):return
+        if event is not None and (not j or event.widget.identify_row(event.y)!=j["id"]):return
         if j and j["status"]=="Tamamlandı":
             try:reveal_file(j,open_explorer,folder.get())
             except (OSError,ValueError) as exc:messagebox.showwarning("Kelebek",str(exc) if isinstance(exc,ValueError) else "Dosya konumu açılamadı.")
-    tree.bind("<Double-1>",reveal)
-    bar=ttk.Frame(listing);bar.pack(fill="x")
-    actions=[(ttk.Button(bar,text=title,command=cmd),states) for title,cmd,states in [
-        ("Duraklat",pause,["İndiriliyor"]),("Devam Ettir",resume,["Duraklatıldı","Yarım Kaldı"]),
-        ("Yeniden Başlat",lambda:resume(True),["Yarım Kaldı"]),("Dosya Gezgini’nde Göster",reveal,["Tamamlandı"]),
-        ("Sil",delete,["Sırada","İndiriliyor","Tamamlandı","Duraklatıldı","Yarım Kaldı"])]]
+    actions=[]
+    for panel,tree in views.items():
+        tree.bind("<Double-1>",reveal)
+        bar=ttk.Frame(panel);bar.pack(fill="x")
+        for title,cmd,states in [
+            ("Duraklat",pause,["Hazırlanıyor","İndiriliyor"]),("Devam Ettir",resume,["Duraklatıldı","Yarım Kaldı","Hata"]),
+            ("Yeniden Başlat",lambda:resume(True),["Yarım Kaldı"]),("Dosya Gezgini’nde Göster",reveal,["Tamamlandı"]),
+            ("Sil",delete,["Sırada","Hazırlanıyor","İndiriliyor","Tamamlandı","Duraklatıldı","Yarım Kaldı","Hata"])]:
+            actions.append((ttk.Button(bar,text=title,command=cmd),states))
     def buttons(*_):
         j=picked()
         for btn,states in actions:
             if j and j["status"] in states:btn.pack(side="left")
             else:btn.pack_forget()
-    tree.bind("<<TreeviewSelect>>",buttons)
+    for tree in views.values():tree.bind("<<TreeviewSelect>>",buttons)
+    tabs.bind("<<NotebookTabChanged>>",buttons)
     def choose():
         dest=filedialog.askdirectory()
         if dest:folder.set(dest);write(settings,{"klasor":dest})
@@ -434,13 +452,15 @@ def gui(ready=None,open_explorer=subprocess.Popen):
         active[job["id"]]=p
         p.stdin.write(json.dumps(job).encode());p.stdin.close()
         def monitor():
-            error="İndirme kesildi. Kısmi dosya korundu."
+            error="İndirme işlemi beklenmedik biçimde kapandı."
             for line in p.stdout:
                 try:msg=json.loads(line)
                 except ValueError:continue
                 if "progress" in msg:events.put(("progress",job["id"],msg["progress"]))
                 if "error" in msg:error=msg["error"]
-            p.wait();events.put(("done",job["id"],error))
+            code=p.wait()
+            if code:diagnostic(RuntimeError(f"İndirme işlemi çıkış kodu {code}"))
+            events.put(("done",job["id"],error))
         threading.Thread(target=monitor,daemon=True).start()
     def close():
         nonlocal closing
@@ -474,24 +494,39 @@ def gui(ready=None,open_explorer=subprocess.Popen):
                     receipt=DATA/"Sonuclar"/(key+".json")
                     if receipt.is_file():job.update(output=json.loads(receipt.read_text(encoding="utf8")),status="Tamamlandı",detail="%100")
                     elif job["status"]=="Durduruluyor":job.update(status="Duraklatıldı",detail="Kısmi dosya korundu.")
-                    else:job.update(status="Yarım Kaldı",detail=result)
+                    else:job.update(status="Yarım Kaldı" if job["status"]=="İndiriliyor" else "Hata",detail=result)
                     changed=True
                     if key in deletion:remove(job,deletion.pop(key))
-                else:job["detail"]=result
+                else:
+                    if job["status"]=="Hazırlanıyor":job["status"]="İndiriliyor"
+                    job["detail"]=result
         for job in jobs:
             if not closing and not active and job["status"]=="Sırada":
-                job.setdefault("folder",folder.get());job["status"]="İndiriliyor";write(history,jobs)
+                job.setdefault("folder",folder.get());job["status"]="Hazırlanıyor";write(history,jobs)
                 try:start(job.copy())
-                except OSError:job.update(status="Yarım Kaldı",detail="İndirme işlemi başlatılamadı.");changed=True
-            values=(job["quality"],job["status"],job["detail"])
+                except OSError as exc:diagnostic(exc);job.update(status="Hata",detail="İndirme işlemi başlatılamadı.");changed=True
+            done=job["status"]=="Tamamlandı"
+            tree=views[completed if done else listing]
+            other=views[listing if done else completed]
+            if other.exists(job["id"]):other.delete(job["id"])
+            detail=job["detail"]
+            title=job["title"]
+            if done and job.get("output"):
+                file=Path(job["output"]["path"])
+                title=file.name
+                try:
+                    stat=file.stat()
+                    detail=f"{stat.st_size/1e6:.2f} MB · "+time.strftime("%d.%m.%Y %H:%M",time.localtime(stat.st_mtime))
+                except OSError:pass
+            values=(job["quality"],job["status"],detail)
             if tree.exists(job["id"]):tree.item(job["id"],values=values)
-            else:tree.insert("","end",iid=job["id"],text=job["title"],values=values)
+            else:tree.insert("","end",iid=job["id"],text=title,values=values)
         if changed:write(history,jobs)
         buttons()
         if closing and not active:window.destroy();return
         window.after(400,tick)
     tick()
-    if ready:window.after(100,lambda:ready(window,tree))
+    if ready:window.after(100,lambda:ready(window,views[completed]))
     try:window.mainloop()
     finally:workers.close()
 if __name__=="__main__":

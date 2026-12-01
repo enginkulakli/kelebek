@@ -12,6 +12,17 @@ jobs:
           python-version: "3.12"
       - run: node tests/extension.cjs
       - run: node tests/overlay.cjs
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - uses: actions/cache@v4
+        id: media
+        with:
+          path: build/media
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - if: steps.media.outputs.cache-hit != 'true'
+        run: scripts/build-ffmpeg.sh > ffmpeg-build.log || { tail -80 ffmpeg-build.log; exit 1; }
+      - run: python3 -m pip install 'yt-dlp[default]==2026.11.23' pyinstaller==6.16.0
       - run: scripts/package-mac.sh
       - run: python3 scripts/firefox.py
       - run: python3 tests/native.py
@@ -31,20 +42,20 @@ jobs:
           path: build/public-media.json
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-0.3.0-macOS-arm64
-          path: build/Kelebek-0.3.0-macOS-arm64.pkg
+          name: Kelebek-0.3.1-macOS-arm64
+          path: build/Kelebek-0.3.1-macOS-arm64.pkg
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-Chrome-Edge-0.3.0
+          name: Kelebek-Chrome-Edge-0.3.1
           path: extension/
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-Safari-0.3.0
+          name: Kelebek-Safari-0.3.1
           path: build/root/Kelebek.app/Contents/PlugIns/KelebekSafari.appex/Contents/Resources/
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-Firefox-0.3.0-unsigned
-          path: build/Kelebek-Firefox-0.3.0.xpi
+          name: Kelebek-Firefox-0.3.1-unsigned
+          path: build/Kelebek-Firefox-0.3.1.xpi
   windows:
     runs-on: windows-2022
     steps:
@@ -52,11 +63,23 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc make diffutils curl tar gzip
+      - uses: actions/cache@v4
+        id: media
+        with:
+          path: build/media
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - if: steps.media.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: scripts/build-ffmpeg.sh > ffmpeg-build.log || { tail -80 ffmpeg-build.log; exit 1; }
       - run: python -m pip install yt-dlp==2026.11.23 pyinstaller==6.16.0
       - run: python -m compileall -q windows
       - run: node tests/extension.cjs
       - run: node tests/overlay.cjs
-      - run: pyinstaller --noconfirm --onedir --name Kelebek --collect-all yt_dlp --copy-metadata yt-dlp --add-data "extension;extension" --add-data "extension-id.txt;." --add-data "LICENSE;." --add-data "windows/version.txt;." windows/kelebek.py
+      - run: pyinstaller --noconfirm --onedir --name Kelebek --collect-all yt_dlp --copy-metadata yt-dlp --add-data "extension;extension" --add-data "extension-id.txt;." --add-data "LICENSE;." --add-data "windows/version.txt;." --add-data "build/media;media" windows/kelebek.py
       - run: python tests/windows-management.py
       - run: python scripts/firefox.py
       - run: |
@@ -67,7 +90,7 @@ jobs:
       - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" windows/setup.iss'
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-0.3.0-Windows-x64
+          name: Kelebek-0.3.1-Windows-x64
           path: build/*.exe
   browser:
     runs-on: macos-15
@@ -76,18 +99,40 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - uses: actions/cache@v4
+        id: media
+        with:
+          path: build/media
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - if: steps.media.outputs.cache-hit != 'true'
+        run: scripts/build-ffmpeg.sh > ffmpeg-build.log || { tail -80 ffmpeg-build.log; exit 1; }
+      - run: python3 -m pip install 'yt-dlp[default]==2026.11.23' pyinstaller==6.16.0
       - run: scripts/package-mac.sh
       - run: python -m pip install playwright==1.55.0
       - run: python -m playwright install chromium
       - run: python tests/chrome.py
   safari:
     runs-on: macos-15
-    timeout-minutes: 12
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - uses: actions/cache@v4
+        id: media
+        with:
+          path: build/media
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - if: steps.media.outputs.cache-hit != 'true'
+        run: scripts/build-ffmpeg.sh > ffmpeg-build.log || { tail -80 ffmpeg-build.log; exit 1; }
+      - run: python3 -m pip install 'yt-dlp[default]==2026.11.23' pyinstaller==6.16.0
       - run: scripts/package-mac.sh
       - run: swiftc -swift-version 5 -parse-as-library safari/{Channel,Handler}.swift tests/safari-client.swift -o build/safari-client
       - run: python -m pip install playwright==1.55.0 imageio-ffmpeg==0.6.0 selenium==4.35.0
@@ -101,7 +146,7 @@ jobs:
           pluginkit -m -A -i tr.kelebek.indir.Safari | grep -F tr.kelebek.indir.Safari
       - name: Validate the shipped bundle with WebKit and query Safari
         run: |
-          pkgutil --expand-full build/Kelebek-0.3.0-macOS-arm64.pkg build/expanded
+          pkgutil --expand-full build/Kelebek-0.3.1-macOS-arm64.pkg build/expanded
           app="$PWD/build/expanded/Payload/Kelebek.app"
           codesign --verify --deep --strict "$app"
           swiftc -parse-as-library tests/safari-bundle.swift -o build/safari-bundle
@@ -115,12 +160,23 @@ jobs:
       - run: python tests/safari.py
   firefox:
     runs-on: macos-15
-    timeout-minutes: 12
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - uses: actions/cache@v4
+        id: media
+        with:
+          path: build/media
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - if: steps.media.outputs.cache-hit != 'true'
+        run: scripts/build-ffmpeg.sh > ffmpeg-build.log || { tail -80 ffmpeg-build.log; exit 1; }
+      - run: python3 -m pip install 'yt-dlp[default]==2026.11.23' pyinstaller==6.16.0
       - run: scripts/package-mac.sh && python scripts/firefox.py
       - run: brew install --cask firefox
       - run: python -m pip install imageio-ffmpeg==0.6.0 selenium==4.35.0

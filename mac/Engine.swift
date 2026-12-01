@@ -52,6 +52,7 @@ struct Job: Codable, Identifiable {
     var folderPath:String?
     var output:SavedFile?
     var fraction = 0.0
+    var completedAt:Date?
     var requestDeadline:Date?
 }
 func checked(_ s:String) throws -> URL {
@@ -63,11 +64,14 @@ func extractorFailure(_ detail:String)->Problem {
     logDetail("yt-dlp",detail)
     let s=detail.lowercased()
     if s.contains("drm protected") || s.contains("drm-protected"){return Problem("Video DRM ile korunuyor.")}
+    if s.contains("not a bot") || s.contains("not a robot"){return Problem("YouTube otomatik erişim doğrulaması istiyor.")}
+    if s.contains("failed to load python") || s.contains("library load disallowed"){return Problem("macOS paket içindeki Python motorunu yükleyemedi. Ayrıntılar kelebek.log dosyasında.")}
+    if s.contains("410: gone") || s.contains("http error 410"){return Problem("Medya bağlantısının süresi dolmuş. Sayfayı yenileyip tekrar deneyin.")}
     if s.contains("sign in") || s.contains("login") || s.contains("cookies") || s.contains("private video") || s.contains("403"){return Problem("Site erişimi reddetti veya oturum istiyor. Kelebek tarayıcı çerezlerini otomatik kullanmaz.")}
-    if s.contains("javascript runtime") || s.contains("challenge solving"){return Problem("YouTube çözümlemesi için Deno gerekli. Deno kurulumunu kontrol edin.")}
+    if s.contains("javascript runtime") || s.contains("challenge solving"){return Problem("YouTube çözümlemesi için JavaScript doğrulaması tamamlanamadı.")}
     if s.contains("timed out") || s.contains("network") || s.contains("connection") || s.contains("resolve host"){return Problem("Ağ bağlantısı kurulamadı veya süre doldu.")}
     if s.contains("unsupported url"){return Problem("Video bağlantısı bu çıkarıcı tarafından desteklenmiyor.")}
-    if s.contains("ffmpeg"){return Problem("Bu ses ve görüntü akışlarını birleştirmek için FFmpeg gerekli.")}
+    if s.contains("ffmpeg") && ffmpeg()==nil{return Problem("Bu ses ve görüntü akışlarını birleştirmek için FFmpeg gerekli.")}
     if s.contains("format"){return Problem("Seçilen format kaynakta kullanılamıyor. Kaliteleri yeniden getirin.")}
     return Problem("Video çözümlenemedi veya artık erişilebilir değil. Ayrıntılar kelebek.log dosyasında.")
 }
@@ -79,11 +83,13 @@ func run(_ path:String,_ args:[String],extractor:Bool=false) throws -> Data {
     defer{try? fm.removeItem(at:errorURL)}
     let stderr=try FileHandle(forWritingTo:errorURL);defer{try? stderr.close()}
     p.standardError=stderr
-    try p.run()
+    do {try p.run()} catch {logFailure(path,error);throw Problem("Yardımcı işlem başlatılamadı: "+p.executableURL!.lastPathComponent)}
     let data=pipe.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
     if p.terminationStatus != 0 {
         let detail=(try? String(contentsOf:errorURL,encoding:.utf8)) ?? ""
+        logDetail(path,"Çıkış: \(p.terminationStatus), neden: \(p.terminationReason.rawValue)")
+        if p.terminationReason == .uncaughtSignal {throw Problem("İndirme motoru sistem tarafından sonlandırıldı.")}
         if extractor{throw extractorFailure(detail)}
         if !detail.isEmpty{logDetail(URL(fileURLWithPath:path).lastPathComponent,detail)}
         throw Problem("Kaynağa erişilemedi. Ağ veya kaynak yanıtını kontrol edin.")
@@ -91,25 +97,20 @@ func run(_ path:String,_ args:[String],extractor:Bool=false) throws -> Data {
     return data
 }
 let version="2026.11.23"
-let digest="57654854886d0398a798895aadf5173e2749fbb5e249b9f3728022ab376e11fb"
+// Test executables live next to the staged app. Installed applications only use their own resources.
+func runtimeResources()->URL {
+    if Bundle.main.bundleURL.pathExtension=="app" { return resources }
+    return URL(fileURLWithPath:CommandLine.arguments[0]).standardizedFileURL.deletingLastPathComponent()
+        .appendingPathComponent("root/Kelebek.app/Contents/Resources")
+}
 func engine() throws -> String {
-    let file=support.appendingPathComponent("yt-dlp-"+version)
-    if fm.isExecutableFile(atPath:file.path) {return file.path}
-    try mkdir(support)
-    let tmp=support.appendingPathComponent(UUID().uuidString)
-    defer {try? fm.removeItem(at:tmp)}
-    do {
-        _=try run("/usr/bin/curl",["--fail","--location","--silent","--proto","=https","--proto-redir","=https","--max-time","240","-o",tmp.path,"https://github.com/yt-dlp/yt-dlp/releases/download/"+version+"/yt-dlp_macos"])
-        let hash=SHA256.hash(data:try Data(contentsOf:tmp,options:.mappedIfSafe)).map{String(format:"%02x",$0)}.joined()
-        guard hash==digest else {throw Problem("Motor dosyası doğrulanamadı.")}
-        try fm.setAttributes([.posixPermissions:0o700],ofItemAtPath:tmp.path)
-        do {try fm.moveItem(at:tmp,to:file)} catch {if !fm.isExecutableFile(atPath:file.path){throw error}}
-    } catch {throw Problem("İndirme motoru kurulamadı. İlk kullanım için GitHub bağlantısını kontrol edin.")}
+    let file=runtimeResources().appendingPathComponent("yt-dlp/yt-dlp")
+    guard fm.isExecutableFile(atPath:file.path) else {throw Problem("Paket içindeki indirme motoru bulunamadı. Kelebek paketini yeniden kurun.")}
     return file.path
 }
 func toolPath(_ name:String)->String? {
-    let path=ProcessInfo.processInfo.environment["PATH"]?.split(separator:":").map(String.init) ?? []
-    return (["/opt/homebrew/bin","/usr/local/bin"]+path).filter{$0.hasPrefix("/")}.map{$0+"/"+name}.first{fm.isExecutableFile(atPath:$0)}
+    let path=runtimeResources().appendingPathComponent("media/"+name).path
+    return fm.isExecutableFile(atPath:path) ? path : nil
 }
 func ffmpeg()->String? {toolPath("ffmpeg")}
 let common=["--ignore-config","--no-playlist","--socket-timeout","20","--retries","2"]
@@ -132,7 +133,11 @@ func probe(_ u:URL)throws ->Info {
         return Format(id:id,label:h+" · "+((r["ext"] as? String) ?? "video").uppercased()+" · "+id)
     }
     if rows.isEmpty && (item["formats"] as? [[String:Any]])?.contains(where:{($0["has_drm"] as? Bool)==true})==true{throw Problem("Video DRM ile korunuyor.")}
-    guard !formats.isEmpty else{throw Problem("İndirilebilir format bulunamadı. Ayrı ses ve video akışları için FFmpeg kurulumunu kontrol edin.")}
+    guard !formats.isEmpty else{
+        logDetail("Formatlar","Kaynak satırı: \(rows.count), ayrı ses: \(audio != nil), FFmpeg: \(merger != nil)")
+        if merger==nil && audio != nil {throw Problem("Paket içindeki FFmpeg bulunamadı.")}
+        throw Problem("Kaynak indirilebilir bir video formatı sunmadı.")
+    }
     return Info(title:item["title"] as? String ?? "Video",formats:formats,thumbnail:item["thumbnail"] as? String)
 }
 func filename(_ s:String)->String {
@@ -142,10 +147,12 @@ func filename(_ s:String)->String {
 struct SavedFile:Codable {
     let path:String
     let device,inode:UInt64
+    var bytes:Int64?
     let created:Date?
     init(_ url:URL)throws {
         let attrs=try fm.attributesOfItem(atPath:url.path)
         guard let d=attrs[.systemNumber] as? NSNumber,let i=attrs[.systemFileNumber] as? NSNumber else{throw Problem("Dosya kimliği okunamadı.")}
+        bytes=(attrs[.size] as? NSNumber)?.int64Value
         path=url.path;device=d.uint64Value;inode=i.uint64Value;created=attrs[.creationDate] as? Date
     }
     func verifiedURL()throws -> URL {
@@ -270,7 +277,12 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
             try prior.write(to:meta,atomically:true,encoding:.utf8)
             args += ["-C","-","-H","If-Range: "+prior]
         }
-        p.arguments=args+["--",u.absoluteString];p.standardOutput=pipe;p.standardError=FileHandle.nullDevice
+        p.arguments=args+["--",u.absoluteString];p.standardOutput=pipe
+        let errFile=work.appendingPathComponent("curl-"+UUID().uuidString)
+        guard fm.createFile(atPath:errFile.path,contents:nil,attributes:[.posixPermissions:0o600]) else{throw Problem("İşlem günlüğü oluşturulamadı.")}
+        defer{try? fm.removeItem(at:errFile)}
+        let err=try FileHandle(forWritingTo:errFile);defer{try? err.close()}
+        p.standardError=err
         p.standardInput=lease.file;try control.start(p)
         let start=Date()
         while p.isRunning {
@@ -282,10 +294,17 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
         }
         p.waitUntilExit();try control.check()
         let mime=String(decoding:pipe.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self).lowercased()
+        if p.terminationStatus != 0 {logDetail("curl","Çıkış: \(p.terminationStatus) "+((try? String(contentsOf:errFile,encoding:.utf8)) ?? ""))}
         if existing>0 && [22,33,36].contains(p.terminationStatus){throw Problem("Kaynak devam isteğini reddetti. Kısmi dosya korundu. Yeniden Başlat seçeneğini kullanın.")}
         guard p.terminationStatus==0,!mime.contains("text/"),!mime.contains("json"),(try? tmp.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0 > 0 else{
             if !fm.fileExists(atPath:tmp.path){try? cleanWork(work)}
-            throw Problem("Aktarım kesildi. Bağlantıyı kontrol edip devam ettirebilirsiniz.")
+            switch p.terminationStatus {
+            case 5,6,7,18,28,52,55,56: throw Problem("Ağ aktarımı kesildi veya bağlantı kurulamadı.")
+            case 22: throw Problem("Sunucu medya isteğini reddetti. Güncel bağlantıyı kontrol edin.")
+            case 23: throw Problem("Dosya yazılamadı. İndirme klasörünü ve boş alanı kontrol edin.")
+            case 0: throw Problem("Kaynak video yerine boş dosya, metin veya giriş sayfası gönderdi.")
+            default: throw Problem("Aktarım işlemi başarısız oldu (kod \(p.terminationStatus)).")
+            }
         }
         output=try place(tmp,folder,name,u.pathExtension.lowercased())
     } else {
@@ -316,7 +335,11 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
         }
         p.waitUntilExit()
         try control.check()
-        guard p.terminationStatus==0 else{throw extractorFailure(diagnostic)}
+        guard p.terminationStatus==0 else{
+            logDetail("yt-dlp","Çıkış: \(p.terminationStatus), neden: \(p.terminationReason.rawValue)")
+            if p.terminationReason == .uncaughtSignal {logDetail("yt-dlp",diagnostic);throw Problem("İndirme motoru sistem tarafından sonlandırıldı.")}
+            throw extractorFailure(diagnostic+String(decoding:buffer,as:UTF8.self))
+        }
         if let path=reportedPath {
             let file=URL(fileURLWithPath:path,relativeTo:work).standardizedFileURL
             let attrs=try file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])

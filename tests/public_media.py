@@ -8,7 +8,7 @@ sources={
     "Facebook":"https://www.facebook.com/cnn/videos/10155529876156509/",
     "Instagram Reels":"https://www.instagram.com/reel/Chunk8-jurw/",
 }
-binary=pathlib.Path.home()/"Library/Application Support/Kelebek/yt-dlp-2026.11.23"
+binary=pathlib.Path("build/root/Kelebek.app/Contents/Resources/yt-dlp/yt-dlp").resolve()
 def attempt(item):
     name, url=item
     with tempfile.TemporaryDirectory() as root:

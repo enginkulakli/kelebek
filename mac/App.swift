@@ -42,7 +42,7 @@ class Store: ObservableObject {
         do {
             try mkdir(root)
             if fm.fileExists(atPath:state.path){jobs=try JSONDecoder().decode([Job].self,from:Data(contentsOf:state))}
-            for i in jobs.indices where ["Devam Edenler","Durduruluyor","Hata"].contains(jobs[i].status) {
+            for i in jobs.indices where ["Devam Edenler","Durduruluyor","Hazırlanıyor"].contains(jobs[i].status) {
                 jobs[i].status="Yarım Kaldı";jobs[i].detail="Devam ettirebilir veya yeniden başlatabilirsiniz."
             }
         } catch {
@@ -76,7 +76,7 @@ class Store: ObservableObject {
         jobs[i].status="Durduruluyor";persist();control.stop()
     }
     func resume(_ id:UUID,fresh:Bool=false){
-        guard active[id]==nil,let i=jobs.firstIndex(where:{$0.id==id}),["Yarım Kaldı","Duraklatıldı"].contains(jobs[i].status) else{return}
+        guard active[id]==nil,let i=jobs.firstIndex(where:{$0.id==id}),["Yarım Kaldı","Duraklatıldı","Hata"].contains(jobs[i].status) else{return}
         if fresh{do{try eraseFiles(jobs[i]);jobs[i].fraction=0}catch{warning="Kısmi dosya kaldırılamadı.";return}}
         jobs[i].status="İndirme Kuyruğu";jobs[i].detail="";persist();tick()
     }
@@ -135,24 +135,25 @@ class Store: ObservableObject {
             let folder=URL(fileURLWithPath:jobs[i].folderPath ?? UserDefaults.standard.string(forKey:"folder") ?? fm.urls(for:.downloadsDirectory,in:.userDomainMask)[0].path)
             jobs[i].folderPath=folder.path
             let job=jobs[i],control=TransferControl()
-            active[job.id]=control;jobs[i].status="Devam Edenler";persist()
+            active[job.id]=control;jobs[i].status="Hazırlanıyor";persist()
             DispatchQueue.global(qos:.utility).async{
                 var errorText:String?
                 var saved:SavedFile?
                 var paused=false
                 do {saved=try download(job,folder:folder,control:control){value,detail in DispatchQueue.main.async{
-                    if let i=self.jobs.firstIndex(where:{$0.id==job.id}){self.jobs[i].fraction=value;self.jobs[i].detail=detail
+                    if let i=self.jobs.firstIndex(where:{$0.id==job.id}){if self.jobs[i].status=="Hazırlanıyor"{self.jobs[i].status="Devam Edenler"};self.jobs[i].fraction=value;self.jobs[i].detail=detail
                         if self.lastProgressWrite.timeIntervalSinceNow < -2 {self.lastProgressWrite=Date();self.persist()}
                     }
-                }}} catch is Paused {paused=true} catch {errorText=(error as? Problem)?.message ?? "Dosya kaydedilemedi. Klasör erişimini kontrol edin."}
+                }}} catch is Paused {paused=true} catch {logFailure("İndirme",error);errorText=(error as? Problem)?.message ?? "Dosya kaydedilemedi. Klasör erişimini kontrol edin."}
                 let result=errorText, output=saved, wasPaused=paused
                 DispatchQueue.main.async{
                     self.active.removeValue(forKey:job.id)
                     if let i=self.jobs.firstIndex(where:{$0.id==job.id}){
                         self.jobs[i].output=output
-                        self.jobs[i].status=wasPaused ? "Duraklatıldı" : result==nil ? "Tamamlananlar":"Yarım Kaldı"
+                        self.jobs[i].status=wasPaused ? "Duraklatıldı" : result==nil ? "Tamamlananlar":(self.jobs[i].fraction>0 || ((try? fm.contentsOfDirectory(atPath:workDirectory(job,folder).path)) ?? []).contains(where:{$0=="veri" || $0.hasSuffix(".part")}) ? "Yarım Kaldı":"Hata")
                         self.jobs[i].detail=result ?? (wasPaused ? "Kısmi dosya korundu." : "Tamamlandı")
                     }
+                    if output != nil,let i=self.jobs.firstIndex(where:{$0.id==job.id}){self.jobs[i].fraction=1;self.jobs[i].completedAt=Date()}
                     if let files=self.pendingDelete.removeValue(forKey:job.id){self.erase(job.id,files:files)}
                     self.persist()
                     if self.quitting && self.active.isEmpty {NSApp.reply(toApplicationShouldTerminate:true)}
@@ -166,7 +167,7 @@ class Store: ObservableObject {
         }
     }
 }
-let sections=["İndirilenler","Devam Edenler","İndirme Kuyruğu","Tamamlananlar","Bağlantıdan İndir","Ayarlar"]
+let sections=["İndirmeler","Tamamlananlar","Bağlantıdan İndir","Ayarlar"]
 struct DownloadRow:View {
     let j:Job
     @ObservedObject var store:Store
@@ -174,11 +175,12 @@ struct DownloadRow:View {
     var body:some View {
         HStack{
                             if let s=j.thumbnail,let u=URL(string:s),u.scheme=="https"{AsyncImage(url:u){img in img.resizable().scaledToFit()}placeholder:{Color.clear}.frame(width:75,height:48)}
-                            VStack(alignment:.leading,spacing:5){Text(j.title).bold().accessibilityIdentifier("kelebek-title-"+j.id.uuidString);Text(j.quality+" · "+j.status).font(.caption)
+                            VStack(alignment:.leading,spacing:5){Text(j.title).bold().accessibilityIdentifier("kelebek-title-"+j.id.uuidString);Text(j.quality+" · "+(["Devam Edenler":"İndiriliyor","İndirme Kuyruğu":"Bekliyor","Tamamlananlar":"Tamamlandı"][j.status] ?? j.status)).font(.caption)
+                                if let out=j.output {Text(URL(fileURLWithPath:out.path).lastPathComponent+" · "+(out.bytes.map{ByteCountFormatter.string(fromByteCount:$0,countStyle:.file)} ?? "")+" "+((j.completedAt ?? out.created)?.formatted() ?? "")).font(.caption)}
                                 ProgressView(value:j.fraction);Text("%"+String(Int(max(0,min(1,j.fraction))*100))+" · "+j.detail).font(.caption)
                                 HStack{
-                                    if j.status=="Devam Edenler"{Button("Duraklat"){store.pause(j.id)}}
-                                    if ["Yarım Kaldı","Duraklatıldı"].contains(j.status){Button("Devam Ettir"){store.resume(j.id)}}
+                                    if ["Devam Edenler","Hazırlanıyor"].contains(j.status){Button("Duraklat"){store.pause(j.id)}}
+                                    if ["Yarım Kaldı","Duraklatıldı","Hata"].contains(j.status){Button("Devam Ettir"){store.resume(j.id)}}
                                     if j.status=="Yarım Kaldı"{Button("Yeniden Başlat"){store.resume(j.id,fresh:true)}}
                                     if j.status=="Tamamlananlar"{Button("Finder’da Göster"){store.reveal(j)}}
                                     Button("Sil"){onDelete()}.disabled(j.status=="Durduruluyor")
@@ -228,7 +230,7 @@ struct Panel:View {
                         Picker("Kalite ve format",selection:$selected){ForEach(result.formats,id:\.id){Text($0.label).tag($0.id)}}
                         Button("İndirmeyi başlat"){
                             guard store.add(Job(url:url,format:selected,quality:result.formats.first{$0.id==selected}?.label ?? selected,title:name,thumbnail:result.thumbnail)) else{return}
-                            section="İndirilenler";url="";info=nil
+                            section="İndirmeler";url="";info=nil
                         }.buttonStyle(.borderedProminent)
                     }
                     Text(message).foregroundStyle(.secondary)
@@ -264,7 +266,7 @@ struct Panel:View {
                     Button("Safari eşleştirme kodunu kopyala"){store.enableSafari(copy:true);message="Kodu Safari araç çubuğundaki Kelebek simgesine yapıştırın."}
                     Text(message)
                 }else {
-                    let rows=store.jobs.filter{section=="İndirilenler" || $0.status==section}
+                    let rows=store.jobs.filter{section=="İndirmeler" ? $0.status != "Tamamlananlar" : $0.status==section}
                     if rows.isEmpty{Text("Burada henüz indirme yok.").foregroundStyle(.secondary)}
                     ScrollView{VStack(spacing:12){ForEach(rows){j in
                         DownloadRow(j:j,store:store){deleteJob=j}

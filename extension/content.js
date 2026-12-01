@@ -1,4 +1,6 @@
 (() => {
+  let dismissed=false;
+  function dismiss(){dismissed=true;for(const player of players.values())player.reset();layout();}
   const players = new Map();
   const protectedVideos = new WeakSet();
   let prefs = {small:true, decorative:true, ads:true};
@@ -13,8 +15,9 @@
     const root=document.createElement('div');
     root.style.cssText='all:initial!important;position:fixed!important;z-index:2147483647!important;pointer-events:none!important';
     const shadow=root.attachShadow({mode:'closed'});
-    shadow.innerHTML='<style>:host{color-scheme:light}section{font:13px system-ui;color:#192a2b;text-align:right}button,select{font:600 13px system-ui;pointer-events:auto;cursor:pointer;padding:7px 11px;border:0;border-radius:9px}button{background:#163d38;color:white}button:disabled{opacity:.65}aside{pointer-events:auto;max-width:260px;background:white;padding:9px;border-radius:10px;margin-top:4px;box-shadow:0 3px 18px #0003}select{max-width:100%}p{margin:4px}</style><section><button type="button">🦋 Videoyu İndir</button><aside hidden><p role="status"></p><select aria-label="Kalite ve format" hidden></select> <button type="button" hidden>İndir</button></aside></section>';
-    const [open,send]=shadow.querySelectorAll('button');
+    shadow.innerHTML='<style>:host{color-scheme:light}section{font:13px system-ui;color:#192a2b;text-align:right}button,select{font:600 13px system-ui;pointer-events:auto;cursor:pointer;padding:7px 11px;border:0;border-radius:9px}button{background:#163d38;color:white}button:disabled{opacity:.65}aside{pointer-events:auto;max-width:260px;background:white;padding:9px;border-radius:10px;margin-top:4px;box-shadow:0 3px 18px #0003}select{max-width:100%}p{margin:4px}</style><section><button type="button">🦋 Videoyu İndir</button> <button type="button" aria-label="İndirme çubuğunu kapat">×</button><aside hidden><p role="status"></p><select aria-label="Kalite ve format" hidden></select> <button type="button" hidden>İndir</button></aside></section>';
+    const [open,close,send]=shadow.querySelectorAll('button');
+    close.onclick=e=>{if(e.isTrusted){e.stopPropagation();dismiss();}};
     const panel=shadow.querySelector('aside'), note=shadow.querySelector('p'), select=shadow.querySelector('select');
     let target, title, jobId, sequence=0;
     const reset=()=>{sequence++;panel.hidden=true; target=null; jobId=null;};
@@ -53,21 +56,8 @@
       jobId=jobId||crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('').replace(/^(........)(....)(....)(....)(............)$/,'$1-$2-$3-$4-$5');
       try {const r=await chrome.runtime.sendMessage({action:'enqueue',url:target,format:select.value,title,jobId,quality:select.selectedOptions[0]?.text});
         if(current!==sequence)return;
-        if(!r?.ok || !r.jobId){note.textContent=r?.error||'Kelebek kuyruğu görevi onaylamadı.';return;}
-        note.textContent='Kelebek kuyruğuna eklendi.';
-        select.hidden=send.hidden=true;
-        const track=async()=>{
-          if(current!==sequence || !video.isConnected)return;
-          try{
-            const value=await chrome.runtime.sendMessage({action:'status',jobId:r.jobId});
-            if(current!==sequence)return;
-            if(value?.status){
-              note.textContent=value.status+(typeof value.progress==='number' && value.status==='Devam Edenler'?' · %'+Math.round(value.progress*100):'')+(value.detail?' · '+value.detail:'');
-              if(!['Tamamlananlar','Tamamlandı','Yarım Kaldı','Duraklatıldı'].includes(value.status))setTimeout(track,2500);
-            }else if(value?.error)note.textContent=value.error;
-          }catch{if(current===sequence)note.textContent='Kelebek bağlantısı kesildi.';}
-        };
-        setTimeout(track,1200);
+        if(!r?.ok || typeof r.jobId!=="string" || r.jobId.replace(/-/g,"").toLowerCase()!==jobId.replace(/-/g,"").toLowerCase()){note.textContent=r?.error||'Kelebek kuyruğu görevi onaylamadı.';return;}
+        dismiss();
       } catch {note.textContent='Kelebek bağlantısı kesildi.';} finally {send.disabled=false;}
     };
     players.set(video,{root,reset});
@@ -77,7 +67,7 @@
     for(const [v,{root}] of players) {
       if (!v.isConnected) {root.remove();players.delete(v);continue;}
       const r=v.getBoundingClientRect(), fs=document.fullscreenElement;
-      const hidden=(prefs.small && (r.width<180 || r.height<95)) ||
+      const hidden=dismissed || (prefs.small && (r.width<180 || r.height<95)) ||
         (prefs.decorative && v.muted && v.loop) || (prefs.ads && v.closest('.ad-showing,[data-ad-slot],.video-ad')) ||
         r.bottom<30 || r.top>innerHeight || r.width<1 || (fs && !fs.contains(v));
       root.style.setProperty('display',hidden?'none':'block','important');
@@ -94,5 +84,5 @@
   addEventListener('resize',layout);
   addEventListener('scroll',layout,true);
   let page=location.href;
-  setInterval(()=>{if(!players.size)return;if(page!==location.href){page=location.href;for(const p of players.values())p.reset();}layout();},500);
+  setInterval(()=>{if(page!==location.href){page=location.href;dismissed=false;for(const p of players.values())p.reset();}layout();},500);
 })();
