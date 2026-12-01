@@ -19,7 +19,7 @@ import Foundation
         store=Store(root:root,integrate:false)
         precondition(store.historyIssue==nil && store.jobs.count==1)
         var found=[URL]();store.reveal(store.jobs[0]){found=$0}
-        precondition(found.map{$0.path}==[file.path])
+        precondition(found.map{$0.resolvingSymlinksInPath().path}==[file.resolvingSymlinksInPath().path], "Bulunan: \(found), hata: \(store.warning)")
         precondition(store.jobs[0].output==nil)
         try fm.removeItem(at:file)
         found=[];store.reveal(store.jobs[0]){found=$0}

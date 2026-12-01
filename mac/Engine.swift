@@ -27,13 +27,13 @@ func logDetail(_ component:String,_ detail:String){
     _=Data(line.utf8).withUnsafeBytes{Darwin.write(fd,$0.baseAddress,$0.count)}
 }
 func legacyFile(_ job:Job,defaultFolder:URL)throws -> URL {
-    let folder=job.folderPath.map{URL(fileURLWithPath:$0,relativeTo:defaultFolder)} ?? defaultFolder
+    let folder=job.folderPath.map{ $0.hasPrefix("/") ? URL(fileURLWithPath:$0,isDirectory:true) : defaultFolder.appendingPathComponent($0,isDirectory:true) } ?? defaultFolder
     let formats:Set<String>=["mp4","webm","mkv","mov","m4v","ts"]
     let title=filename(job.title), explicit=URL(fileURLWithPath:title).pathExtension.lowercased()
     let ext = formats.contains(explicit) ? explicit : job.quality.components(separatedBy:" · ").map{$0.lowercased()}.first{formats.contains($0)}
     let matches=try fm.contentsOfDirectory(at:folder,includingPropertiesForKeys:[.isRegularFileKey,.isSymbolicLinkKey],options:.skipsHiddenFiles).filter{
         guard let a=try? $0.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey]),a.isRegularFile==true,a.isSymbolicLink != true else{return false}
-        if formats.contains(explicit){return $0.lastPathComponent==title}
+        if formats.contains(explicit){return $0.pathExtension.lowercased()==explicit && ($0.lastPathComponent==title || $0.deletingPathExtension().lastPathComponent==title)}
         return $0.deletingPathExtension().lastPathComponent==title && (ext != nil ? $0.pathExtension.lowercased()==ext : formats.contains($0.pathExtension.lowercased()))
     }
     guard matches.count==1,let match=matches.first else{
