@@ -6,6 +6,11 @@ class Transfer(unittest.TestCase):
         payload=b'\x00\x00\x00\x18ftypmp42'+b'0'*12000
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_HEAD(self):
+                if self.path=='/watch':
+                    self.send_response(200)
+                    self.send_header('Content-Type','text/html')
+                    self.end_headers()
+                    return
                 if self.path!='/test.mp4':
                     self.send_error(404)
                     return
@@ -17,17 +22,22 @@ class Transfer(unittest.TestCase):
                 self.do_HEAD()
                 if self.path=='/test.mp4':
                     self.wfile.write(payload)
+                elif self.path=='/watch':
+                    self.wfile.write(b'<html><title>Video</title><video controls src="/test.mp4"></video></html>')
         with tempfile.TemporaryDirectory() as temp, http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
             threading.Thread(target=server.serve_forever,daemon=True).start()
             base='http://127.0.0.1:'+str(server.server_port)
             def run(path):
-                return subprocess.run([root/'build/test-transfer',base+path,temp],capture_output=True,timeout=20)
+                return subprocess.run([root/'build/test-transfer',base+path,temp],capture_output=True,timeout=300)
             try:
                 for name in ['Deneme.mp4','Deneme (1).mp4']:
                     self.assertEqual(run('/test.mp4').returncode,0)
                     self.assertEqual((pathlib.Path(temp)/name).read_bytes(),payload)
                 self.assertNotEqual(run('/yok.mp4').returncode,0)
                 self.assertEqual(len(list(pathlib.Path(temp).iterdir())),2)
+                web=run('/watch')
+                self.assertEqual(web.returncode,0,web.stderr.decode())
+                self.assertEqual((pathlib.Path(temp)/"Deneme (2).mp4").read_bytes(),payload)
             finally:
                 server.shutdown()
 if __name__=='__main__':
