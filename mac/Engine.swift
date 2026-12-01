@@ -293,11 +293,12 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
         try control.check()
         let p=Process(),pipe=Pipe()
         p.executableURL=URL(fileURLWithPath:try engine())
-        var args=common+["-f",job.format,"--newline","--no-color","--progress","--progress-template","download:K|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s","--concurrent-fragments","4","-P",work.path,"-o","video.%(ext)s"]
+        var args=common+["-f",job.format,"--newline","--no-color","--progress","--progress-template","download:K|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s","--concurrent-fragments","4","--print","after_move:KELEBEK_PATH:%(filepath)s","-P",work.path,"-o","video.%(ext)s"]
         if let f=ffmpeg(){args+=["--ffmpeg-location",f]}
         p.arguments=args+["--",u.absoluteString];p.standardOutput=pipe;p.standardError=pipe;p.standardInput=lease.file;try control.start(p)
         var buffer=Data()
         var diagnostic=""
+        var reportedPath:String?
         while true {
             let bytes=pipe.fileHandleForReading.availableData
             if bytes.isEmpty{break}
@@ -305,7 +306,9 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
             while let end=buffer.firstIndex(of:10){
                 let parts=String(decoding:buffer[..<end],as:UTF8.self).components(separatedBy:"|")
                 buffer.removeSubrange(...end)
-                if parts.count==4,parts[0]=="K" {
+                if parts.count==1,parts[0].hasPrefix("KELEBEK_PATH:") {
+                    reportedPath=String(parts[0].dropFirst("KELEBEK_PATH:".count))
+                }else if parts.count==4,parts[0]=="K" {
                     let pct=Double(parts[1].trimmingCharacters(in:CharacterSet(charactersIn:" %"))) ?? 0
                     progress(pct/100,parts[2]+" · Kalan "+parts[3])
                 }else{diagnostic=String((diagnostic+parts.joined(separator:"|")+"\n").suffix(12000))}
@@ -313,10 +316,18 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
         }
         p.waitUntilExit()
         try control.check()
-        let products=try fm.contentsOfDirectory(at:work,includingPropertiesForKeys:nil).filter{$0.deletingPathExtension().lastPathComponent=="video" && $0.pathExtension != "part"}
         guard p.terminationStatus==0 else{throw extractorFailure(diagnostic)}
-        guard products.count==1 else{throw Problem("Çıkarıcı tamamlanan dosyanın yolunu belirleyemedi.")}
-        output=try place(products[0],folder,name,products[0].pathExtension)
+        if let path=reportedPath {
+            let file=URL(fileURLWithPath:path,relativeTo:work).standardizedFileURL
+            let attrs=try file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])
+            guard file.deletingLastPathComponent().resolvingSymlinksInPath().path==work.resolvingSymlinksInPath().path,
+                  attrs.isRegularFile==true,attrs.isSymbolicLink != true else{throw Problem("Çıktı yolu doğrulanamadı.")}
+            output=try place(file,folder,name,file.pathExtension)
+        }else{
+            let products=try fm.contentsOfDirectory(at:work,includingPropertiesForKeys:nil).filter{$0.deletingPathExtension().lastPathComponent=="video" && $0.pathExtension != "part"}
+            guard products.count==1 else{throw Problem("Çıkarıcı tamamlanan dosyanın yolunu belirleyemedi.")}
+            output=try place(products[0],folder,name,products[0].pathExtension)
+        }
     }
     let file=try SavedFile(output)
     try? cleanWork(work)

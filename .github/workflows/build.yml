@@ -7,6 +7,9 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - run: node tests/extension.cjs
       - run: node tests/overlay.cjs
       - run: scripts/package-mac.sh
@@ -16,6 +19,8 @@ jobs:
       - run: swiftc -swift-version 5 -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/management.swift -o build/management && python3 tests/management.py
       - run: swiftc -swift-version 5 -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/finder-click.swift -o build/finder-click && build/finder-click
       - run: swiftc -swift-version 5 -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/settings_history.swift -o build/settings-history && build/settings-history
+      - run: python -m pip install imageio-ffmpeg==0.6.0
+      - run: python tests/streams.py
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
