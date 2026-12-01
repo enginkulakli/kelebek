@@ -72,3 +72,21 @@ jobs:
           pluginkit -m -A -i tr.kelebek.indir.Safari | grep -F tr.kelebek.indir.Safari
       - run: sudo safaridriver --enable || true
       - run: python tests/safari.py
+  safari-template:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/package-mac.sh
+      - name: Compare against Apple Xcode template
+        run: |
+          ext=build/root/Kelebek.app/Contents/PlugIns/KelebekSafari.appex
+          tool=$(xcrun --find safari-web-extension-converter)
+          "$tool" "$PWD/$ext/Contents/Resources" --project-location "$PWD/build/reference" --app-name KelebekReference --bundle-identifier tr.kelebek.reference --macos-only --swift --copy-resources --no-open --no-prompt
+          find build/reference \( -name '*.plist' -o -name '*.entitlements' -o -name '*.xcodeproj' -o -name '*Handler.swift' \) -print
+          find build/reference -name Info.plist -exec plutil -p {} \;
+          find build/reference -name '*.entitlements' -exec plutil -p {} \;
+          find build/reference -name project.pbxproj -exec grep -E 'PRODUCT_BUNDLE_IDENTIFIER|INFOPLIST|CODE_SIGN|SKIP_INSTALL|MACH_O_TYPE|productType' {} \;
+          codesign -dv --verbose=4 "$ext" 2>&1
+          plutil -p "$ext/Contents/Info.plist"
+          pkgutil --expand-full build/Kelebek-0.2.0-macOS-arm64.pkg build/check-pkg
+          find build/check-pkg -name '*.appex' -print
