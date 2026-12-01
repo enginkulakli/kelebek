@@ -31,7 +31,7 @@ FFmpeg 7.1.3, GPL seçenekleri kapalı olarak kaynak koddan derlenir. Kaynak ağ
 
 ## Firefox kalıcı kurulum
 
-Dağıtıcı, Mozilla geliştirici hesabından aldığı JWT kimliğini GitHub Actions secrets altında `AMO_JWT_ISSUER`, anahtarını `AMO_JWT_SECRET` olarak kaydeder. **Firefox kalıcı kurulum için imzalama** işini bu dalda elle çalıştırır. İş, Mozilla’ya listelenmeyen sürüm gönderir ve imzalı XPI dönerse artifact olarak yayımlar. Bu iş çalıştırılmadan oluşturulan **unsigned** XPI geçicidir. İmzalı paketi Firefox’ta **Eklentiler ve temalar → dişli → Dosyadan eklenti yükle** ile açın. [Mozilla imzalama](https://extensionworkshop.com/documentation/develop/web-ext-command-reference/#web-ext-sign)
+Dağıtıcı, Mozilla geliştirici hesabından aldığı JWT kimliğini GitHub Actions secrets altında `AMO_JWT_ISSUER`, anahtarını `AMO_JWT_SECRET` olarak kaydeder. Gizli değerler tanımlandıktan sonra bu dalın paket iş akışını yeniden çalıştırır. İş, Mozilla’ya listelenmeyen sürüm gönderir ve imzalı XPI dönerse artifact olarak yayımlar. Bu iş çalıştırılmadan oluşturulan **unsigned** XPI geçicidir. İmzalı paketi Firefox’ta **Eklentiler ve temalar → dişli → Dosyadan eklenti yükle** ile açın. [Mozilla imzalama](https://extensionworkshop.com/documentation/develop/web-ext-command-reference/#web-ext-sign)
 
 ## MacBook Air üzerinde kontrol
 

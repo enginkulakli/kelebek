@@ -47,25 +47,37 @@ jobs:
         with:
           name: Kelebek-Firefox-0.3.1-unsigned
           path: build/Kelebek-Firefox-0.3.1.xpi
+  windows-media:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: media
+        with:
+          path: build/media
+          key: ffmpeg-mingw-x64-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - if: steps.media.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+          scripts/build-ffmpeg.sh windows-x64 > ffmpeg-build.log || { tail -80 ffmpeg-build.log; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kelebek-FFmpeg-Windows-x64
+          path: build/media/
+          if-no-files-found: error
   windows:
+    needs: windows-media
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: msys2/setup-msys2@v2
+      - uses: actions/download-artifact@v4
         with:
-          msystem: MINGW64
-          install: mingw-w64-x86_64-gcc make diffutils curl tar gzip
-      - uses: actions/cache@v4
-        id: media
-        with:
+          name: Kelebek-FFmpeg-Windows-x64
           path: build/media
-          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
-      - if: steps.media.outputs.cache-hit != 'true'
-        shell: msys2 {0}
-        run: scripts/build-ffmpeg.sh > ffmpeg-build.log || { tail -80 ffmpeg-build.log; exit 1; }
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.9.8
@@ -89,6 +101,18 @@ jobs:
           if (!(Test-Path $firefox)) { choco install firefox --yes --no-progress }
       - run: python -m pip install imageio-ffmpeg==0.6.0 selenium==4.35.0
       - run: python tests/firefox.py
+      - run: python -m pip install playwright==1.55.0
+      - name: Google Chrome ile gerçek aktarım
+        id: stable_chrome
+        continue-on-error: true
+        run: python tests/chrome.py chrome
+      - name: Microsoft Edge ile gerçek aktarım
+        id: stable_edge
+        continue-on-error: true
+        run: python tests/chrome.py msedge
+      - shell: bash
+        run: |
+          echo "Google Chrome: ${{ steps.stable_chrome.outcome }}; Microsoft Edge: ${{ steps.stable_edge.outcome }}" >> "$GITHUB_STEP_SUMMARY"
       - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" windows/setup.iss'
       - uses: actions/upload-artifact@v4
         with:
@@ -106,6 +130,17 @@ jobs:
       - run: python -m pip install playwright==1.55.0
       - run: python -m playwright install chromium
       - run: python tests/chrome.py
+      - name: Google Chrome ile gerçek aktarım
+        id: stable_chrome
+        continue-on-error: true
+        run: python tests/chrome.py chrome
+      - name: Microsoft Edge ile gerçek aktarım
+        id: stable_edge
+        continue-on-error: true
+        run: python tests/chrome.py msedge
+      - shell: bash
+        run: |
+          echo "Google Chrome: ${{ steps.stable_chrome.outcome }}; Microsoft Edge: ${{ steps.stable_edge.outcome }}" >> "$GITHUB_STEP_SUMMARY"
   safari:
     runs-on: macos-15
     timeout-minutes: 45
@@ -153,3 +188,8 @@ jobs:
       - run: brew install --cask firefox
       - run: python -m pip install imageio-ffmpeg==0.6.0 selenium==4.35.0
       - run: python tests/firefox.py
+  firefox-sign:
+    uses: ./.github/workflows/firefox-sign.yml
+    secrets:
+      AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+      AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}

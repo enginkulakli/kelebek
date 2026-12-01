@@ -8,7 +8,13 @@ tar xzf ../ffmpeg-source.tar.gz --strip-components=1
 cp RELEASE VERSION
 extra=()
 tls=--enable-securetransport
-case "$(uname -s)" in MINGW*|MSYS*) tls=--enable-schannel; extra+=(--extra-ldflags=-static);; esac
+if [[ ${1:-} == windows-x64 ]]; then
+    tls=--enable-schannel
+    extra+=(--enable-cross-compile --target-os=mingw32 --arch=x86_64 --cross-prefix=x86_64-w64-mingw32- --extra-ldflags=-static)
+else
+    export MACOSX_DEPLOYMENT_TARGET=13.0
+    extra+=(--extra-cflags=-mmacosx-version-min=13.0 --extra-ldflags=-mmacosx-version-min=13.0)
+fi
 ./configure --disable-autodetect "$tls" ${extra[@]+"${extra[@]}"} --disable-debug --disable-doc --disable-ffplay --disable-avdevice --disable-encoders --enable-encoder=aac,alac,pcm_s16le,mpeg4 --disable-filters --enable-filter=aresample,anull,null,scale,format,aformat --disable-x86asm
 make -j4
 if [[ -f ffmpeg.exe ]]; then cp ffmpeg.exe ffprobe.exe ../media/; else cp ffmpeg ffprobe ../media/; fi

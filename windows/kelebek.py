@@ -330,7 +330,8 @@ def gui(ready=None,open_explorer=subprocess.Popen):
     text=tk.StringVar(); status=tk.StringVar(value="İndirme geçmişi okunamadı. Mevcut kayıt dosyası korundu." if history_issue else ""); labels=[]; active={}; deletion={}; closing=False
     version=(ROOT/"version.txt").read_text().strip() if (ROOT/"version.txt").exists() else "Geliştirme"
     ttk.Label(window,text="Kelebek v"+version if version!="Geliştirme" else "Kelebek · Geliştirme").pack(side="bottom",anchor="w",padx=14,pady=6)
-    tabs=ttk.Notebook(window);tabs.pack(fill="both",expand=True)
+    ttk.Style(window).configure("Kelebek.TNotebook",tabposition="wn")
+    tabs=ttk.Notebook(window,style="Kelebek.TNotebook");tabs.pack(fill="both",expand=True)
     form=ttk.Frame(tabs,padding=20); listing=ttk.Frame(tabs,padding=12); config=ttk.Frame(tabs,padding=16)
     completed=ttk.Frame(tabs,padding=12)
     for panel,title in [(listing,"İndirmeler"),(completed,"Tamamlananlar"),(form,"Bağlantıdan İndir"),(config,"Ayarlar")]:
