@@ -15,6 +15,7 @@ jobs:
       - run: swiftc -swift-version 5 mac/Engine.swift tests/main.swift -o build/test-transfer && python3 tests/transfer.py
       - run: swiftc -swift-version 5 -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/management.swift -o build/management && python3 tests/management.py
       - run: swiftc -swift-version 5 -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/finder-click.swift -o build/finder-click && build/finder-click
+      - run: swiftc -swift-version 5 -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/settings_history.swift -o build/settings-history && build/settings-history
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x

@@ -49,18 +49,26 @@ class Store: ObservableObject {
             logFailure("Geçmiş açılışı",error)
         }
         guard integrate else{return}
-        browserIssues=register()
+        browserIssues=registerForCurrentApp()
         if UserDefaults.standard.string(forKey:"safariKey") != nil{enableSafari(copy:false)}
         timer=Timer.scheduledTimer(withTimeInterval:1,repeats:true){[weak self] _ in self?.browserTick()}
+    }
+    func registerForCurrentApp()->[String]{
+        let preferred=URL(fileURLWithPath:"/Applications/Kelebek.app",isDirectory:true)
+        if let installed=Bundle(url:preferred), installed.bundleIdentifier==Bundle.main.bundleIdentifier,
+           Bundle.main.bundleURL.resolvingSymlinksInPath()!=preferred.resolvingSymlinksInPath(){
+            return ["Birden fazla Kelebek kopyası var. Tarayıcı kaydı için /Applications/Kelebek.app uygulamasını açın."]
+        }
+        return register()
     }
     func save() throws {
         guard historyWritable else{throw Problem("İndirme geçmişi kullanılamıyor.")}
         try JSONEncoder().encode(jobs).write(to:state,options:.atomic)
     }
     func persist(){do {try save()}catch{warning="İndirme geçmişi kaydedilemedi."}}
-    func add(_ job:Job){
+    @discardableResult func add(_ job:Job)->Bool{
         jobs.insert(job,at:0)
-        do{try save();tick()}catch{jobs.removeFirst();warning="İndirme görevi kaydedilemedi.";logFailure("Kuyruk",error)}
+        do{try save();tick();return true}catch{jobs.removeFirst();warning="İndirme görevi kaydedilemedi.";logFailure("Kuyruk",error);return false}
     }
     func pause(_ id:UUID){
         guard let control=active[id],let i=jobs.firstIndex(where:{$0.id==id}) else{return}
@@ -102,6 +110,7 @@ class Store: ObservableObject {
         }catch{warning=(error as? Problem)?.message ?? "Dosya taşınmış veya silinmiş."}
     }
     func browserTick(){
+        guard !quitting else{return}
         if safari==nil,Date()>=nextSafariRetry,UserDefaults.standard.string(forKey:"safariKey") != nil {enableSafari(copy:false)}
         tick()
     }
@@ -215,7 +224,7 @@ struct Panel:View {
                         TextField("Dosya adı",text:$name).textFieldStyle(.roundedBorder)
                         Picker("Kalite ve format",selection:$selected){ForEach(result.formats,id:\.id){Text($0.label).tag($0.id)}}
                         Button("İndirmeyi başlat"){
-                            store.add(Job(url:url,format:selected,quality:result.formats.first{$0.id==selected}?.label ?? selected,title:name,thumbnail:result.thumbnail))
+                            guard store.add(Job(url:url,format:selected,quality:result.formats.first{$0.id==selected}?.label ?? selected,title:name,thumbnail:result.thumbnail)) else{return}
                             section="İndirilenler";url="";info=nil
                         }.buttonStyle(.borderedProminent)
                     }
@@ -223,7 +232,7 @@ struct Panel:View {
                 }else if section=="Ayarlar"{
                     Text(store.safariState).font(.callout)
                     ForEach(store.browserIssues,id:\.self){Text($0).foregroundStyle(.orange)}
-                    Button("Tarayıcı bağlantılarını yenile"){store.browserIssues=register();store.browserTick()}
+                    Button("Tarayıcı bağlantılarını yenile"){store.browserIssues=store.registerForCurrentApp();store.browserTick()}
                     Picker("Görünüm",selection:$theme){ForEach(["Sistem","Açık","Koyu"],id:\.self){Text($0)}}
                     Stepper("Eş zamanlı indirme: "+String(limit),value:$limit,in:1...4)
                     Toggle("Pencere kapanınca arka planda çalış",isOn:$background)

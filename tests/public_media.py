@@ -2,7 +2,7 @@
 import concurrent.futures, json, os, pathlib, shutil, subprocess, tempfile, urllib.request
 sources={
     "YouTube":"https://www.youtube.com/watch?v=BaW_jenozKc",
-    "Shorts":"https://www.youtube.com/shorts/j9rZxAF3C8Y",
+    "Shorts":"https://www.youtube.com/shorts/BGQWPY4IigY",
     "X":"https://twitter.com/starwars/status/665052190608723968",
     "TikTok":"https://www.tiktok.com/@patroxofficial/video/6742501081818877190",
     "Facebook":"https://www.facebook.com/radiokicksfm/videos/3676516585958356/",

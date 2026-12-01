@@ -1,13 +1,13 @@
 import Foundation
 func extID() throws -> String {try String(contentsOf:resources.appendingPathComponent("extension-id.txt"),encoding:.utf8).trimmingCharacters(in:.whitespacesAndNewlines)}
 let firefoxID="kelebek@kelebek.local"
-func register(root:URL=support.deletingLastPathComponent(),executable:URL?=Bundle.main.executableURL) -> [String] {
+func register(root:URL=support.deletingLastPathComponent(),executable:URL?=Bundle.main.executableURL,chromiumID:String?=nil) -> [String] {
     guard let executable=executable else{return ["Kelebek çalıştırılabilir dosyası bulunamadı."]}
     var issues=[String]()
     for (label,browser,firefox) in [("Chrome","Google/Chrome",false),("Edge","Microsoft Edge",false),("Firefox","Mozilla",true)] {
         do {
             let manifest:[String:Any]=["name":"tr.kelebek.indir","description":"Kelebek","path":executable.path,"type":"stdio",
-                firefox ? "allowed_extensions":"allowed_origins":firefox ? [firefoxID]:["chrome-extension://"+(try extID())+"/"]]
+                firefox ? "allowed_extensions":"allowed_origins":firefox ? [firefoxID]:["chrome-extension://"+(try (chromiumID ?? extID()))+"/"]]
             let dir=root.appendingPathComponent(browser+"/NativeMessagingHosts")
             try mkdir(dir)
             try JSONSerialization.data(withJSONObject:manifest).write(to:dir.appendingPathComponent("tr.kelebek.indir.json"),options:.atomic)
