@@ -62,12 +62,12 @@ with tempfile.TemporaryDirectory() as folder:
             layer=wait.until(overlay)
             shadow=layer.shadow_root
             shadow.find_element(By.CSS_SELECTOR,"button[aria-label]").click()
-            wait.until(lambda _: not layer.is_displayed())
+            wait.until(lambda d: d.execute_script("return getComputedStyle(arguments[0]).display",layer)=="none")
             driver.execute_script("document.getElementById('play').click()")
             wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR,"html > div"))>=2)
-            assert all(not el.is_displayed() for el in driver.find_elements(By.CSS_SELECTOR,"html > div"))
+            assert driver.execute_script("return [...document.querySelectorAll('html > div')].every(e=>getComputedStyle(e).display==='none')")
             driver.execute_script("history.pushState({}, '', '/sonraki')")
-            wait.until(lambda _: layer.is_displayed())
+            wait.until(lambda d: d.execute_script("return getComputedStyle(arguments[0]).display",layer)=="block")
             shadow.find_element(By.CSS_SELECTOR,"button[aria-label]").click()
             driver.refresh()
             driver.find_element(By.ID,"play").click()
@@ -81,7 +81,7 @@ with tempfile.TemporaryDirectory() as folder:
                 if file.exists():break
                 time.sleep(.2)
             assert file.read_bytes()==payload
-            wait.until(lambda _: not layer.is_displayed())
+            wait.until(lambda d: d.execute_script("return getComputedStyle(arguments[0]).display",layer)=="none")
             print("FIREFOX_NATIVE_DOWNLOAD_OK")
             server.shutdown()
     finally:

@@ -4,7 +4,7 @@
     const u=new URL(location.href);
     return u.origin+u.pathname+u.search+(/^#!?\//.test(u.hash)?u.hash:'');
   }
-  const topFrame=!globalThis.top || globalThis.top===globalThis;
+  const topFrame=typeof window==="undefined" || window.top===window;
   let visibilityEpoch=0;
   function setVisibility(hidden){
     visibilityEpoch++;
@@ -17,7 +17,7 @@
   }
   function dismiss(){
     setVisibility(true);
-    if(!topFrame || globalThis.frames?.length)void relay('overlay-hide');
+    if(!topFrame || (typeof window!=="undefined" && window.frames.length))void relay('overlay-hide');
   }
   chrome.runtime.onMessage?.addListener((m,_sender,reply)=>{
     if(m.action==='overlay-state' && topFrame){reply({dismissed});return false;}
@@ -113,5 +113,5 @@
   addEventListener('resize',layout);
   addEventListener('scroll',layout,true);
   let page=route();
-  setInterval(()=>{if(page!==route()){page=route();for(const p of players.values())p.reset();if(topFrame){setVisibility(false);if(globalThis.frames?.length)void relay('overlay-reset');}}layout();},500);
+  setInterval(()=>{if(page!==route()){page=route();for(const p of players.values())p.reset();if(topFrame){setVisibility(false);if((typeof window!=="undefined" && window.frames.length))void relay('overlay-reset');}}layout();},500);
 })();
