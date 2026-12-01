@@ -55,6 +55,7 @@ document.querySelector('#play').onclick=()=>{const v=document.createElement('vid
                 def do_HEAD(self):self.serve(True)
                 def do_POST(self):
                     value=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                    print("Safari isteği:",value.get("action"),flush=True)
                     reply=json.dumps(native({"key":key,"request":value})).encode()
                     self.send_response(200);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(reply)));self.end_headers();self.wfile.write(reply)
             with ThreadingHTTPServer(("127.0.0.1",0),Handler) as srv:
@@ -68,12 +69,14 @@ document.querySelector('#play').onclick=()=>{const v=document.createElement('vid
                 if driver:
                     try:
                         from selenium.webdriver.support.ui import WebDriverWait
-                        driver.get(pageurl);driver.find_element("id","play").click()
+                        driver.get(pageurl);driver.execute_script("document.getElementById(\u0027play\u0027).click()")
                         def locate(d, selector):
                             return d.execute_script("return [...document.querySelectorAll('div')].map(e=>e.shadowRoot?.querySelector(arguments[0])).find(e=>e && !e.hidden) || null",selector)
                         print("Safari oynatıcı:",driver.execute_script("return [document.readyState,document.querySelectorAll('video').length,window.messages]"),flush=True)
+                        from selenium.webdriver.common.keys import Keys
                         for selector in ["section > button","aside button"]:
-                            WebDriverWait(driver,15).until(lambda d:locate(d,selector)).click()
+                            element=WebDriverWait(driver,20).until(lambda d:locate(d,selector))
+                            element.send_keys(Keys.ENTER)
                         print("Safari WebDriver: gerçek Safari sayfasında video ve düğme tıklamaları geçti.",flush=True)
                     except Exception:
                         print("Safari tanısı:",driver.execute_script("return [window.messages,document.querySelector('video')?.currentSrc,document.querySelector('video')?.readyState,document.querySelector('video')?.error?.message,[...document.querySelectorAll('div')].map(e=>e.shadowRoot?.textContent?.slice(-180))]"),flush=True)

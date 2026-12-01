@@ -32,6 +32,14 @@ import AppKit
         store.erase(a.id,files:false);precondition(FileManager.default.fileExists(atPath:moved.path))
         let finished=try current(b).output!.verifiedURL()
         store.erase(b.id,files:true);precondition(!FileManager.default.fileExists(atPath:finished.path))
+        let foreign=job("foreign")
+        store.add(foreign);try wait{current(foreign).status=="Tamamlananlar"}
+        let f=try current(foreign).output!.verifiedURL()
+        try fm.moveItem(at:f,to:dest.appendingPathComponent("korunan-orijinal.mp4"))
+        try Data("başka dosya".utf8).write(to:f)
+        store.erase(foreign.id,files:true)
+        precondition(store.jobs.contains{$0.id==foreign.id} && fm.fileExists(atPath:f.path))
+        store.erase(foreign.id,files:false)
         for files in [true,false]{
             let j=job(files ? "delete":"keep");store.add(j);try wait{partial(j)>32768}
             store.erase(j.id,files:files);try wait{!store.jobs.contains{$0.id==j.id}}

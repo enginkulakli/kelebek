@@ -130,12 +130,36 @@ def saved_path(job):
 def reveal_file(job, launch=subprocess.Popen):
     launch(["explorer.exe","/select,"+str(saved_path(job))])
 
+class JobLock:
+    def __init__(self,job):
+        self.name="Local\\KelebekIndirme-"+uuid.UUID(job["id"]).hex
+    def __enter__(self):
+        api=ctypes.WinDLL("kernel32",use_last_error=True)
+        api.CreateMutexW.restype=ctypes.c_void_p
+        api.CloseHandle.argtypes=[ctypes.c_void_p]
+        self.api=api
+        self.handle=api.CreateMutexW(None,False,self.name)
+        if not self.handle:raise OSError("İndirme kilidi alınamadı.")
+        if ctypes.get_last_error()==183:
+            api.CloseHandle(self.handle);raise ValueError("Önceki indirme işlemi hâlâ çalışıyor.")
+    def __exit__(self,*_):
+        self.api.CloseHandle(self.handle)
+
+def clean_work(directory):
+    for p in directory.iterdir():
+        if p.is_symlink() or not p.is_file() or (p.name!=".sahip" and not p.name.startswith("video.")):
+            raise ValueError("Çalışma klasöründe tanınmayan dosya var.")
+    shutil.rmtree(directory)
+
 def erase_files(job):
+    with JobLock(job):erase_locked(job)
+
+def erase_locked(job):
     if job.get("output") and Path(job["output"]["path"]).exists():
         saved_path(job).unlink()
     if job.get("folder"):
         directory=jobdir(job)
-        if directory:shutil.rmtree(directory)
+        if directory:clean_work(directory)
 
 def check_resume(ydl, job, directory):
     partials=list(directory.glob("*.part"))
@@ -184,7 +208,7 @@ def transfer_worker(job):
     else:raise ValueError("Kullanılabilir dosya adı bulunamadı.")
     output=identity(dest)
     write(DATA/"Sonuclar"/(job["id"]+".json"),output)
-    shutil.rmtree(directory)
+    clean_work(directory)
     emit(output=output)
 
 def gui():
@@ -278,7 +302,15 @@ def gui():
         def decision(files):
             dialog.destroy();remove(j,files)
         ttk.Button(dialog,text="Listeden Kaldır",command=lambda:decision(False)).pack(fill="x")
-        ttk.Button(dialog,text="Dosyayla Birlikte Sil",command=lambda:decision(True),state="disabled" if j["status"]=="Tamamlandı" and not j.get("output") else "normal").pack(fill="x")
+        if j["status"]=="Tamamlandı" and not j.get("output"):
+            def locate():
+                file=filedialog.askopenfilename(title="Bu kayda ait dosyayı seçin",parent=dialog)
+                if file:
+                    j["output"]=identity(Path(file));write(history,jobs);dialog.destroy();delete()
+            ttk.Button(dialog,text="Eski kayda ait dosyayı seç",command=locate).pack(fill="x")
+        else:
+            if j.get("output"):ttk.Label(dialog,text=j["output"]["path"]).pack()
+            ttk.Button(dialog,text="Dosyayla Birlikte Sil",command=lambda:decision(True)).pack(fill="x")
         ttk.Button(dialog,text="Vazgeç",command=dialog.destroy).pack(fill="x")
     def reveal(event=None):
         j=picked()
@@ -363,7 +395,9 @@ def gui():
     tick();window.mainloop()
 if __name__=="__main__":
     if sys.argv[1:]==["--transfer"]:
-        try:transfer_worker(json.load(sys.stdin))
+        try:
+            job=json.load(sys.stdin)
+            with JobLock(job):transfer_worker(job)
         except Exception as e:
             print(json.dumps({"error":str(e) if type(e) is ValueError else "Aktarım kesildi. Kısmi veri korundu."}),flush=True);sys.exit(1)
     elif len(sys.argv)>1 and sys.argv[1].startswith("chrome-extension://"):

@@ -58,6 +58,13 @@ class Store: ObservableObject {
             jobs=remaining
         }catch{warning=(error as? Problem)?.message ?? "Silme tamamlanamadı. Kayıt korundu."}
     }
+    func locateLegacy(_ id:UUID)->Bool{
+        guard let i=jobs.firstIndex(where:{$0.id==id && $0.status=="Tamamlananlar"}) else{return false}
+        let panel=NSOpenPanel();panel.title="Bu kayda ait tamamlanan dosyayı seçin";panel.prompt="Dosyayı ilişkilendir";panel.canChooseDirectories=false;panel.allowsMultipleSelection=false
+        guard panel.runModal() == .OK,let url=panel.url else{return false}
+        do{jobs[i].output=try SavedFile(url);persist();return true}
+        catch{warning="Seçilen dosya doğrulanamadı.";return false}
+    }
     func reveal(_ job:Job,select:([URL])->Void=NSWorkspace.shared.activateFileViewerSelecting){
         do{
             guard let out=job.output else{throw Problem("Bu eski kayıtta dosya konumu bulunmuyor.")}
@@ -184,8 +191,14 @@ struct Panel:View {
             VStack(alignment:.leading,spacing:16){
                 Text("İndirmeyi sil").font(.title2);Text(job.title)
                 Button("Listeden Kaldır"){deleteJob=nil;store.erase(job.id,files:false)}
-                Button("Dosyayla Birlikte Sil",role:.destructive){deleteJob=nil;store.erase(job.id,files:true)}.disabled(job.status=="Tamamlananlar" && job.output==nil)
-                if job.status=="Tamamlananlar" && job.output==nil{Text("Bu eski kayıtta dosya yolu saklanmamış.")}
+
+                if job.status=="Tamamlananlar" && job.output==nil{
+                    Text("Eski kayıtta konum yok. Dosyayı doğrulamak için önce seçin.")
+                    Button("Dosyayı seç"){if store.locateLegacy(job.id){deleteJob=store.jobs.first{$0.id==job.id}}}
+                }else{
+                    if let path=job.output?.path{Text(path).font(.caption)}
+                    Button("Dosyayla Birlikte Sil",role:.destructive){deleteJob=nil;store.erase(job.id,files:true)}
+                }
                 Button("Vazgeç"){deleteJob=nil}
             }.padding(24).frame(minWidth:310)
         }

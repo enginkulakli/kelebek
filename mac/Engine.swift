@@ -81,15 +81,16 @@ func filename(_ s:String)->String {
 struct SavedFile:Codable {
     let path:String
     let device,inode:UInt64
+    let created:Date?
     init(_ url:URL)throws {
         let attrs=try fm.attributesOfItem(atPath:url.path)
         guard let d=attrs[.systemNumber] as? NSNumber,let i=attrs[.systemFileNumber] as? NSNumber else{throw Problem("Dosya kimliği okunamadı.")}
-        path=url.path;device=d.uint64Value;inode=i.uint64Value
+        path=url.path;device=d.uint64Value;inode=i.uint64Value;created=attrs[.creationDate] as? Date
     }
     func verifiedURL()throws -> URL {
         guard fm.fileExists(atPath:path) else{throw Problem("Dosya taşınmış veya silinmiş.")}
         let url=URL(fileURLWithPath:path), actual=try SavedFile(url)
-        guard actual.device==device, actual.inode==inode else{throw Problem("Bu konumdaki dosya değiştirilmiş.")}
+        guard actual.device==device, actual.inode==inode, created==nil || actual.created==created else{throw Problem("Bu konumdaki dosya değiştirilmiş.")}
         return url
     }
 }
@@ -122,9 +123,27 @@ func partialDirectory(_ job:Job,_ folder:URL,create:Bool)throws -> URL? {
           (try? String(contentsOf:marker,encoding:.utf8))==job.id.uuidString else{throw Problem("Kısmi dosya klasörü doğrulanamadı.")}
     return dir
 }
+final class TransferLease {
+    let file:FileHandle
+    init(_ dir:URL)throws {
+        let fd=open(dir.appendingPathComponent(".kilit").path,O_CREAT|O_RDWR|O_NOFOLLOW,0o600)
+        guard fd>=0 else{throw Problem("Kısmi dosyaya erişilemiyor.")}
+        guard flock(fd,LOCK_EX|LOCK_NB)==0 else{close(fd);throw Problem("Önceki indirme işlemi hâlâ bu dosyayı kullanıyor.")}
+        file=FileHandle(fileDescriptor:fd,closeOnDealloc:true)
+    }
+}
+private func cleanWork(_ dir:URL)throws {
+    let allowed:Set<String>=[".sahip",".kilit","veri","yanit","dogrulama","aralik-yaniti"]
+    let entries=try fm.contentsOfDirectory(at:dir,includingPropertiesForKeys:[.isDirectoryKey,.isSymbolicLinkKey])
+    guard try entries.allSatisfy({u in
+        let a=try u.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey])
+        return a.isDirectory != true && a.isSymbolicLink != true && (allowed.contains(u.lastPathComponent) || u.lastPathComponent.hasPrefix("video."))
+    }) else {throw Problem("Çalışma klasöründe tanınmayan dosya var. Klasör korundu.")}
+    try fm.removeItem(at:dir)
+}
 func eraseFiles(_ job:Job)throws {
     if let out=job.output,fm.fileExists(atPath:out.path){try fm.removeItem(at:out.verifiedURL())}
-    if let path=job.folderPath,let dir=try partialDirectory(job,URL(fileURLWithPath:path),create:false){try fm.removeItem(at:dir)}
+    if let path=job.folderPath,let dir=try partialDirectory(job,URL(fileURLWithPath:path),create:false){let lease=try TransferLease(dir);try withExtendedLifetime(lease){try cleanWork(dir)}}
 }
 private func headers(_ text:String)->[String:String]{
     var result=[String:String]()
@@ -169,6 +188,8 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
     guard validID(job.format) else{throw Problem("Kalite seçimi geçersiz.")}
     try mkdir(folder)
     guard let work=try partialDirectory(job,folder,create:true) else{throw Problem("Çalışma klasörü oluşturulamadı.")}
+    let lease=try TransferLease(work)
+    defer {withExtendedLifetime(lease){}}
     let name=filename(job.title)
     let output:URL
     if direct(u) {
@@ -188,7 +209,7 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
             args += ["-C","-","-H","If-Range: "+prior]
         }
         p.arguments=args+["--",u.absoluteString];p.standardOutput=pipe;p.standardError=FileHandle.nullDevice
-        try control.start(p)
+        p.standardInput=lease.file;try control.start(p)
         let start=Date()
         while p.isRunning {
             let bytes=(try? tmp.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0
@@ -201,7 +222,7 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
         let mime=String(decoding:pipe.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self).lowercased()
         if existing>0 && [22,33,36].contains(p.terminationStatus){throw Problem("Kaynak devam isteğini reddetti. Kısmi dosya korundu. Yeniden Başlat seçeneğini kullanın.")}
         guard p.terminationStatus==0,!mime.contains("text/"),!mime.contains("json"),(try? tmp.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0 > 0 else{
-            if !fm.fileExists(atPath:tmp.path){try? fm.removeItem(at:work)}
+            if !fm.fileExists(atPath:tmp.path){try? cleanWork(work)}
             throw Problem("Aktarım kesildi. Bağlantıyı kontrol edip devam ettirebilirsiniz.")
         }
         output=try place(tmp,folder,name,u.pathExtension.lowercased())
@@ -212,7 +233,7 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
         p.executableURL=URL(fileURLWithPath:try engine())
         var args=common+["-f",job.format,"--newline","--no-color","--progress","--progress-template","download:K|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s","--concurrent-fragments","4","-P",work.path,"-o","video.%(ext)s"]
         if let f=ffmpeg(){args+=["--ffmpeg-location",f]}
-        p.arguments=args+["--",u.absoluteString];p.standardOutput=pipe;p.standardError=pipe;try control.start(p)
+        p.arguments=args+["--",u.absoluteString];p.standardOutput=pipe;p.standardError=pipe;p.standardInput=lease.file;try control.start(p)
         var buffer=Data()
         while true {
             let bytes=pipe.fileHandleForReading.availableData
@@ -234,7 +255,7 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
         output=try place(products[0],folder,name,products[0].pathExtension)
     }
     let file=try SavedFile(output)
-    try? fm.removeItem(at:work)
+    try? cleanWork(work)
     progress(1,"Tamamlandı")
     return file
 }
