@@ -47,7 +47,7 @@ PY
 args=()
 if [[ -n ${KELEBEK_INSTALLER_ID:-} ]]; then args+=(--sign "$KELEBEK_INSTALLER_ID"); fi
 pkgbuild --root build/root --component-plist build/components.plist --install-location /Applications \
-    --identifier tr.kelebek.indir.pkg --version "$KELEBEK_MAC_VERSION" "${args[@]}" "$pkg"
+    --identifier tr.kelebek.indir.pkg --version "$KELEBEK_MAC_VERSION" ${args[@]+"${args[@]}"} "$pkg"
 if [[ -n ${KELEBEK_NOTARY_PROFILE:-} ]]; then
     xcrun notarytool submit "$pkg" --keychain-profile "$KELEBEK_NOTARY_PROFILE" --wait
     xcrun stapler staple "$pkg"
