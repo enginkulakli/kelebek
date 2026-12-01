@@ -1,67 +1,51 @@
-# Kelebek 🦋 · macOS v0.2.1 / Windows v0.2.0
+# Kelebek v0.3.0
 
-Türkçe masaüstü video indiricisi. Bu sürümün geliştirme dalı `feature/v0.2.0`. Önceki sürüm [v0.1.0 dalında](https://github.com/enginkulakli/kelebek/tree/feature/v0.1.0) bulunur.
+macOS Apple Silicon ve Windows x64 için Türkçe video indirme yöneticisi. Uygulama penceresinin sol altında kurulu paket sürümünü görebilirsiniz.
 
-**Kurulum:** [macOS Apple Silicon PKG](https://github.com/enginkulakli/kelebek/actions/runs/46699423709/artifacts/15514394845) · [Windows x64 EXE](https://github.com/enginkulakli/kelebek/actions/runs/46644620437/artifacts/15486437873) · [Chrome eklentisi](https://github.com/enginkulakli/kelebek/actions/runs/46644620437/artifacts/15486642552). GitHub artifact ZIP’ini açın. Safari uzantısı Mac PKG’ye dahildir.
+## Paketler
 
-## İndirmeleri yönetme
+[macOS ARM64](https://github.com/enginkulakli/kelebek/actions/runs/46755121408/artifacts/15545199012) · [Windows x64](https://github.com/enginkulakli/kelebek/actions/runs/46755121408/artifacts/15544742648) · [Chrome / Edge](https://github.com/enginkulakli/kelebek/actions/runs/46755121408/artifacts/15544168603) · [Firefox](https://github.com/enginkulakli/kelebek/actions/runs/46755121408/artifacts/15545184009) · [Safari kaynakları](https://github.com/enginkulakli/kelebek/actions/runs/46755121408/artifacts/15544959561)
 
-- URL’yi yapıştırıp **Kaliteleri getir** seçeneğini kullanın veya oynatıcı üzerindeki **🦋 Videoyu İndir** düğmesinden kaliteyi seçin. Kelebek kuyruğu, dosya adını ve indirme klasörünü yönetir.
-- **Duraklat** gerçek aktarım işlemini durdurur. **Devam Ettir** aynı görevin kısmi dosyalarını ve ilk indirme klasörünü kullanır. Uygulama kapanırken aktarım durdurulur. Kesintiden sonra görev geçmişte görünür.
-- Doğrudan Mac indirmelerinde HTTP Range ve If-Range kullanılır. ETag veya Last-Modified ile doğrulama yapılamazsa ya da kaynak devam isteğini reddederse kısmi dosya saklanır. **Yeniden Başlat** o görevin kısmi verisini temizleyerek sıfırdan başlatır. yt-dlp kendi parça ve segment kayıtlarını kullanır. Ayrı ses/görüntü kaynakları için FFmpeg kuruluysa birleştirme yapılabilir. Kesilmiş bir FFmpeg birleştirmesi gerektiğinde mevcut girdilerden tekrar yapılır.
-- **Sil → Listeden Kaldır** geçmiş kaydını kaldırır, diskteki baytları korur. **Dosyayla Birlikte Sil** seçildiğinde çalışan görev önce durur. Tamamlanan dosyanın kimliği denetlenir. Çalışma klasörü görev kimliğine bağlıdır. Listeden kaldırılan yarım işin geçici klasörü ilk hedef dizindedir.
-- Tamamlanan satıra çift tıklamak Finder veya Dosya Gezgini’nde dosyayı seçer. Aynı işlem satırın düğmesinden de yapılabilir. Taşınmış, değiştirilmiş veya silinmiş dosyalarda Türkçe uyarı gösterilir. v0.1.0’ın kaydetmediği konumlar tahmin edilmez. Eski kayıtta **Sil** ekranından kullanıcının seçtiği dosya ilişkilendirilebilir.
-- Mac’te 1–4 eş zamanlı görev, menü çubuğu, arka planda çalışma, bildirim, sistem/açık/koyu görünüm desteklenir. Windows kuyruğu görevleri sırayla işler. Daha önce mevcut olmayan bir dosyayı eski sürüm adına kurtarmak mümkün olmayabilir.
+## Kurulum
 
-## Mac ve Chrome
+- **macOS:** Mac artifact ZIP’ini açın, içindeki PKG’yi kurun ve `/Applications/Kelebek.app` uygulamasını açın. Eski bir Kelebek açıksa önce menü çubuğu menüsünden çıkın. Birden fazla kopya olduğunda uygulama /Applications içindeki kopyayı tarayıcı kaydı için önceliklendirir.
+- **Windows:** Windows artifact ZIP’ini açın, EXE’yi çalıştırın ve Kelebek’i bir kez açın.
+- **Chrome ve Edge:** Eklenti ZIP’ini açın. `chrome://extensions` veya `edge://extensions` → **Geliştirici modu** → **Paketlenmemiş öğe yükle** üzerinden klasörü seçin. Mac ve Windows’ta aynı paket kullanılır.
+- **Firefox:** ZIP’in içindeki XPI’yi çıkarın. `about:debugging#/runtime/this-firefox` → **Geçici eklenti yükle** üzerinden XPI’yi seçin. Normal Firefox sürümünde kalıcı kurulum için Mozilla imzası gerekir; bu XPI imzasızdır. Geçici kurulum tarayıcı kapanınca kaldırılır. [Mozilla kılavuzu](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Temporary_Installation_in_Firefox)
+- **Safari:** Eklenti Mac PKG’ye gömülüdür. Safari 17 ve üzerinde **Ayarlar → Gelişmiş → Web geliştiricileri için özellikleri göster**, ardından **Ayarlar → Geliştirici → İmzasız uzantılara izin ver**. **Ayarlar → Uzantılar → Kelebek** ve site iznini etkinleştirin. Kelebek → **Ayarlar → Safari eşleştirme kodunu kopyala** ve Safari araç çubuğundaki Kelebek simgesine yapıştırın. Ayrı Safari artifact’i eklenti kaynakları içindir; masaüstü bağlantısı için gömülü uzantıyı kullanın.
 
-GitHub Actions paketindeki PKG’yi kurup **Uygulamalar → Kelebek**’i açın. Apple Silicon, macOS 13 ve üzeri içindir. Test paketi ad hoc uygulama imzası taşır; Developer ID imzalı/noter onaylı genel dağıtım paketi değildir. Doğrudan MP4/WebM sistem curl’üyle iner. Diğer siteler ilk kullanımda resmi yt-dlp ikilisini indirir ve sabit SHA-256 değerini denetler. FFmpeg için Homebrew konumları desteklenir.
+Safari’nin imzasız uzantı izni tamamen kapatıldığında sıfırlanır. Personal Team ile yerel geliştirme ve test yapılabilir. Kalıcı dağıtım için uygun Apple sertifikaları gerekir. İmzalama makinesinde `KELEBEK_SIGN_ID`, `KELEBEK_INSTALLER_ID` ve `KELEBEK_NOTARY_PROFILE` ile `scripts/package-mac.sh` çalıştırıldığında Developer ID ve noter onayı yolu kullanılır. Varsayılan Actions paketi ad hoc imzalıdır. [Safari geliştirici kurulumu](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension)
 
-Kelebek’te **Ayarlar → Chrome eklenti klasörünü göster**, ardından Chrome’da `chrome://extensions` altında **Geliştirici modu → Paketlenmemiş öğe yükle** seçilir. Klasör `/Applications/Kelebek.app/Contents/Resources/extension`. Windows’ta EXE kurulumundan sonra Kelebek’i bir kez açın, Ayarlar’dan eklenti klasörünü açın. Edge’de `edge://extensions` kullanılır. Windows’ta yt-dlp pakete dahildir, FFmpeg PATH üzerinden bulunur.
+## İndirmeler ve tanılama
 
-## Safari · macOS
-
-1. PKG’yi kurun ve **Uygulamalar → Kelebek**’i bir kez açın. Safari Web Extension, `Kelebek.app/Contents/PlugIns/KelebekSafari.appex` olarak pakettedir.
-2. Ücretsiz hesapla kullanılan ad hoc test sürümünde Safari → **Ayarlar → Gelişmiş → Web geliştiricileri için özellikleri göster** seçilir. Safari 17 ve üzerinde **Ayarlar → Geliştirici → İmzasız uzantılara izin ver** ayarını açın. Daha eski sürümlerde seçenek **Geliştir** menüsündedir. Apple’a göre Safari tamamen kapatıldığında bu izin sıfırlanır.
-3. **Safari → Ayarlar → Uzantılar → Kelebek** seçeneğini etkinleştirin ve kullanacağınız sitelere erişim izni verin. Profil kullanıyorsanız uzantıyı ilgili profil için etkinleştirin.
-4. Masaüstünde **Kelebek → Ayarlar → Safari eşleştirme kodunu kopyala**. Safari araç çubuğunda Kelebek simgesini açıp kodu yapıştırın ve **Eşleştir**’e basın. İndirme sırasında Kelebek açık kalmalıdır; menü çubuğunda arka planda çalışabilir.
-5. Videoyu oynatın, **Videoyu İndir**’e basın ve kaliteyi seçin. MP4/WebM, dinamik HTML5 ve site adresleri için ortak Chrome oynatıcı kodu kullanılır. Safari’de belgeye ait Resource Timing kayıtlarındaki MP4/WebM/HLS/DASH adresleri ek adaydır. Site veya tarayıcı bu kayıtları gizleyebilir. Yerel video tam ekranı ve DRM korumalı içerikler sınırlıdır.
-
-Safari JavaScript’i yalnızca kendi yerel uzantı işleyicisine Native Messaging ile ulaşır. İşleyici 127.0.0.1:49736 üzerinden masaüstüne bağlanır. İletiler eşleştirme anahtarıyla ChaCha20-Poly1305 kullanılarak şifrelenir ve doğrulanır; yeniden oynatılan istekler reddedilir. Eşleştirme anahtarını kimseyle paylaşmayın. Masaüstünde Safari eşleştirmesi açılıncaya kadar bağlantı noktası dinlenmez. Chrome kendi sabit kimlikli Native Messaging kanalını kullanır.
-
-### Safari uzantısı görünmüyorsa
-
-Kelebek’te **Ayarlar → Safari uzantı durumunu denetle** seçeneği, SafariServices’in kendi sonucunu ve varsa hata kodunu gösterir. Terminalde aynı tanı için `/Applications/Kelebek.app/Contents/MacOS/Kelebek --safari-status` komutunu çalıştırabilirsiniz. `pluginkit` kaydı macOS’un paketi bulduğunu, `codesign --verify` ise imzanın bütünlüğünü gösterir. Ad hoc paket Safari’nin imzasız uzantı iznine tabidir. Bu izin Safari tamamen kapatıldığında sıfırlanır.
-
-0.2.1, Safari uzantısı için Apple şablonundaki Swift modül nitelikli giriş sınıfını kullanır, uygulama ile uzantının yapı numarasını birlikte artırır ve kurulumu `/Applications` konumuna sabitler. Apple’ın paketleyicisi mevcut Manifest V2’yi kabul etti. Chrome manifestinde veya tarayıcı mesajlaşma protokolünde değişiklik yok.
-
-Geliştirici ayarı olmadan dağıtılacak paket için aynı Apple takımına ait **Developer ID Application** ve **Developer ID Installer** kimlikleri ile `notarytool` anahtar zinciri profili gerekir. İmzalama makinesinde `KELEBEK_SIGN_ID`, `KELEBEK_INSTALLER_ID` ve `KELEBEK_NOTARY_PROFILE` ortam değişkenlerini ayarlayıp `scripts/package-mac.sh` çalıştırın. Bu yol uzantı ve uygulamayı Hardened Runtime ile imzalar, PKG’yi imzalar ve noter onayını pakete iliştirir. GitHub’ın varsayılan test paketi ad hoc imzalıdır.
-
-### Ücretsiz Apple hesabı ve yerel derleme
-
-- Kişisel Mac’te geliştirici testi için ücretli üyelik gerekmez. Bu pakette App Groups ve ücretli takım sertifikası kullanılmaz. Safari geliştirme ayarıyla ad hoc test yapılabilir.
-- Yerelde Xcode’u açıp ilk kurulumu tamamlayın. Proje klasöründe `xcrun --find swiftc`, ardından `bash scripts/package-mac.sh` çalıştırın. Çıktı `build/Kelebek-0.2.1-macOS-arm64.pkg`. Uyumlu bir Apple Development kimliğiniz varsa `KELEBEK_SIGN_ID` ile seçebilirsiniz. Personal Team hesabı App Store, TestFlight, Developer ID genel dağıtımı ve noter onayı yetkisi sağlamaz.
-- Apple kaynakları: [Safari’de yerel geliştirme ve imzasız uzantı ayarı](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension) · [Safari yerel mesajlaşması](https://developer.apple.com/documentation/safariservices/messaging-between-the-app-and-javascript-in-a-safari-web-extension) · [Dağıtım](https://developer.apple.com/documentation/safariservices/distributing-your-safari-web-extension) · [Hesap ve üyelik](https://developer.apple.com/support/compare-memberships/).
+- URL’yi **Bağlantıdan İndir** ekranına yapıştırın, gerçek kalite listesinden seçim yapın. Videonun üstündeki **Videoyu İndir** düğmesi de aynı akışı kullanır. Görev ID’si kayıtlı kuyruktan geldikten sonra başarı gösterilir, ardından kuyruk durumu izlenir.
+- Mevcut geçmiş aynı veri dizininde kalır. Bozuk veya okunamayan geçmişin üzerine yazılmaz. Finder ve Dosya Gezgini mutlak çıktı yolunu kullanır. Eski kayıtlar için uygun klasörde dosya adı doğrulanır; birden fazla aday olduğunda elle seçim gerekir. Tahmini eşleşmeden dosya silinmez.
+- **Duraklat**, **Devam Ettir**, **Yeniden Başlat** ve iki silme seçeneği kullanılabilir. Tamamlanan indirmeye çift tıklayınca dosya yöneticisi dosyayı seçer.
+- **Ayarlar** tarayıcı kaydı, Safari servis durumu ve geçmiş hatasını ayrı gösterir. Mac günlüğü `~/Library/Application Support/Kelebek/kelebek.log`, Windows günlüğü `%LOCALAPPDATA%\Kelebek\Veriler\kelebek.log`. Safari servisi hata sonrası yeniden bağlanmayı dener.
+- Kelebek güncel sabitlenmiş yt-dlp (2026.11.23) kullanır. YouTube çözümlemesi için Deno, ayrı video ve ses akışlarını birleştirmek için FFmpeg gerekebilir. Mac’te Homebrew konumları ve PATH, Windows’ta PATH kullanılır. Tarayıcı çerezleri veya giriş bilgileri otomatik aktarılmaz. [yt-dlp JavaScript gereksinimleri](https://github.com/yt-dlp/yt-dlp/wiki/EJS)
 
 ## Lisanslar
 
 Youwee’nin MIT lisanslı site eşleştirme ve adres normalleştirme kodları kullanılmıştır; telif bildirimi ve MIT lisansı projede ve eklentide bulunur. Youwee kurulumu gerekmez. yt-dlp kaynak kodu Unlicense ile yayımlanır; dağıtılmış ikililer üçüncü taraf bileşenler içerir. FFmpeg ayrı kurulumdan çağrılır. [Youwee kaynak sürümü](https://github.com/vanloctech/youwee/tree/5fed7acda9c15795224de95582fc2ccd20e91b65) · [yt-dlp lisansları](https://github.com/yt-dlp/yt-dlp#license) · [FFmpeg lisansları](https://ffmpeg.org/legal.html).
 
-## macOS v0.2.1 Safari doğrulaması
 
-[Paket ve GitHub Actions](https://github.com/enginkulakli/kelebek/actions/runs/46699423709) koşusunda PKG’den çıkarılan uzantıyı Apple WebKit Manifest V2 olarak kabul etti. İmzasız geliştirici paketiyle SafariServices sorgusu `SFErrorDomain 1` döndürdü. Bu hata tek başına Safari’nin reddetme gerekçesini belirtmez. Safari WebDriver oturumu açılamadı; görüntü üstü düğme ve indirme zinciri WebKit ile geçti. Safari ayarlarında etkinleştirme ve Developer ID imzalı paketin Safari’de görünmesi doğrulanmadı.
+## Test sonuçları
 
-## v0.2.0 test raporu
-
-| Ortam | Doğrulanan davranış |
+| Deneme | Sonuç |
 |---|---|
-| GitHub macOS ARM64 | Gerçek HTTP aktarımını durdurma, bayt sayısının sabit kalması, diskten yüklenmiş kaydı aynı aralıkla sürdürme ve nihai bayt eşitliği. Range reddinde kısmi dosyanın korunması ve açık yeniden başlatma. Bağlantı kopması ve kuyruk sırası. |
-| Silme | Mac’te çalışan görevde her iki seçenek, tamamlanan dosyayı silme, listeden kaldırınca baytların korunması ve yerine başka dosya konmuşsa silmenin reddi. Windows’ta gerçek işçi dosyası ve kimlik kontrollü silme. |
-| Masaüstü arayüzü | SwiftUI satırına AppKit tek/çift tık olayları gönderildi. Çift tık doğru URL ile Finder seçimini çağırdı. Windows Tk satırına gönderilen tek ve çift tıklarla Explorer seçim komutu yakalandı. Dosya yöneticilerinin ekrandaki son seçimi ayrıca gözlemlenmedi. |
-| Windows x64 | Paketlenmiş işçi süreç grubu durduruldu; yeni bir işlem kalan baytlardan indirdi. Son dosya kaynakla birebir eşleşti. EXE kurulum paketi üretildi. |
-| Chromium | Gerçek Chromium profiline yüklenen MV3 eklentisi, dinamik video, güvenilir düğme tıklamaları, kalite seçimi, Native Messaging ve masaüstünde kaydedilen dosyanın bayt karşılaştırması. |
-| Safari | Paket imzası, uzantı tanımı ve PlugInKit kaydı doğrulandı. Gerçek Safari WebDriver oturumunda dinamik MP4, oynatıcı katmanı ve indirme seçimi sınandı. Test, Safari’nin uzantı API’sini bir test bağlantısıyla yerel işleyiciye yönlendirdi. Şifreli kanal üzerinden gerçek Kelebek indirmesi ve dosya eşitliği geçti. Yanlış eşleştirme anahtarı reddedildi. Son koşuda Safari WebDriver oturumu açılamadığından aynı test WebKit ile geçti. |
+| Mac doğrudan MP4 | Başarılı. Herkese açık MDN MP4 dosyası gerçek masaüstü motoruyla indirildi. URL yapıştırma ve kurulum kullanıcının Mac’inde elle doğrulanmayı bekliyor. |
+| Firefox Mac ve Windows | Başarılı. Gerçek Firefox’a XPI geçici yüklendi; video algılama, kalite düğmesi, Native Messaging, kuyruk ve kaynakla bayt eşitliği doğrulandı. |
+| Chrome ve Edge | Başarılı, macOS Chromium üzerinde ortak MV3 paketi uçtan uca geçti. Markalı Chrome ve Edge kurulumları ile Windows’taki Chromium yolu ayrıca doğrulanmadı. |
+| YouTube ve Shorts | Başarısız. GitHub makinesinde YouTube giriş/bot doğrulaması istedi. DRM tespit edilmedi; oturum veya çerez kullanılmadı. |
+| X, TikTok, Facebook, Instagram Reels | Başarılı. yt-dlp gerçek kaynaklardan test modunda sınırlı video aktarımı yaptı. Tam dosya ve tarayıcı üstü siteye özgü akışlar ayrıca doğrulanmadı. |
+| HLS ve DASH | Başarılı. Kontrollü HTTP sunucusundan gerçek Kelebek motoruyla indirilen iki çıktı FFmpeg üzerinden ses ve görüntüyle doğrulandı. |
+| Safari | SafariServices gerçek Safari’den uzantıyı devre dışı olarak tanıdı. Safari WebDriver oturumu açılamadı. WebKit’te test bağlantısıyla oynatıcıdan gerçek yerel Swift işleyicisine, şifreli köprüye, kalıcı kuyruğa ve dosya indirmeye kadar akış geçti. Etkin gerçek Safari profilinde uçtan uca aktarım doğrulanmadı. |
+| Geçmiş, Ayarlar ve Finder | Başarılı. Yeni tamamlanan dosya, eski kayıtta isim/kaliteyle arama, bulunamayan dosya, bozuk geçmişin korunması ve bir tarayıcı kayıt hatasının diğerlerini etkilememesi test edildi. Fiziksel Mac geçmişi okunmadı. |
+| Duraklatma, silme ve kuyruk | Başarılı. Mac’te ağ kesintisi, HTTP Range, oturumlar arası devam, seçime göre silme, kuyruk ve çift tıklama çalıştı. Windows işçi süreci durdurma ve devam ile yeni dosyanın Explorer yolunu seçme geçti. Eski Windows kaydının elle kontrolü bekliyor. |
+| Sürüm | Mac uygulama ve Safari paketi 0.3.0; Windows EXE ve arayüz sürüm kaynağı 0.3.0. Kullanıcının fiziksel cihazlarında sol alt gösterim ayrıca gözlemlenmedi. |
 
-[Başarılı dört Actions işi ve paketler](https://github.com/enginkulakli/kelebek/actions/runs/46644620437) · [Gerçek Safari sayfasındaki test günlüğü](https://github.com/enginkulakli/kelebek/actions/runs/46643625153/job/142628978057).
+[Ayrıntılı Actions çıktısı](https://github.com/enginkulakli/kelebek/actions/runs/46755121408) · [Gerçek kaynak testlerinin JSON raporu](https://github.com/enginkulakli/kelebek/actions/runs/46755121408/artifacts/15544638179)
 
-Kullanıcının Safari profilinde Ayarlar → Uzantılar üzerinden etkinleştirme, site izinleri ve Safari’nin gerçek native-messaging yönlendirmesi fiziksel cihazda birlikte doğrulanmayı bekliyor. Üçüncü taraf HLS/DASH siteleri ve FFmpeg birleştirmesinin ortasında kesinti ayrı birer gerçek kullanım testi olarak bekliyor. Firefox paketi bulunmuyor.
+### Mac’inizde ilk kontrol
+
+Eski Kelebek kopyaları açıksa kapatın ve /Applications içindeki yeni uygulamayı açın. Sol alttaki v0.3.0 yazısını ve Ayarlar’daki tarayıcı durumunu kontrol edin. Ardından önce Firefox’ta kısa bir video, sonra daha önce indirdiğiniz bir dosyada Finder’da Göster ve son olarak Safari’de bir indirme deneyin. Tarayıcı onay mesajından sonra görev Kelebek’in **İndirilenler** ekranında görünmelidir; hızlı bir dosya doğrudan **Tamamlananlar** listesine geçebilir.
