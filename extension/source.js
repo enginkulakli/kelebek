@@ -99,3 +99,14 @@ function installOverlayRelay(api) {
     return true;
   });
 }
+
+function mediaCandidates(page,src,source,sources){
+        const explicit=[src,source].filter(u=>parseHttpUrl(u));
+        const observed=[...new Set((sources||[]).filter(u=>parseHttpUrl(u)))];
+        const manifests=observed.filter(u=>/\.(m3u8|mpd)$/i.test(new URL(u).pathname));
+        const media=manifests.length?manifests:observed;
+        if(!explicit.length && !isAllowlistedUrl(page) && media.length>1)
+          throw Error('Bu oynatıcıda birden fazla medya kaynağı bulundu. Videoya ait kaynak doğrulanamadı.');
+        return new Set([...(isAllowlistedUrl(page)?[page]:[]),...explicit,...(media.length===1?media:[]),page]);
+
+}
