@@ -83,6 +83,29 @@ with tempfile.TemporaryDirectory() as folder:
             assert file.read_bytes().startswith(bytes.fromhex("1a45dfa3"))
             subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-v","error","-i",str(file),"-map","0:v","-f","null","-"],check=True)
             wait.until(lambda d: d.execute_script("return getComputedStyle(arguments[0]).display",layer)=="none")
+            driver.get("http://127.0.0.1:"+str(server.server_port)+"/container")
+            driver.execute_script("let frame=document.createElement('iframe');frame.width=640;frame.height=420;frame.src='/embedded';document.body.append(frame)")
+            wait.until(lambda d:d.find_element(By.TAG_NAME,"iframe"))
+            driver.switch_to.frame(driver.find_element(By.TAG_NAME,"iframe"))
+            driver.execute_async_script("""
+              const done=arguments[0]; (async()=>{
+                await (await fetch('/preview.webm')).blob();
+                const movie=await (await fetch('/feature.webm')).blob();
+                const v=document.createElement('video');v.width=480;v.height=270;v.muted=true;
+                document.body.append(v);v.src=URL.createObjectURL(movie);await v.play();done();
+              })().catch(e=>done(String(e)));
+            """)
+            layer=wait.until(overlay);shadow=layer.shadow_root
+            shadow.find_element(By.CSS_SELECTOR,"section > button").click()
+            menu=wait.until(lambda _: (el if (el:=shadow.find_element(By.CSS_SELECTOR,".source")).is_displayed() else None))
+            from selenium.webdriver.support.ui import Select
+            source=Select(menu)
+            choice=next(option for option in source.options if "feature" in option.text)
+            source.select_by_value(choice.get_attribute("value"))
+            shadow.find_element(By.CSS_SELECTOR,"aside button").click()
+            wait.until(lambda _:any(dest.glob("feature*.mkv")))
+            assert not any(dest.glob("preview*.mkv"))
+            print("FIREFOX_IFRAME_SOURCE_SELECTION_OK")
             print("FIREFOX_NATIVE_DOWNLOAD_OK")
             server.shutdown()
     finally:

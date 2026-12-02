@@ -1,5 +1,6 @@
 installOverlayRelay(browser);
-const sources=observeMedia(browser);
+let sources=()=>[];
+try {sources=observeMedia(browser);} catch { /* Resource Timing remains available in the frame. */ }
 browser.runtime.onMessage.addListener((message,sender)=>{
   if(!sender.tab || !parseHttpUrl(sender.url || sender.tab.url)) return;
   if(message.action==='sources')return Promise.resolve(sources(sender));

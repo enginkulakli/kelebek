@@ -64,7 +64,8 @@
         const sources=await chrome.runtime.sendMessage({action:'sources'});
         const src=video.currentSrc || video.src;
         const page=normalizeVideoUrl(location.href);
-        const candidates=mediaCandidates(page,src,video.querySelector?.('source[src]')?.src,sources);
+        const child=video.querySelector?.('source[src]')?.src;
+        const candidates=mediaCandidates(page,src,child,sources);
         function show(url,result){
           target=url;title=result.title;jobId=null;
           select.replaceChildren(...result.formats.map(f=>new Option(f.label,f.id)));
@@ -79,7 +80,7 @@
           if(current!==sequence)return;
           if(result?.protected)throw Error(result.error);
           if(!result?.formats?.length){lastError=result?.error;continue;}
-          if(url===src || (url===page && isAllowlistedUrl(page))){show(url,result);return;}
+          if(url===src || (!src && url===child) || (url===page && isAllowlistedUrl(page))){show(url,result);return;}
           options.push({url,result});
         }
         if(!options.length)throw Error(lastError||'İndirilebilir kaynak doğrulanamadı.');

@@ -13,3 +13,8 @@ const manifest='https://cdn.example/movie.m3u8';
 assert.deepEqual(Array.from(ctx.mediaCandidates(player,'blob:abc',null,[manifest,'https://cdn.example/segment.mp4'])),[manifest,player]);
 assert.deepEqual(Array.from(ctx.mediaCandidates(player,'blob:abc',null,[manifest,'https://cdn.example/other.mpd'])),[manifest,'https://cdn.example/other.mpd',player]);
 assert.equal(Array.from(ctx.mediaCandidates('https://www.youtube.com/watch?v=x','blob:x',null,[manifest]))[0],'https://www.youtube.com/watch?v=x');
+let capture;
+const observe=ctx.observeMedia({webRequest:{onHeadersReceived:{addListener(fn){capture=fn}}}});
+capture({url:'https://cdn.example/play?id=123',tabId:2,frameId:4,statusCode:200,responseHeaders:[{name:'Content-Type',value:'application/dash+xml'}]});
+assert.equal(observe({tab:{id:2},frameId:4}).length,1);
+assert.equal(observe({tab:{id:2},frameId:5}).length,0);
