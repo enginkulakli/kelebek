@@ -89,12 +89,12 @@ document.querySelector('#play').onclick=()=>{const v=document.createElement('vid
                         for name in ["Oynat","🦋 Videoyu İndir","İndir"]:page.get_by_role("button",name=name,exact=True).click()
                         browser.close()
                     print("WebKit: video ve düğme tıklamaları geçti. Safari uzantı oturumu sınanmadı.",flush=True)
-                target=dest/"safari-test.mp4"
+                target=dest/"safari-test.mkv"
                 for _ in range(120):
                     if target.is_file():break
                     time.sleep(.2)
-                assert target.read_bytes()==video.read_bytes()
-                print("Safari yerel işleyicisi → şifreli köprü → masaüstü indirme: bayt karşılaştırması geçti.")
+                subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-v","error","-i",str(target),"-map","0:v","-f","null","-"],check=True)
+                print("Safari yerel işleyicisi → şifreli köprü → masaüstü indirme: MKV video doğrulaması geçti.")
                 srv.shutdown()
         finally:desktop.terminate();desktop.wait(timeout=15)
 if __name__=="__main__":main()
