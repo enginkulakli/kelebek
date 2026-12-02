@@ -39,3 +39,19 @@ Dağıtıcı, Mozilla geliştirici hesabından aldığı JWT kimliğini GitHub A
 2. **Bağlantıdan İndir** ekranında [MDN örnek MP4](https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4) bağlantısını deneyin. **Tamamlananlar** ekranında dosyaya çift tıklayıp Finder seçimini kontrol edin.
 3. Firefox veya Safari’de × ile çubuğu kapatın. Aynı sayfada yeni video başlasa da çubuk kapalı kalmalı. Yenileyip bir indirme başlatın ve görev onaylandığında çubuğun kapandığını kontrol edin.
 4. Önceki sorunlu bağlantıyı yeniden deneyin. Gerekirse günlükteki saat, süreç adı ve çıkış kodunu paylaşın. Python.framework uyarısı yeniden çıkarsa iptal edip uygulamadan çıkın. Gatekeeper ayarlarını değiştirmeyin. Ücretsiz Personal Team, dağıtım için Developer ID sertifikası ve noter onayı sağlayamaz. [Apple Developer ID](https://developer.apple.com/developer-id/)
+
+
+## v0.3.1 doğrulama raporu
+
+| Ortam | Sonuç |
+|---|---|
+| macOS ARM64 PKG, 2ba3818 | Başarılı. Paketten çıkarılan uygulama MDN MP4 dosyasını indirdi (1.128.375 bayt), FFprobe görüntü akışını okudu, Finder gösterme isteği başarılı oldu ve yeniden açılışta geçmiş korundu. |
+| Yerel ARM64 motor | Başarılı. YouTube örneği 13 format, Shorts örneği 27 format sundu. Kelebek her iki videoyu tam indirdi. FFprobe sırasıyla 19,028 ve 14,368 saniye, H.264 görüntü ve Opus ses bildirdi. Yerel masaüstü penceresi test oturumunda başlatılamadı. |
+| GitHub üzerinden kamuya açık kaynaklar | YouTube ve Shorts bot doğrulamasında başarısız. X, TikTok, Facebook ve Instagram sınırlı aktarım testleri başarılı. |
+| HLS, DASH, kuyruk ve dosya yönetimi | macOS testleri başarılı. Denetimli HTTP sunucusundan alınan HLS ve DASH dosyalarının ses ve görüntü akışları doğrulandı. |
+| Firefox macOS ve Chromium macOS | Gerçek tarayıcıdan masaüstüne aktarım başarılı. Firefox testinde kapatma, aynı belgede yeni oynatıcı, sayfa geçişi, yenileme ve görev kabulünden sonra gizlenme doğrulandı. XPI geçici kuruldu. İmzalı XPI üretilmedi. |
+| Google Chrome ve Edge macOS | Otomatik test uzantıyı yükleme aşamasında başarısız. Tarayıcılar test aracının yükleme komutunu kabul etmedi. |
+| Safari | WebKit paket doğrulaması ve yerel köprüyle aktarım başarılı. Etkin uzantıyla gerçek Safari oturumu doğrulanamadı. |
+| Windows x64 | c262f9b ara sürümü paketlendi. Son uygulama commit’inde Windows çalıştırıcısı atanmadı. Yeniden denemede ve Windows 2025 yapılandırmasıyla başlatılan çalışmada nihai EXE üretilemedi. |
+
+[Mac ve uzantı paketleri](https://github.com/enginkulakli/kelebek/actions/runs/46771169024/attempts/1) · [Windows ara derlemesi](https://github.com/enginkulakli/kelebek/actions/runs/46769870489/artifacts/15553705465) · [Son derleme girişimi](https://github.com/enginkulakli/kelebek/actions/runs/46801567473)
