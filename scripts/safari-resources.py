@@ -4,7 +4,7 @@ import plistlib
 import shutil
 import sys
 from pathlib import Path
-version=os.environ.get('KELEBEK_MAC_VERSION','0.3.1')
+version=os.environ.get('KELEBEK_MAC_VERSION','0.3.2')
 build=os.environ.get('KELEBEK_MAC_BUILD','4')
 contents=Path(sys.argv[1])
 res=contents/"Resources"
