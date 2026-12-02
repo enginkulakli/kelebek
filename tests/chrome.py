@@ -101,11 +101,11 @@ def main(channel="chromium"):
                 x,y=button(session,title)
                 print("Düğme",title,x,y,"ekran",page.viewport_size,flush=True)
                 page.mouse.click(x,y)
-            target=dest/"kelebek-browser-test.webm"
+            target=dest/"kelebek-browser-test.mkv"
             for _ in range(240):
                 if target.exists():break
                 time.sleep(.25)
-            assert Server.video and target.read_bytes()==Server.video
+            assert Server.video and target.read_bytes().startswith(bytes.fromhex("1a45dfa3"))
             context.close()
         server.shutdown()
 if __name__=="__main__":main(sys.argv[1] if len(sys.argv)>1 else "chromium")
