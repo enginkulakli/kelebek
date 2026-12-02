@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory() as tmp:
     incoming = data/"Gelen"
     incoming.mkdir(parents=True)
     job = dict(id=key,url=url,format=fmt["id"],quality=fmt["label"],title="Kelebek MP4 testi",folderPath=str(dest),
-               status="İndirme Kuyruğu",detail="",fraction=0)
+               autoContainer=True,status="İndirme Kuyruğu",detail="",fraction=0)
     (incoming/(key+".json")).write_text(json.dumps(job))
     for iteration in range(2):
         (data/"desktop.lock").unlink(missing_ok=True)
@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 time.sleep(.25)
             else:raise RuntimeError("Paketli uygulama indirmeyi tamamlamadı.")
             path=Path(rows[0]["output"]["path"])
-            assert path.parent.resolve()==dest and path.stat().st_size>10000
+            assert path.suffix==".mkv" and path.parent.resolve()==dest and path.stat().st_size>10000
             streams=json.loads(subprocess.check_output([media/"ffprobe","-v","error","-show_streams","-of","json",path]))
             assert any(s["codec_type"]=="video" for s in streams["streams"])
             if iteration==0:
