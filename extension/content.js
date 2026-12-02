@@ -43,10 +43,10 @@
     const root=document.createElement('div');
     root.style.cssText='all:initial!important;position:fixed!important;z-index:2147483647!important;pointer-events:none!important';
     const shadow=root.attachShadow({mode:'closed'});
-    shadow.innerHTML='<style>:host{color-scheme:light}section{font:13px system-ui;color:#192a2b;text-align:right}button,select{font:600 13px system-ui;pointer-events:auto;cursor:pointer;padding:7px 11px;border:0;border-radius:9px}button{background:#163d38;color:white}button:disabled{opacity:.65}aside{pointer-events:auto;max-width:260px;background:white;padding:9px;border-radius:10px;margin-top:4px;box-shadow:0 3px 18px #0003}select{max-width:100%}p{margin:4px}</style><section><button type="button">🦋 Videoyu İndir</button> <button type="button" aria-label="İndirme çubuğunu kapat">×</button><aside hidden><p role="status"></p><select aria-label="Kalite ve format" hidden></select> <button type="button" hidden>İndir</button></aside></section>';
+    shadow.innerHTML='<style>:host{color-scheme:light}section{font:13px system-ui;color:#192a2b;text-align:right}button,select{font:600 13px system-ui;pointer-events:auto;cursor:pointer;padding:7px 11px;border:0;border-radius:9px}button{background:#163d38;color:white}button:disabled{opacity:.65}aside{pointer-events:auto;max-width:260px;background:white;padding:9px;border-radius:10px;margin-top:4px;box-shadow:0 3px 18px #0003}select{max-width:100%}p{margin:4px}</style><section><button type="button">🦋 Videoyu İndir</button> <button type="button" aria-label="İndirme çubuğunu kapat">×</button><aside hidden><p role="status"></p><select class="source" aria-label="Video kaynağı" hidden></select><select aria-label="Kalite ve format" hidden></select> <button type="button" hidden>İndir</button></aside></section>';
     const [open,close,send]=shadow.querySelectorAll('button');
     close.onclick=e=>{if(e.isTrusted){e.stopPropagation();dismiss();}};
-    const panel=shadow.querySelector('aside'), note=shadow.querySelector('p'), select=shadow.querySelector('select');
+    const panel=shadow.querySelector('aside'), note=shadow.querySelector('p'), select=shadow.querySelector('select:not(.source)'), sourceMenu=shadow.querySelector('.source');
     let target, title, jobId, sequence=0;
     const reset=()=>{sequence++;panel.hidden=true; target=null; jobId=null;};
     video.addEventListener('loadstart',reset);
@@ -56,8 +56,8 @@
       panel.hidden=!panel.hidden;
       const current=++sequence;
       if (panel.hidden) return;
-      select.hidden=send.hidden=true;
-      jobId=null;
+      sourceMenu.hidden=select.hidden=send.hidden=true;
+      target=null;jobId=null;
       note.textContent='Kaliteler aranıyor…';
       if (blocked()) {note.textContent='Bu video DRM ile korunuyor.';return;}
       try {
@@ -65,18 +65,37 @@
         const src=video.currentSrc || video.src;
         const page=normalizeVideoUrl(location.href);
         const candidates=mediaCandidates(page,src,video.querySelector?.('source[src]')?.src,sources);
-        let result;
-        for(const url of candidates){
-          result=await chrome.runtime.sendMessage({action:'probe',url});
-          if(current!==sequence)return;
-          if(result?.formats?.length){target=url;break;}
-          if(result?.protected)break;
+        function show(url,result){
+          target=url;title=result.title;jobId=null;
+          select.replaceChildren(...result.formats.map(f=>new Option(f.label,f.id)));
+          note.textContent=result.formats.length===1?'Tek kalite mevcut':'Kalite ve format';
+          select.hidden=send.hidden=false;
         }
-        if (current!==sequence) return;
-        if (!result?.formats?.length) throw Error(result?.error||'İndirilebilir format bulunamadı.');
-        title=result.title;
-        select.replaceChildren(...result.formats.map(f=>new Option(f.label,f.id)));
-        note.textContent=result.formats.length===1?'Tek kalite mevcut':'Kalite ve format';select.hidden=send.hidden=false;
+        const options=[];
+        let lastError;
+        for(const url of candidates){
+          if(options.length && url===page)break;
+          const result=await chrome.runtime.sendMessage({action:'probe',url});
+          if(current!==sequence)return;
+          if(result?.protected)throw Error(result.error);
+          if(!result?.formats?.length){lastError=result?.error;continue;}
+          if(url===src || (url===page && isAllowlistedUrl(page))){show(url,result);return;}
+          options.push({url,result});
+        }
+        if(!options.length)throw Error(lastError||'İndirilebilir kaynak doğrulanamadı.');
+        if(options.length===1){show(options[0].url,options[0].result);return;}
+        note.textContent='Bu oynatıcı için video kaynağını seçin.';
+        sourceMenu.replaceChildren(new Option('Kaynak seçin',''),...options.map(({url,result},i)=>{
+          const quality=result.formats.find(f=>/^\d+p/.test(f.label))?.label;
+          const label=[new URL(url).hostname,result.title,quality].filter(Boolean).join(' · ');
+          return new Option((i+1)+'. '+label,String(i));
+        }));
+        sourceMenu.hidden=false;
+        sourceMenu.onchange=()=>{
+          if(current!==sequence)return;
+          if(sourceMenu.value===''){target=null;select.hidden=send.hidden=true;return;}
+          const item=options[Number(sourceMenu.value)];show(item.url,item.result);
+        };
       } catch(err) {if(current===sequence) note.textContent=err.message;}
     };
     send.onclick=async e=>{

@@ -11,5 +11,5 @@ console.log('MP4, WebM, HLS, DASH ve resim filtresi geçti.');
 const player='https://embed.example/watch';
 const manifest='https://cdn.example/movie.m3u8';
 assert.deepEqual(Array.from(ctx.mediaCandidates(player,'blob:abc',null,[manifest,'https://cdn.example/segment.mp4'])),[manifest,player]);
-assert.throws(()=>ctx.mediaCandidates(player,'blob:abc',null,[manifest,'https://cdn.example/other.mpd']),/birden fazla/);
+assert.deepEqual(Array.from(ctx.mediaCandidates(player,'blob:abc',null,[manifest,'https://cdn.example/other.mpd'])),[manifest,'https://cdn.example/other.mpd',player]);
 assert.equal(Array.from(ctx.mediaCandidates('https://www.youtube.com/watch?v=x','blob:x',null,[manifest]))[0],'https://www.youtube.com/watch?v=x');

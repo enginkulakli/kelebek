@@ -3,7 +3,7 @@ let accepted=false, tick; const close={};
 const listeners={}, replies=[], button={}, submit={}, panel={hidden:true}, note={};
 const select={replaceChildren(...items){this.value=items[0].id;this.selectedOptions=[{text:items[0].label}]}};
 const parent={append(root){root.parentNode=this;this.root=root}};
-const shadow={querySelectorAll:()=>[button,close,submit],querySelector:q=>({aside:panel,p:note,select})[q]};
+const shadow={querySelectorAll:()=>[button,close,submit],querySelector:q=>({aside:panel,p:note,"select:not(.source)":select,".source":{}})[q]};
 const doc={documentElement:parent,addEventListener(k,fn){listeners[k]=fn},createElement(){return {style:{setProperty(k,v){this[k]=v}},attachShadow:()=>shadow,remove(){}}}};
 class Video {
   constructor(){this.isConnected=true;this.currentSrc='https://media.test/deneme.mp4'}

@@ -141,7 +141,7 @@ class Store: ObservableObject {
                 var saved:SavedFile?
                 var paused=false
                 do {saved=try download(job,folder:folder,control:control){value,detail in DispatchQueue.main.async{
-                    if let i=self.jobs.firstIndex(where:{$0.id==job.id}){if self.jobs[i].status=="Hazırlanıyor"{self.jobs[i].status="Devam Edenler"};self.jobs[i].fraction=value;self.jobs[i].detail=detail
+                    if let i=self.jobs.firstIndex(where:{$0.id==job.id}){if self.jobs[i].status=="Hazırlanıyor"{self.jobs[i].status="Devam Edenler";playCompletionSound(UserDefaults.standard.string(forKey:"startSound") ?? "Kanat")};self.jobs[i].fraction=value;self.jobs[i].detail=detail
                         if self.lastProgressWrite.timeIntervalSinceNow < -2 {self.lastProgressWrite=Date();self.persist()}
                     }
                 }}} catch is Paused {paused=true} catch {logFailure("İndirme",error);errorText=(error as? Problem)?.message ?? "Dosya kaydedilemedi. Klasör erişimini kontrol edin."}
@@ -163,9 +163,10 @@ class Store: ObservableObject {
                         let choice=UserDefaults.standard.string(forKey:"sound") ?? "Sistem sesi"
                         if UserDefaults.standard.bool(forKey:"notify"){
                         let c=UNMutableNotificationContent();c.title="Kelebek 🦋";c.body="İndirme tamamlandı · "+job.title
-                        c.sound=choice=="Sessiz" ? nil : choice=="Kelebek sesi" ? UNNotificationSound(named:UNNotificationSoundName("kelebek.wav")) : .default
+                        c.sound=nil
                         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:job.id.uuidString,content:c,trigger:nil))
-                        }else{playCompletionSound(choice)}
+                        }
+                        playCompletionSound(choice)
                     }
                 }
             }
@@ -220,6 +221,8 @@ struct Panel:View {
     @AppStorage("limit") var limit=1
     @AppStorage("background") var background=true
     @AppStorage("notify") var notify=true
+    @AppStorage("startSound") var startSound="Kanat"
+    @AppStorage("volume") var volume=0.8
     @AppStorage("sound") var sound="Sistem sesi"
     @AppStorage("theme") var theme="Sistem"
     init(store:Store,initialSection:String="Bağlantıdan İndir"){
@@ -252,6 +255,7 @@ struct Panel:View {
                     }
                     Text(message).foregroundStyle(.secondary)
                 }else if section=="Ayarlar"{
+                    ScrollView(.vertical,showsIndicators:true){VStack(alignment:.leading,spacing:12){
                     Text(store.safariState).font(.callout)
                     ForEach(store.browserIssues,id:\.self){Text($0).foregroundStyle(.orange)}
                     Button("Tarayıcı bağlantılarını yenile"){store.browserIssues=store.registerForCurrentApp();store.browserTick()}
@@ -259,7 +263,9 @@ struct Panel:View {
                     Stepper("Eş zamanlı indirme: "+String(limit),value:$limit,in:1...4)
                     Toggle("Pencere kapanınca arka planda çalış",isOn:$background)
                     Text("İndirme Bildirimleri").bold()
-                    HStack{Picker("Bildirim sesi",selection:$sound){ForEach(["Sistem sesi","Kelebek sesi","Sessiz"],id:\.self){Text($0)}};Button("Önizle"){playCompletionSound(sound)}}
+                    HStack{Picker("Başlangıç sesi",selection:$startSound){ForEach(["Kanat","Rüzgâr","Sessiz"],id:\.self){Text($0)}};Button("Önizle"){playCompletionSound(startSound)}}
+                    Slider(value:$volume,in:0...1){Text("Ses seviyesi")}
+                    HStack{Picker("Tamamlanma sesi",selection:$sound){ForEach(["Sistem sesi","Kelebek sesi","Çan","Sessiz"],id:\.self){Text($0)}};Button("Önizle"){playCompletionSound(sound)}}
                     Toggle("Tamamlanınca bildirim göster",isOn:$notify).onChange(of:notify){v in if v{UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound]){ok,_ in if !ok{DispatchQueue.main.async{notify=false;message="Bildirim izni verilmedi."}}}}}
                     Text(folder).font(.callout)
                     Button("İndirme klasörünü seç"){let p=NSOpenPanel();p.canChooseDirectories=true;p.canChooseFiles=false;if p.runModal() == .OK,let u=p.url{folder=u.path}}
@@ -284,6 +290,7 @@ struct Panel:View {
                     }
                     Button("Safari eşleştirme kodunu kopyala"){store.enableSafari(copy:true);message="Kodu Safari araç çubuğundaki Kelebek simgesine yapıştırın."}
                     Text(message)
+                    }.padding(.trailing,8).frame(maxWidth:.infinity,alignment:.leading)}
                 }else {
                     let rows=store.jobs.filter{section=="İndirmeler" ? $0.status != "Tamamlananlar" : $0.status==section}
                     if rows.isEmpty{Text("Burada henüz indirme yok.").foregroundStyle(.secondary)}
@@ -355,7 +362,15 @@ final class Delegate:NSObject,NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool{!UserDefaults.standard.bool(forKey:"background")}
 }
 
+private var currentSound:NSSound?
 func playCompletionSound(_ choice:String){
-    if choice=="Sistem sesi"{NSSound.beep()}
-    if choice=="Kelebek sesi",let url=Bundle.main.url(forResource:"kelebek",withExtension:"wav"){NSSound(contentsOf:url,byReference:false)?.play()}
+    guard choice != "Sessiz" else{return}
+    let names=["Kanat":"kanat","Rüzgâr":"ruzgar","Çan":"zil","Kelebek sesi":"kelebek"]
+    let url=Bundle.main.url(forResource:names[choice] ?? "zil",withExtension:"wav")
+    let custom=url.flatMap{NSSound(contentsOf:$0,byReference:false)}
+    let effect=choice=="Sistem sesi" ? (NSSound(named:"Glass") ?? custom) : custom
+    currentSound?.stop()
+    currentSound=effect
+    effect?.volume=(UserDefaults.standard.object(forKey:"volume") as? NSNumber)?.floatValue ?? 0.8
+    effect?.play()
 }

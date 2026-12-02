@@ -33,20 +33,20 @@ jobs:
           path: build/public-media.json
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-0.3.2-macOS-arm64
-          path: build/Kelebek-0.3.2-macOS-arm64.pkg
+          name: Kelebek-0.3.3-macOS-arm64
+          path: build/Kelebek-0.3.3-macOS-arm64.pkg
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-Chrome-Edge-0.3.2
+          name: Kelebek-Chrome-Edge-0.3.3
           path: extension/
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-Safari-0.3.2
+          name: Kelebek-Safari-0.3.3
           path: build/root/Kelebek.app/Contents/PlugIns/KelebekSafari.appex/Contents/Resources/
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-Firefox-0.3.2-unsigned
-          path: build/Kelebek-Firefox-0.3.2.xpi
+          name: Kelebek-Firefox-0.3.3-unsigned
+          path: build/Kelebek-Firefox-0.3.3.xpi
   windows-media:
     runs-on: ubuntu-latest
     steps:
@@ -117,7 +117,7 @@ jobs:
       - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" windows/setup.iss'
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-0.3.2-Windows-x64
+          name: Kelebek-0.3.3-Windows-x64
           path: build/*.exe
   browser:
     runs-on: macos-15
@@ -164,7 +164,7 @@ jobs:
           pluginkit -m -A -i tr.kelebek.indir.Safari | grep -F tr.kelebek.indir.Safari
       - name: Validate the shipped bundle with WebKit and query Safari
         run: |
-          pkgutil --expand-full build/Kelebek-0.3.2-macOS-arm64.pkg build/expanded
+          pkgutil --expand-full build/Kelebek-0.3.3-macOS-arm64.pkg build/expanded
           app="$PWD/build/expanded/Payload/Kelebek.app"
           codesign --verify --deep --strict "$app"
           swiftc -parse-as-library tests/safari-bundle.swift -o build/safari-bundle

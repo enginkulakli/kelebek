@@ -353,6 +353,15 @@ def gui(ready=None,open_explorer=subprocess.Popen):
     completed=ttk.Frame(tabs,padding=12)
     for panel,title in [(listing,"İndirmeler"),(completed,"Tamamlananlar"),(form,"Bağlantıdan İndir"),(config,"Ayarlar")]:
         tabs.add(panel,text=title)
+    canvas=tk.Canvas(config,highlightthickness=0)
+    scrollbar=ttk.Scrollbar(config,orient="vertical",command=canvas.yview)
+    scrollbar.pack(side="right",fill="y");canvas.pack(fill="both",expand=True)
+    canvas.configure(yscrollcommand=scrollbar.set)
+    config=ttk.Frame(canvas)
+    content=canvas.create_window((0,0),window=config,anchor="nw")
+    config.bind("<Configure>",lambda _:canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.bind("<Configure>",lambda e:canvas.itemconfigure(content,width=e.width))
+    window.bind("<MouseWheel>",lambda e:canvas.yview_scroll(-int(e.delta/120),"units") if tabs.select()==str(canvas.master) else None,add="+")
     ttk.Label(form,text="Video bağlantısı").pack(anchor="w")
     ttk.Entry(form,textvariable=text).pack(fill="x",pady=6)
     name=tk.StringVar()
@@ -457,13 +466,34 @@ def gui(ready=None,open_explorer=subprocess.Popen):
     tabs.bind("<<NotebookTabChanged>>",buttons)
     notify=tk.BooleanVar(value=prefs.get("notify",True))
     sound=tk.StringVar(value=prefs.get("sound","Sistem sesi"))
+    start_sound=tk.StringVar(value=prefs.get("startSound","Kanat"))
+    volume=tk.DoubleVar(value=prefs.get("volume",.8))
     def save_notifications(*_):
-        prefs.update(notify=notify.get(),sound=sound.get())
+        prefs.update(notify=notify.get(),sound=sound.get(),startSound=start_sound.get(),volume=volume.get())
         write(settings,prefs)
-    def play():
-        import winsound
-        if sound.get()=="Kelebek sesi":winsound.PlaySound(str(ROOT/"media"/"kelebek.wav"),winsound.SND_FILENAME|winsound.SND_ASYNC)
-        elif sound.get()=="Sistem sesi":winsound.MessageBeep()
+    def play(choice=None):
+        import winsound, wave, io, struct
+        choice=choice or sound.get()
+        if choice=="Sessiz" or volume.get()<=0:return
+        names={"Kanat":"kanat","Rüzgâr":"ruzgar","Çan":"zil","Kelebek sesi":"kelebek"}
+        path=ROOT/"media"/(names.get(choice,"zil")+".wav")
+        if choice=="Sistem sesi":
+            system=Path(os.environ.get("WINDIR","C:/Windows"))/"Media/Windows Notify System Generic.wav"
+            if system.is_file():path=system
+        level=volume.get()
+        def playback():
+            try:
+                with wave.open(str(path),"rb") as src:
+                    params=src.getparams()
+                    if params.sampwidth!=2:return
+                    raw=src.readframes(params.nframes)
+                data=io.BytesIO()
+                with wave.open(data,"wb") as out:
+                    out.setparams(params)
+                    out.writeframes(b"".join(struct.pack("<h",round(n*level)) for n, in struct.iter_unpack("<h",raw)))
+                winsound.PlaySound(data.getvalue(),winsound.SND_MEMORY)
+            except (OSError,RuntimeError,wave.Error) as exc:diagnostic(exc)
+        threading.Thread(target=playback,daemon=True).start()
     def complete(title):
         if notify.get():
             script="""[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime] > $null
@@ -477,7 +507,14 @@ $n=[Windows.UI.Notifications.ToastNotification]::new($d)
         play()
     ttk.Label(config,text="İndirme Bildirimleri").pack(anchor="w")
     ttk.Checkbutton(config,text="İndirme tamamlandığında bildirim göster",variable=notify,command=save_notifications).pack(anchor="w")
-    ttk.Combobox(config,state="readonly",textvariable=sound,values=("Sistem sesi","Kelebek sesi","Sessiz")).pack(anchor="w")
+    ttk.Label(config,text="Başlangıç sesi").pack(anchor="w")
+    ttk.Combobox(config,state="readonly",textvariable=start_sound,values=("Kanat","Rüzgâr","Sessiz")).pack(anchor="w")
+    ttk.Button(config,text="Başlangıcı dinle",command=lambda:play(start_sound.get())).pack(anchor="w")
+    start_sound.trace_add("write",save_notifications)
+    ttk.Label(config,text="Ses seviyesi").pack(anchor="w")
+    ttk.Scale(config,variable=volume,from_=0,to=1,command=save_notifications).pack(anchor="w")
+    ttk.Label(config,text="Tamamlanma sesi").pack(anchor="w")
+    ttk.Combobox(config,state="readonly",textvariable=sound,values=("Sistem sesi","Kelebek sesi","Çan","Sessiz")).pack(anchor="w")
     sound.trace_add("write",save_notifications)
     ttk.Button(config,text="Ses önizleme",command=play).pack(anchor="w")
     def choose():
@@ -547,7 +584,8 @@ $n=[Windows.UI.Notifications.ToastNotification]::new($d)
                     changed=True
                     if key in deletion:remove(job,deletion.pop(key))
                 else:
-                    if job["status"]=="Hazırlanıyor":job["status"]="İndiriliyor"
+                    if job["status"]=="Hazırlanıyor":
+                        job["status"]="İndiriliyor";play(start_sound.get())
                     job["detail"]=result
         for job in jobs:
             if not closing and not active and job["status"]=="Sırada":
