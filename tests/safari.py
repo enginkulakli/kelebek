@@ -35,7 +35,7 @@ window.messages=[];window.addEventListener('error',e=>window.messages.push(e.mes
 window.browser={storage:{local:{get:async d=>typeof d==='string'?{pairKey:'fixture'}:d},onChanged:{addListener(){}}},
 runtime:{onMessage:{handlers:[],addListener(fn){this.handlers.push(fn)}},sendMessage(m){for(const fn of this.onMessage.handlers){const r=fn(m,{tab:{url:location.href},url:location.href},()=>{});if(r)return r;}return Promise.resolve()},
 sendNativeMessage:async(id,msg)=>(await fetch('/native',{method:'POST',body:JSON.stringify(msg.request)})).json()}};
-document.querySelector('#play').onclick=()=>{const v=document.createElement('video');v.width=480;v.height=270;v.playsInline=true;v.preload='auto';v.muted=true;v.controls=true;for(const ev of ['loadstart','error','playing','play','stalled'])v.addEventListener(ev,()=>messages.push(ev));document.body.append(v);v.src='/safari-test.mp4';v.load();v.play().catch(e=>messages.push(String(e)))};
+document.querySelector('#play').onclick=async()=>{const v=document.createElement('video');v.width=480;v.height=270;v.playsInline=true;v.preload='auto';v.muted=true;v.controls=true;for(const ev of ['loadstart','error','playing','play','stalled'])v.addEventListener(ev,()=>messages.push(ev));document.body.append(v);await(await fetch('/preview.mp4')).blob();v.src=URL.createObjectURL(await(await fetch('/safari-test.mp4')).blob());v.load();v.play().catch(e=>messages.push(String(e)))};
 </script><script src=/scripts.js></script>"""
             class Handler(BaseHTTPRequestHandler):
                 def serve(self,head=False):
@@ -77,6 +77,11 @@ document.querySelector('#play').onclick=()=>{const v=document.createElement('vid
                         for selector in ["section > button","aside button"]:
                             element=WebDriverWait(driver,20).until(lambda d:locate(d,selector))
                             element.send_keys(Keys.ENTER)
+                            if selector=="section > button":
+                                from selenium.webdriver.support.ui import Select
+                                menu=Select(WebDriverWait(driver,30).until(lambda d:locate(d,".source")))
+                                movie=next(o for o in menu.options if "safari-test" in o.text)
+                                menu.select_by_value(movie.get_attribute("value"))
                         print("Safari WebDriver: gerçek Safari sayfasında video ve düğme tıklamaları geçti.",flush=True)
                     except Exception:
                         print("Safari tanısı:",driver.execute_script("return [window.messages,document.querySelector('video')?.currentSrc,document.querySelector('video')?.readyState,document.querySelector('video')?.error?.message,[...document.querySelectorAll('div')].map(e=>e.shadowRoot?.textContent?.slice(-180))]"),flush=True)
@@ -86,7 +91,10 @@ document.querySelector('#play').onclick=()=>{const v=document.createElement('vid
                     with sync_playwright() as pw:
                         browser=pw.webkit.launch()
                         page=browser.new_page();page.goto(pageurl)
-                        for name in ["Oynat","🦋 Videoyu İndir","İndir"]:page.get_by_role("button",name=name,exact=True).click()
+                        for name in ["Oynat","🦋 Videoyu İndir"]:page.get_by_role("button",name=name,exact=True).click()
+                        movie=page.locator(".source option").filter(has_text="safari-test")
+                        page.locator(".source").select_option(value=movie.get_attribute("value"))
+                        page.get_by_role("button",name="İndir",exact=True).click()
                         browser.close()
                     print("WebKit: video ve düğme tıklamaları geçti. Safari uzantı oturumu sınanmadı.",flush=True)
                 target=dest/"safari-test.mkv"

@@ -1,3 +1,11 @@
+# Kelebek v0.3.3
+
+Aynı oynatıcıda birden fazla indirilebilir kaynak bulunduğunda **Video kaynağı** listesinden seçim yapın. Listede kaynağın alan adı, çözümleyicinin döndürdüğü başlık ve varsa çözünürlük gösterilir. Safari’de eşleştirme uyarısı eski karakter kodlaması kullanan sayfalarda da Türkçe görüntülenecek şekilde paketlenir.
+
+**Ayarlar → İndirme Bildirimleri** altında başlangıç ve tamamlanma sesini ayrı seçebilir, önizleyebilir ve ses seviyesini değiştirebilirsiniz. Küçük pencerelerde ayarlar dikey kaydırılabilir.
+
+Mac için Safari uzantısı PKG içindedir. Firefox’un imzasız paketi geçici geliştirici kurulumuna uygundur. [v0.3.3 paketleri ve test çalışmaları](https://github.com/enginkulakli/kelebek/actions/workflows/build.yml?query=branch%3Afeature%2Fv0.3.3)
+
 # Kelebek v0.3.2
 
 **İndirme** ekranında Otomatik (En iyi kalite) varsayılandır. Çözümleyicinin bildirdiği çözünürlükler birer kez listelenir. Yeni görevler önce MKV, gerektiğinde MP4 kapsayıcısına kayıpsız aktarılır. Önceki görevler eski çıktı davranışını korur.
