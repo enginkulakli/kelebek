@@ -64,13 +64,7 @@
         const sources=await chrome.runtime.sendMessage({action:'sources'});
         const src=video.currentSrc || video.src;
         const page=normalizeVideoUrl(location.href);
-        const explicit=[src,video.querySelector?.('source[src]')?.src].filter(u=>parseHttpUrl(u));
-        const observed=[...new Set((sources||[]).filter(u=>parseHttpUrl(u)))];
-        const manifests=observed.filter(u=>/\.(m3u8|mpd)$/i.test(new URL(u).pathname));
-        const media=manifests.length?manifests:observed;
-        if(!explicit.length && !isAllowlistedUrl(page) && media.length>1)
-          throw Error('Bu oynatıcıda birden fazla medya kaynağı bulundu. Videoya ait kaynak doğrulanamadı.');
-        const candidates=new Set([...(isAllowlistedUrl(page)?[page]:[]),...explicit,...(media.length===1?media:[]),page]);
+        const candidates=mediaCandidates(page,src,video.querySelector?.('source[src]')?.src,sources);
         let result;
         for(const url of candidates){
           result=await chrome.runtime.sendMessage({action:'probe',url});
