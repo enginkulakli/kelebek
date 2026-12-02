@@ -9,7 +9,7 @@ root=pathlib.Path.cwd()
 windows=os.name=="nt"
 app=root/"build/root/Kelebek.app"
 exe=(root/"dist/Kelebek/Kelebek.exe") if windows else (app/"Contents/MacOS/Kelebek")
-extension=root/"build/Kelebek-Firefox-0.3.1.xpi"
+extension=root/"build/Kelebek-Firefox-0.3.2.xpi"
 page=b"""<!doctype html><button id=play>Oynat</button><script>
 document.querySelector('button').onclick=()=>{
  const v=document.createElement('video');v.width=480;v.height=270;v.muted=true;v.controls=true;
@@ -76,11 +76,12 @@ with tempfile.TemporaryDirectory() as folder:
             shadow.find_element(By.CSS_SELECTOR,"section > button").click()
             control=wait.until(lambda _: (el if (el:=shadow.find_element(By.CSS_SELECTOR,"aside button")).is_displayed() else None))
             control.click()
-            file=dest/"firefox-test.webm"
+            file=dest/"firefox-test.mkv"
             for _ in range(120):
                 if file.exists():break
                 time.sleep(.2)
-            assert file.read_bytes()==payload
+            assert file.read_bytes().startswith(bytes.fromhex("1a45dfa3"))
+            subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-v","error","-i",str(file),"-map","0:v","-f","null","-"],check=True)
             wait.until(lambda d: d.execute_script("return getComputedStyle(arguments[0]).display",layer)=="none")
             print("FIREFOX_NATIVE_DOWNLOAD_OK")
             server.shutdown()
