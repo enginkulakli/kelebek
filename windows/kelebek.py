@@ -71,6 +71,8 @@ def probe(value):
     rows = [r for r in info.get("formats",[]) if not r.get("has_drm")]
     audio = next((r["format_id"] for r in reversed(rows) if r.get("vcodec")=="none" and r.get("acodec")!="none"),None)
     formats=[]
+    seen=set()
+    labels={4320:" (8K)",2160:" (4K)",1440:" (2K)",1080:" (Full HD)",720:" (HD)",480:"",360:"",240:""}
     for row in reversed(rows):
         if row.get("vcodec")=="none":
             continue
@@ -80,8 +82,11 @@ def probe(value):
                 continue
             fid += "+" + audio
         if re.fullmatch(r"[A-Za-z0-9_.-]+(?:\+[A-Za-z0-9_.-]+)?",fid):
-            label=str(row.get("height") or "Özgün")+("p" if row.get("height") else "")
-            formats.append(dict(id=fid,label=f"{label} · {row.get('ext','video').upper()} · {fid}"))
+            if not formats:formats.append(dict(id=fid,label="Otomatik (En iyi kalite)"))
+            height=row.get("height")
+            if height in labels and height not in seen:
+                seen.add(height)
+                formats.append(dict(id=fid,label=f"{height}p{labels[height]}"))
     if info.get("has_drm"):raise ValueError("Video DRM ile korunuyor.")
     if not formats:raise ValueError("Kaynak indirilebilir bir video formatı sunmadı.")
     return dict(title=info.get("title") or "Video", formats=formats)
@@ -91,7 +96,7 @@ def ticket(msg):
     fid=msg["format"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}(?:\+[A-Za-z0-9_.-]{1,100})?",fid):
         raise ValueError("Geçersiz format.")
-    return dict(id=uuid.uuid4().hex,url=value,format=fid,title=str(msg.get("title") or "Video")[:160],
+    return dict(autoContainer=True,id=uuid.uuid4().hex,url=value,format=fid,title=str(msg.get("title") or "Video")[:160],
                 quality=str(msg.get("quality") or fid)[:160],status="Sırada",detail="")
 
 def read_jobs():
@@ -178,7 +183,19 @@ def reveal_file(job, launch=subprocess.Popen, folder=None):
     else:
         base=Path(folder or Path.home()/"Downloads")
         directory=base/Path(job.get("folder") or ".")
-        stem=re.sub(r'[<>:"/\\|?*%\x00-\x1f]',"_",job["title"]).strip(". ")[:90] or "Video"
+        if job.get("autoContainer"):
+        source=products[0]
+        for container in ("mkv","mp4"):
+            if source.suffix=="."+container:break
+            output=directory/("video.kelebek."+container)
+            result=subprocess.run([ffmpeg(),"-nostdin","-v","error","-y","-i",str(source),"-map","0:v","-map","0:a?","-c","copy",str(output)],capture_output=True)
+            if result.returncode==0:
+                products=[output]
+                break
+            diagnostic(RuntimeError(result.stderr.decode(errors="replace")))
+            output.unlink(missing_ok=True)
+        else:raise ValueError("Kaynak MKV veya MP4 içine kayıpsız aktarılamadı.")
+    stem=re.sub(r'[<>:"/\\|?*%\x00-\x1f]',"_",job["title"]).strip(". ")[:90] or "Video"
         media={".mp4",".webm",".mkv",".mov",".m4v",".ts"}
         legacy=stem+"-"+uuid.UUID(job["id"]).hex[:8]
         try:
@@ -438,9 +455,34 @@ def gui(ready=None,open_explorer=subprocess.Popen):
             else:btn.pack_forget()
     for tree in views.values():tree.bind("<<TreeviewSelect>>",buttons)
     tabs.bind("<<NotebookTabChanged>>",buttons)
+    notify=tk.BooleanVar(value=prefs.get("notify",True))
+    sound=tk.StringVar(value=prefs.get("sound","Sistem sesi"))
+    def save_notifications(*_):
+        prefs.update(notify=notify.get(),sound=sound.get())
+        write(settings,prefs)
+    def play():
+        import winsound
+        if sound.get()=="Kelebek sesi":winsound.PlaySound(str(ROOT/"media"/"kelebek.wav"),winsound.SND_FILENAME|winsound.SND_ASYNC)
+        elif sound.get()=="Sistem sesi":winsound.MessageBeep()
+    def complete(title):
+        if notify.get():
+            script="""[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime] > $null
+[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime] > $null
+$d=New-Object Windows.Data.Xml.Dom.XmlDocument
+$d.LoadXml('<toast><visual><binding template="ToastGeneric"><text>Kelebek</text><text>İndirme tamamlandı</text><text/></binding></visual><audio silent="true"/></toast>')
+$d.GetElementsByTagName('text').Item(2).InnerText=$env:KELEBEK_TITLE
+$n=[Windows.UI.Notifications.ToastNotification]::new($d)
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('tr.kelebek.indir').Show($n)"""
+            subprocess.Popen(["powershell.exe","-NoProfile","-NonInteractive","-Command",script],env=dict(os.environ,KELEBEK_TITLE=title),creationflags=subprocess.CREATE_NO_WINDOW)
+        play()
+    ttk.Label(config,text="İndirme Bildirimleri").pack(anchor="w")
+    ttk.Checkbutton(config,text="İndirme tamamlandığında bildirim göster",variable=notify,command=save_notifications).pack(anchor="w")
+    ttk.Combobox(config,state="readonly",textvariable=sound,values=("Sistem sesi","Kelebek sesi","Sessiz")).pack(anchor="w")
+    sound.trace_add("write",save_notifications)
+    ttk.Button(config,text="Ses önizleme",command=play).pack(anchor="w")
     def choose():
         dest=filedialog.askdirectory()
-        if dest:folder.set(dest);write(settings,{"klasor":dest})
+        if dest:folder.set(dest);prefs.update(klasor=dest);write(settings,prefs)
     ttk.Label(config,textvariable=folder).pack(anchor="w")
     ttk.Button(config,text="İndirme klasörünü seç",command=choose).pack(anchor="w")
     ttk.Button(config,text="Chrome eklenti klasörünü aç",command=lambda:os.startfile(ROOT/"extension")).pack(anchor="w")
@@ -495,6 +537,9 @@ def gui(ready=None,open_explorer=subprocess.Popen):
                     receipt=DATA/"Sonuclar"/(key+".json")
                     if receipt.is_file():
                         job.update(output=json.loads(receipt.read_text(encoding="utf8")),status="Tamamlandı",detail="%100",completedAt=time.time())
+                        if key not in deletion:
+                            try:complete(job["title"])
+                            except (OSError,RuntimeError) as exc:diagnostic(exc)
                         try:job["size"]=Path(job["output"]["path"]).stat().st_size
                         except OSError:pass
                     elif job["status"]=="Durduruluyor":job.update(status="Duraklatıldı",detail="Kısmi dosya korundu.")
