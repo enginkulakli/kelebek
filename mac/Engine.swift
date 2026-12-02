@@ -52,6 +52,7 @@ struct Job: Codable, Identifiable {
     var folderPath:String?
     var output:SavedFile?
     var fraction = 0.0
+    var autoContainer:Bool?
     var completedAt:Date?
     var requestDeadline:Date?
 }
@@ -122,18 +123,26 @@ func direct(_ u:URL)->Bool {["mp4","webm"].contains(u.pathExtension.lowercased()
 func validID(_ s:String)->Bool {s.range(of:#"\A[A-Za-z0-9_.-]{1,100}(\+[A-Za-z0-9_.-]{1,100})?\z"#,options:.regularExpression) != nil}
 struct Info {let title:String;let formats:[Format];let thumbnail:String?}
 func probe(_ u:URL)throws ->Info {
-    if direct(u){return Info(title:u.deletingPathExtension().lastPathComponent,formats:[Format(id:"best",label:"Özgün · "+u.pathExtension.uppercased())],thumbnail:nil)}
+    if direct(u){return Info(title:u.deletingPathExtension().lastPathComponent,formats:[Format(id:"best",label:"Otomatik (En iyi kalite)")],thumbnail:nil)}
     let data=try run(try engine(),common+["--dump-single-json","--",u.absoluteString],extractor:true)
     guard let item=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw Problem("Çıkarıcı geçerli video bilgisi döndürmedi.")}
     guard item["has_drm"] as? Bool != true else{throw Problem("Video DRM ile korunuyor.")}
     let rows=(item["formats"] as? [[String:Any]] ?? []).filter{($0["has_drm"] as? Bool) != true}
     let audio=rows.last{($0["vcodec"] as? String)=="none" && ($0["acodec"] as? String) != "none"}?["format_id"] as? String
     let merger=ffmpeg()
-    let formats=rows.reversed().compactMap{r -> Format? in
-        guard var id=r["format_id"] as? String,validID(id), (r["vcodec"] as? String) != "none" else{return nil}
-        if r["acodec"] as? String=="none",let audio=audio {guard merger != nil,validID(audio) else{return nil};id+="+"+audio}
-        let h=(r["height"] as? Int).map{String($0)+"p"} ?? "Özgün"
-        return Format(id:id,label:h+" · "+((r["ext"] as? String) ?? "video").uppercased()+" · "+id)
+    var formats=[Format]()
+    var heights=Set<Int>()
+    let labels=[4320:" (8K)",2160:" (4K)",1440:" (2K)",1080:" (Full HD)",720:" (HD)",480:"",360:"",240:""]
+    for row in rows.reversed() {
+        guard var id=row["format_id"] as? String,validID(id),row["vcodec"] as? String != "none" else{continue}
+        if row["acodec"] as? String=="none",let audio=audio {
+            guard merger != nil,validID(audio) else{continue}
+            id+="+"+audio
+        }
+        if formats.isEmpty {formats.append(Format(id:id,label:"Otomatik (En iyi kalite)"))}
+        if let h=row["height"] as? Int,let suffix=labels[h],heights.insert(h).inserted {
+            formats.append(Format(id:id,label:"\(h)p"+suffix))
+        }
     }
     if rows.isEmpty && (item["formats"] as? [[String:Any]])?.contains(where:{($0["has_drm"] as? Bool)==true})==true{throw Problem("Video DRM ile korunuyor.")}
     guard !formats.isEmpty else{
@@ -271,6 +280,26 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
     let lease=try TransferLease(work)
     defer {withExtendedLifetime(lease){}}
     let name=filename(job.title)
+    func publish(_ source:URL,_ ext:String)throws -> URL {
+        guard job.autoContainer==true else{return try place(source,folder,name,ext)}
+        guard let tool=ffmpeg() else{throw Problem("Paket içindeki FFmpeg bulunamadı.")}
+        for container in ["mkv","mp4"] {
+            if ext.lowercased()==container {return try place(source,folder,name,container)}
+            let temp=work.appendingPathComponent("video.kelebek."+container)
+            let process=Process(),pipe=Pipe()
+            process.executableURL=URL(fileURLWithPath:tool)
+            process.arguments=["-v","error","-nostdin","-y","-i",source.path,"-map","0:v","-map","0:a?","-c","copy",temp.path]
+            process.standardInput=lease.file;process.standardError=pipe
+            try control.start(process)
+            let detail=String(decoding:pipe.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self)
+            process.waitUntilExit();try control.check()
+            if process.terminationStatus==0 {return try place(temp,folder,name,container)}
+            logDetail("FFmpeg "+container,detail)
+            try? fm.removeItem(at:temp)
+            if detail.contains("No space left"){throw Problem("İndirme klasöründe yeterli boş alan yok.")}
+        }
+        throw Problem("Kaynak MKV veya MP4 içine kayıpsız aktarılamadı.")
+    }
     let output:URL
     if direct(u) {
         let tmp=work.appendingPathComponent("veri"), headFile=work.appendingPathComponent("yanit")
@@ -317,7 +346,7 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
             default: throw Problem("Aktarım işlemi başarısız oldu (kod \(p.terminationStatus)).")
             }
         }
-        output=try place(tmp,folder,name,u.pathExtension.lowercased())
+        output=try publish(tmp,u.pathExtension.lowercased())
     } else {
         try checkExtractorResume(work,u,job.format)
         try control.check()
@@ -355,11 +384,11 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
             let attrs=try file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])
             guard file.deletingLastPathComponent().resolvingSymlinksInPath().path==work.resolvingSymlinksInPath().path,
                   attrs.isRegularFile==true,attrs.isSymbolicLink != true else{throw Problem("Çıktı yolu doğrulanamadı.")}
-            output=try place(file,folder,name,file.pathExtension)
+            output=try publish(file,file.pathExtension)
         }else{
             let products=try fm.contentsOfDirectory(at:work,includingPropertiesForKeys:nil).filter{$0.deletingPathExtension().lastPathComponent=="video" && $0.pathExtension != "part"}
             guard products.count==1 else{throw Problem("Çıkarıcı tamamlanan dosyanın yolunu belirleyemedi.")}
-            output=try place(products[0],folder,name,products[0].pathExtension)
+            output=try publish(products[0],products[0].pathExtension)
         }
     }
     let file=try SavedFile(output)
