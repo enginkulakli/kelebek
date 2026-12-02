@@ -14,4 +14,4 @@ Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
 [Files]
 Source: "..\dist\Kelebek\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs
 [Icons]
-Name: "{userprograms}\Kelebek"; Filename: "{app}\Kelebek.exe"
+Name: "{userprograms}\Kelebek"; Filename: "{app}\Kelebek.exe"; AppUserModelID: "tr.kelebek.indir"
