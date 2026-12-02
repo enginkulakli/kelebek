@@ -159,9 +159,13 @@ class Store: ObservableObject {
                     self.persist()
                     if self.quitting && self.active.isEmpty {NSApp.reply(toApplicationShouldTerminate:true)}
                     if !self.quitting {self.tick()}
-                    if output != nil,UserDefaults.standard.bool(forKey:"notify"){
-                        let c=UNMutableNotificationContent();c.title="İndirme tamamlandı";c.body=job.title
+                    if output != nil {
+                        let choice=UserDefaults.standard.string(forKey:"sound") ?? "Sistem sesi"
+                        if UserDefaults.standard.bool(forKey:"notify"){
+                        let c=UNMutableNotificationContent();c.title="Kelebek 🦋";c.body="İndirme tamamlandı · "+job.title
+                        c.sound=choice=="Sessiz" ? nil : choice=="Kelebek sesi" ? UNNotificationSound(named:UNNotificationSoundName("kelebek.wav")) : .default
                         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:job.id.uuidString,content:c,trigger:nil))
+                        }else{playCompletionSound(choice)}
                     }
                 }
             }
@@ -215,7 +219,8 @@ struct Panel:View {
     @AppStorage("folder") var folder=fm.urls(for:.downloadsDirectory,in:.userDomainMask)[0].path
     @AppStorage("limit") var limit=1
     @AppStorage("background") var background=true
-    @AppStorage("notify") var notify=false
+    @AppStorage("notify") var notify=true
+    @AppStorage("sound") var sound="Sistem sesi"
     @AppStorage("theme") var theme="Sistem"
     init(store:Store,initialSection:String="Bağlantıdan İndir"){
         self.store=store
@@ -239,9 +244,9 @@ struct Panel:View {
                     Button(busy ? "Kaliteler aranıyor…":"Kaliteleri getir"){inspect()}.disabled(busy || url.isEmpty)
                     if let result=info {
                         TextField("Dosya adı",text:$name).textFieldStyle(.roundedBorder)
-                        Picker("Kalite ve format",selection:$selected){ForEach(result.formats,id:\.id){Text($0.label).tag($0.id)}}
+                        Picker("Kalite ve format",selection:$selected){ForEach(result.formats,id:\.label){Text($0.label).tag($0.label)}}
                         Button("İndirmeyi başlat"){
-                            guard store.add(Job(url:url,format:selected,quality:result.formats.first{$0.id==selected}?.label ?? selected,title:name,thumbnail:result.thumbnail)) else{return}
+                            guard let format=result.formats.first(where:{$0.label==selected}),store.add(Job(url:url,format:format.id,quality:selected,title:name,thumbnail:result.thumbnail,autoContainer:true)) else{return}
                             section="İndirmeler";url="";info=nil
                         }.buttonStyle(.borderedProminent)
                     }
@@ -253,6 +258,8 @@ struct Panel:View {
                     Picker("Görünüm",selection:$theme){ForEach(["Sistem","Açık","Koyu"],id:\.self){Text($0)}}
                     Stepper("Eş zamanlı indirme: "+String(limit),value:$limit,in:1...4)
                     Toggle("Pencere kapanınca arka planda çalış",isOn:$background)
+                    Text("İndirme Bildirimleri").bold()
+                    HStack{Picker("Bildirim sesi",selection:$sound){ForEach(["Sistem sesi","Kelebek sesi","Sessiz"],id:\.self){Text($0)}};Button("Önizle"){playCompletionSound(sound)}}
                     Toggle("Tamamlanınca bildirim göster",isOn:$notify).onChange(of:notify){v in if v{UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound]){ok,_ in if !ok{DispatchQueue.main.async{notify=false;message="Bildirim izni verilmedi."}}}}}
                     Text(folder).font(.callout)
                     Button("İndirme klasörünü seç"){let p=NSOpenPanel();p.canChooseDirectories=true;p.canChooseFiles=false;if p.runModal() == .OK,let u=p.url{folder=u.path}}
@@ -308,7 +315,7 @@ struct Panel:View {
         DispatchQueue.global().async{
             let result=Result{try probe(checked(input))}
             DispatchQueue.main.async{busy=false;guard url==input else{return}
-                switch result{case .success(let r):info=r;name=r.title;selected=r.formats.first?.id ?? ""
+                switch result{case .success(let r):info=r;name=r.title;selected=r.formats.first?.label ?? ""
                 case .failure(let e):message=(e as? Problem)?.message ?? "Video bilgileri okunamadı."}
             }
         }
@@ -325,7 +332,8 @@ final class Delegate:NSObject,NSApplicationDelegate {
             alert.informativeText="Önce açık Kelebek penceresinden uygulamadan çıkın. Ardından kullanmak istediğiniz sürümü açın."
             alert.runModal();NSApp.terminate(nil);return
         }
-        UserDefaults.standard.register(defaults:["background":true,"limit":1])
+        UserDefaults.standard.register(defaults:["background":true,"limit":1,"notify":true])
+        if UserDefaults.standard.bool(forKey:"notify"){UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound]){_,_ in}}
         store=Store()
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:800,height:500),styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
         window.title="Kelebek";window.isReleasedWhenClosed=false;window.contentView=NSHostingView(rootView:Panel(store:store));window.center()
@@ -345,4 +353,9 @@ final class Delegate:NSObject,NSApplicationDelegate {
     @objc func reveal(){window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)}
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{if window != nil{reveal()};return true}
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool{!UserDefaults.standard.bool(forKey:"background")}
+}
+
+func playCompletionSound(_ choice:String){
+    if choice=="Sistem sesi"{NSSound.beep()}
+    if choice=="Kelebek sesi",let url=Bundle.main.url(forResource:"kelebek",withExtension:"wav"){NSSound(contentsOf:url,byReference:false)?.play()}
 }
