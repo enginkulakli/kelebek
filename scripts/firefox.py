@@ -17,6 +17,6 @@ for name in ("content.js","settings.js"):
     p=root/name
     p.write_text(p.read_text().replace("chrome.","browser."))
 (root/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2))
-with zipfile.ZipFile("build/Kelebek-Firefox-0.3.1.xpi","w",zipfile.ZIP_DEFLATED) as package:
+with zipfile.ZipFile("build/Kelebek-Firefox-0.3.2.xpi","w",zipfile.ZIP_DEFLATED) as package:
     for file in root.iterdir():
         package.write(file,file.name)
