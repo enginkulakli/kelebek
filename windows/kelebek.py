@@ -183,19 +183,7 @@ def reveal_file(job, launch=subprocess.Popen, folder=None):
     else:
         base=Path(folder or Path.home()/"Downloads")
         directory=base/Path(job.get("folder") or ".")
-        if job.get("autoContainer"):
-        source=products[0]
-        for container in ("mkv","mp4"):
-            if source.suffix=="."+container:break
-            output=directory/("video.kelebek."+container)
-            result=subprocess.run([ffmpeg(),"-nostdin","-v","error","-y","-i",str(source),"-map","0:v","-map","0:a?","-c","copy",str(output)],capture_output=True)
-            if result.returncode==0:
-                products=[output]
-                break
-            diagnostic(RuntimeError(result.stderr.decode(errors="replace")))
-            output.unlink(missing_ok=True)
-        else:raise ValueError("Kaynak MKV veya MP4 içine kayıpsız aktarılamadı.")
-    stem=re.sub(r'[<>:"/\\|?*%\x00-\x1f]',"_",job["title"]).strip(". ")[:90] or "Video"
+        stem=re.sub(r'[<>:"/\\|?*%\x00-\x1f]',"_",job["title"]).strip(". ")[:90] or "Video"
         media={".mp4",".webm",".mkv",".mov",".m4v",".ts"}
         legacy=stem+"-"+uuid.UUID(job["id"]).hex[:8]
         try:
@@ -303,6 +291,18 @@ def transfer_worker(job):
         if ydl.download([url(job["url"])]):raise ValueError("İndirme motoru dosyayı tamamlayamadı.")
     products=[p for p in directory.glob("video.*") if p.stem=="video" and p.suffix not in (".part",".ytdl")]
     if len(products)!=1:raise ValueError("Tamamlanan dosya belirlenemedi.")
+    if job.get("autoContainer"):
+        source=products[0]
+        for container in ("mkv","mp4"):
+            if source.suffix=="."+container:break
+            output=directory/("video.kelebek."+container)
+            result=subprocess.run([ffmpeg(),"-nostdin","-v","error","-y","-i",str(source),"-map","0:v","-map","0:a?","-c","copy",str(output)],capture_output=True)
+            if result.returncode==0:
+                products=[output]
+                break
+            diagnostic(RuntimeError(result.stderr.decode(errors="replace")))
+            output.unlink(missing_ok=True)
+        else:raise ValueError("Kaynak MKV veya MP4 içine kayıpsız aktarılamadı.")
     stem=re.sub(r'[<>:"/\\|?*%\x00-\x1f]',"_",job["title"]).strip(". ")[:90] or "Video"
     if stem.split(".")[0].upper() in {"CON","PRN","AUX","NUL",*(f"COM{i}" for i in range(1,10)),*(f"LPT{i}" for i in range(1,10))}:stem="_"+stem
     for n in range(10000):
