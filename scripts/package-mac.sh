@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 app=build/root/Kelebek.app/Contents
-export KELEBEK_MAC_VERSION=0.3.1 KELEBEK_MAC_BUILD=5
+export KELEBEK_MAC_VERSION=0.3.2 KELEBEK_MAC_BUILD=6
 export KELEBEK_SIGN_ID="${KELEBEK_SIGN_ID:--}"
 if [[ -n ${KELEBEK_NOTARY_PROFILE:-} && ( $KELEBEK_SIGN_ID != 'Developer ID Application:'* || ${KELEBEK_INSTALLER_ID:-} != 'Developer ID Installer:'* ) ]]; then
     echo 'Noter onayı için Developer ID Application ve Developer ID Installer kimlikleri gerekli.' >&2
@@ -28,6 +28,7 @@ cat > "$app/Info.plist" <<PLIST
 <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>
 PLIST
+python3 scripts/sound.py "$app/Resources/kelebek.wav"
 scripts/package-runtime.sh "$app"
 scripts/package-safari.sh
 plutil -lint "$app/Info.plist"
