@@ -7,3 +7,9 @@ for(const [url,type,result] of [
   ['https://s/x','application/vnd.apple.mpegurl',true],['https://s/v.mpd','',true],['https://s/x','image/png',false]
 ]) assert.equal(ctx.mediaType(url,type),result);
 console.log('MP4, WebM, HLS, DASH ve resim filtresi geçti.');
+
+const player='https://embed.example/watch';
+const manifest='https://cdn.example/movie.m3u8';
+assert.deepEqual(Array.from(ctx.mediaCandidates(player,'blob:abc',null,[manifest,'https://cdn.example/segment.mp4'])),[manifest,player]);
+assert.throws(()=>ctx.mediaCandidates(player,'blob:abc',null,[manifest,'https://cdn.example/other.mpd']),/birden fazla/);
+assert.equal(Array.from(ctx.mediaCandidates('https://www.youtube.com/watch?v=x','blob:x',null,[manifest]))[0],'https://www.youtube.com/watch?v=x');
