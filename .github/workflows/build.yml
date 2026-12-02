@@ -33,20 +33,20 @@ jobs:
           path: build/public-media.json
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-0.3.1-macOS-arm64
-          path: build/Kelebek-0.3.1-macOS-arm64.pkg
+          name: Kelebek-0.3.2-macOS-arm64
+          path: build/Kelebek-0.3.2-macOS-arm64.pkg
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-Chrome-Edge-0.3.1
+          name: Kelebek-Chrome-Edge-0.3.2
           path: extension/
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-Safari-0.3.1
+          name: Kelebek-Safari-0.3.2
           path: build/root/Kelebek.app/Contents/PlugIns/KelebekSafari.appex/Contents/Resources/
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-Firefox-0.3.1-unsigned
-          path: build/Kelebek-Firefox-0.3.1.xpi
+          name: Kelebek-Firefox-0.3.2-unsigned
+          path: build/Kelebek-Firefox-0.3.2.xpi
   windows-media:
     runs-on: ubuntu-latest
     steps:
@@ -93,6 +93,7 @@ jobs:
       - run: python -m compileall -q windows
       - run: node tests/extension.cjs
       - run: node tests/overlay.cjs
+      - run: python scripts/sound.py build/media/kelebek.wav
       - run: pyinstaller --noconfirm --onedir --name Kelebek --collect-all yt_dlp --collect-all yt_dlp_ejs --copy-metadata yt-dlp --add-data "extension;extension" --add-data "extension-id.txt;." --add-data "LICENSE;." --add-data "windows/version.txt;." --add-data "build/media;media" windows/kelebek.py
       - run: python tests/windows-management.py
       - run: python scripts/firefox.py
@@ -116,7 +117,7 @@ jobs:
       - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" windows/setup.iss'
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-0.3.1-Windows-x64
+          name: Kelebek-0.3.2-Windows-x64
           path: build/*.exe
   browser:
     runs-on: macos-15
@@ -163,7 +164,7 @@ jobs:
           pluginkit -m -A -i tr.kelebek.indir.Safari | grep -F tr.kelebek.indir.Safari
       - name: Validate the shipped bundle with WebKit and query Safari
         run: |
-          pkgutil --expand-full build/Kelebek-0.3.1-macOS-arm64.pkg build/expanded
+          pkgutil --expand-full build/Kelebek-0.3.2-macOS-arm64.pkg build/expanded
           app="$PWD/build/expanded/Payload/Kelebek.app"
           codesign --verify --deep --strict "$app"
           swiftc -parse-as-library tests/safari-bundle.swift -o build/safari-bundle
