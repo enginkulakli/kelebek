@@ -1,3 +1,15 @@
+# Kelebek v0.3.2
+
+**İndirme** ekranında Otomatik (En iyi kalite) varsayılandır. Çözümleyicinin bildirdiği çözünürlükler birer kez listelenir. Yeni görevler önce MKV, gerektiğinde MP4 kapsayıcısına kayıpsız aktarılır. Önceki görevler eski çıktı davranışını korur.
+
+**Ayarlar → İndirme Bildirimleri** bölümünde görsel bildirimi ve sesi ayrı ayarlayabilirsiniz. Safari uzantısı macOS PKG içindedir. Chrome/Edge için paketlenmemiş uzantıyı, Firefox için imzasız XPI’yi geçici olarak yükleyin.
+
+**Test durumu:** Üç sentetik kaynak seçimi kontrolü geçti. Gerçek film sitesinin adresi verilmedi. Gerçek Safari ve Firefox ile YouTube başarısı v0.3.1 kullanıcı gözlemidir. Mac’inizde önce YouTube, sonra gömülü oynatıcıyı deneyin; tamamlanan MKV dosyasını açıp ses, görüntü ve bildirim sayısını kontrol edin.
+
+[Bu dalın paketleme sonuçları](https://github.com/enginkulakli/kelebek/actions/workflows/build.yml?query=branch%3Afeature%2Fv0.3.2)
+
+## Önceki sürümün kurulum ve test kayıtları
+
 # Kelebek v0.3.1
 
 macOS Apple Silicon ve Windows x64 için Türkçe video indirme yöneticisi.
