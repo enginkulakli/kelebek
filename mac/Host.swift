@@ -39,6 +39,7 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
         let f=m["format"] as? String ?? ""
         guard validID(f) else{throw Problem("Geçersiz format.")}
         var job=Job(url:u.absoluteString,format:f,quality:String((m["quality"] as? String ?? f).prefix(150)),title:String((m["title"] as? String ?? u.lastPathComponent).prefix(200)))
+        job.autoContainer=true
         if let raw=m["jobId"] as? String,let id=UUID(uuidString:raw){job.id=id}
         if let previous=try persistedJob(job.id){return ["ok":true,"jobId":job.id.uuidString,"status":previous.status]}
         job.requestDeadline=Date().addingTimeInterval(7)
