@@ -20,7 +20,7 @@ panel=Path("extension/settings.html").read_text().replace("<h2>Video filtreleri"
 (res/"panel.html").write_text(panel)
 m=dict(manifest_version=2,name="Kelebek",description="Oynatılan videoyu Kelebek ile indir.",version=version,
        icons={"128":"icon.png"}, permissions=["webRequest","nativeMessaging","storage","http://*/*","https://*/*"],
-       background={"scripts":["source.js","background.js"],"persistent":False},
+       background={"scripts":["source.js","background.js"],"persistent":True},
        browser_action={"default_popup":"panel.html","default_icon":"icon.png","default_title":"Kelebek"},
        content_scripts=[dict(matches=["http://*/*","https://*/*"],all_frames=True,run_at="document_start",js=["source.js","resources.js","content.js"])])
 (res/"manifest.json").write_text(json.dumps(m,ensure_ascii=False))
