@@ -17,7 +17,7 @@ def call(message, sender=origin):
 class Native(unittest.TestCase):
     def test_direct(self):
         reply = call(dict(action='probe',url='https://example.org/film.mp4?v=9'))
-        self.assertEqual(reply['formats'],[dict(id='best',label='Özgün · MP4')])
+        self.assertEqual(reply['formats'],[dict(id='best',label='Otomatik (En iyi kalite)')])
         self.assertEqual(reply['title'],'film')
     def test_scheme(self):
         self.assertIn('HTTP',call(dict(action='probe',url='file:///tmp/a.mp4'))['error'])
