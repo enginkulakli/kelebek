@@ -29,6 +29,7 @@ def main():
         spec=importlib.util.spec_from_file_location("kelebek",root/"windows/kelebek.py")
         k=importlib.util.module_from_spec(spec);spec.loader.exec_module(k)
         job=k.ticket(dict(url=f"http://127.0.0.1:{server.server_port}/deneme.mp4",format="best",title="Örnek"))
+        job.pop("autoContainer",None)  # Earlier persisted transfer with synthetic Range payload.
         job["folder"]=tmp
         exe=root/"dist/Kelebek/Kelebek.exe"
         def start():
