@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory() as temp:
             dest=folder/"output";dest.mkdir()
             r=subprocess.run([str(exe),f"http://127.0.0.1:{server.server_port}/{name}",str(dest)],env=env,capture_output=True,text=True,timeout=45)
             assert r.returncode==0,r.stderr
-            file=next(dest.glob("Deneme.*"))
+            file=dest/"Deneme.mkv"
             result=subprocess.run([ffmpeg,"-v","error","-i",str(file),"-map","0:v","-map","0:a","-f","null","-"],capture_output=True)
             assert result.returncode==0,result.stderr
             print("STREAM_VIDEO_AUDIO_OK",name)
