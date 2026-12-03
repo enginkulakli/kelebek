@@ -34,6 +34,7 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
     switch m["action"] as? String {
     case "probe":
         let info=try probe(u)
+        if !info.sources.isEmpty{return ["sources":info.sources]}
         return ["title":info.title,"formats":info.formats.map{["id":$0.id,"label":$0.label]}]
     case "enqueue":
         let f=m["format"] as? String ?? ""

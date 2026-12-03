@@ -86,7 +86,8 @@
           select.hidden=send.hidden=false;
         }
         const options=[];
-        let lastError;
+        let lastError, listReturned=false;
+        const listItems=new Set();
         for(const url of candidates){
           if(options.length && url===page)break;
           stage='Masaüstüne aktarım';
@@ -95,13 +96,22 @@
           stage=result.stage || 'Yerel çözümleme';
           if(current!==sequence)return;
           if(result?.protected)throw Error(result.error);
+          if(Array.isArray(result.sources) && !listItems.has(url)){
+            listReturned=true;
+            for(const item of result.sources.slice(0,8)){
+              if(parseHttpUrl(item) && !candidates.has(item)){
+                listItems.add(item);candidates.add(item);detected.push({url:item});
+              }
+            }
+            continue;
+          }
           if(!result?.formats?.length){if(result.stage==='Masaüstüne aktarım')throw Error(result.error);
             if(!lastError || url!==page)lastError=result.error;continue;}
           if(url===src || (!src && url===child) || (url===page && isAllowlistedUrl(page))){show(url,result);return;}
           options.push({url,result});
         }
         if(!options.length){if(!detected.length && !isAllowlistedUrl(page)){stage='Kaynak keşfi';throw Error('Oynatıcıda medya adresi gözlenmedi. '+(lastError || ''));}throw Error(lastError||'İndirilebilir kaynak doğrulanamadı.');}
-        if(options.length===1){show(options[0].url,options[0].result);return;}
+        if(options.length===1 && !listReturned){show(options[0].url,options[0].result);return;}
         note.textContent='Bu oynatıcı için video kaynağını seçin.';
         sourceMenu.replaceChildren(new Option('Kaynak seçin',''),...options.map(({url,result},i)=>{
           const quality=result.formats.find(f=>/^\d+p/.test(f.label))?.label;

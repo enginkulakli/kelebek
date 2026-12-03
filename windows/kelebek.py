@@ -67,9 +67,22 @@ def opts():
     return dict(quiet=True,noplaylist=True,socket_timeout=20,cachedir=False,logtostderr=True,
                 ffmpeg_location=ffmpeg(),concurrent_fragment_downloads=4,js_runtimes={"deno":{"path":str(ROOT/"media"/"deno.exe")}} if (ROOT/"media"/"deno.exe").exists() else {"deno":{}})
 
-def probe(value):
+def probe(value, allow_list=False):
     with YoutubeDL(opts()) as ydl:
         info = ydl.extract_info(url(value), download=False)
+    if "entries" in info:
+        sources=[]
+        for entry in info["entries"] or []:
+            if not entry or entry.get("has_drm"):continue
+            page=entry.get("webpage_url")
+            standalone=not entry.get("requested_formats") and entry.get("acodec")!="none" and entry.get("vcodec")!="none"
+            candidate=page if page and page!=value else entry.get("url") if standalone else None
+            if not candidate or candidate==value or candidate in sources:continue
+            try:sources.append(url(candidate))
+            except ValueError:continue
+            if len(sources)==8:break
+        if allow_list and sources:return dict(sources=sources)
+        raise ValueError("Sayfa bir medya listesi döndürdü. Tarayıcıdaki oynatıcıdan bir kaynak seçin.")
     rows = [r for r in info.get("formats",[]) if not r.get("has_drm")]
     audio = next((r["format_id"] for r in reversed(rows) if r.get("vcodec")=="none" and r.get("acodec")!="none"),None)
     formats=[]
@@ -113,7 +126,7 @@ def handle(msg):
         result=find_job(uuid.UUID(msg["jobId"]).hex)
         return dict(jobId=result["id"],status=result["status"],detail=result["detail"]) if result else dict(error="Görev listede bulunmuyor.")
     if msg.get("action")=="probe":
-        return probe(msg["url"])
+        return probe(msg["url"],allow_list=True)
     if msg.get("action")!="enqueue":
         raise ValueError("Bilinmeyen işlem.")
     job=ticket(msg)
