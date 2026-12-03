@@ -36,7 +36,7 @@ def uid(value):
 def reason(error):
     s=str(error).lower()
     for code in (404,403,410,401):
-        if re.search(r'\b'+str(code)+r'\b',s):return 'http'+str(code)
+        if re.search(r'\bhttp(?: error)?\s*'+str(code)+r'\b',s):return 'http'+str(code)
     for label, words in [('drm',['drm']),('network',['network','timed out','ağ bağlantısı']),
                          ('unsupported',['unsupported','desteklenmiyor']),('format',['requested format is not available','no video formats','formatı sunmadı','format kaynakta kullanılamıyor']),
                          ('pairing',['eşleşt']),('connection',['connection','bağlantı'])]:
@@ -171,6 +171,7 @@ class Trace:
         self.root,self.op,self.url=root,uid(op),url
         self.enabled=bool(self.op and session(root))
         self.events=list(initial[:64]) if self.enabled else []
+        self.segment_seen=False
 
     def add(self,stage,result,**fields):
         if self.enabled:
@@ -211,11 +212,14 @@ def observe_request(original,trace,request):
     except Exception as e:
         code=getattr(e,'status',None) or getattr(e,'code',None)
         ev=dict(stage=stage,result='fail',**fields,reason=reason(e),durationMs=int(1000*(time.monotonic()-start)))
-        if type(code) is int:ev['http']=code
+        if isinstance(code,int):
+            ev['http']=int(code)
+            if code in (401,403,404,410):ev['reason']='http'+str(int(code))
         try:record(trace.root,trace.op,[ev])
         except (ValueError,OSError,sqlite3.Error):pass
         raise
-    if stage=='manifest':
+    if stage=='manifest' or (stage=='segment' and not trace.segment_seen):
+        if stage=='segment':trace.segment_seen=True
         code=getattr(response,'status',None)
         if isinstance(code,int) and 200<=code<300:
             try:record(trace.root,trace.op,[dict(stage=stage,result='ok',http=int(code),**fields)])

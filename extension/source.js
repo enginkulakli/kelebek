@@ -101,6 +101,7 @@ function installOverlayRelay(api) {
 }
 
 function probeReason(result){
+  if(['http404','http403','http401','http410','format','drm','network','unsupported'].includes(result?.reason))return result.reason;
   const message=result?.error || '';
   const status=message.match(/HTTP(?: Error)? (404|403|401|410)\b/i);
   if(status)return 'http'+status[1];

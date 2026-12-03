@@ -40,7 +40,7 @@ final class SafariBridge {
             guard self.seen.updateValue(Date(),forKey:packet.id)==nil else{c.cancel();return}
             DispatchQueue.global(qos:.userInitiated).async {
                 let reply:[String:Any]
-                do {reply=try handle(body,wake:false)} catch {logFailure("Safari isteği",error);let message=(error as? Problem)?.message ?? "Safari isteği işlenemedi.";reply=["error":message,"protected":message.contains(" DRM ")]}
+                do {reply=try handle(body,wake:false)} catch {logFailure("Safari isteği",error);let message=(error as? Problem)?.message ?? "Safari isteği işlenemedi.";reply=["error":message,"reason":(error as? Problem)?.reason ?? "unknown","protected":message.contains(" DRM ")]}
                 guard let data=try? JSONSerialization.data(withJSONObject:reply),
                       let frame=try? SafariChannel.pack(Envelope(id:packet.id,time:Date(),json:data),key:self.key) else{c.cancel();return}
                 c.send(content:frame,completion:.contentProcessed{_ in c.cancel()})

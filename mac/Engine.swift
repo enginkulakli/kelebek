@@ -4,7 +4,8 @@ import Darwin
 
 struct Problem: LocalizedError {
     let message: String
-    init(_ message: String) { self.message = message }
+    let reason: String
+    init(_ message: String, reason: String = "unknown") { self.message = message; self.reason = reason }
     var errorDescription: String? { message }
 }
 let fm = FileManager.default
@@ -65,17 +66,17 @@ func mkdir(_ u:URL) throws {try fm.createDirectory(at:u,withIntermediateDirector
 func extractorFailure(_ detail:String)->Problem {
     logDetail("yt-dlp",detail)
     let s=detail.lowercased()
-    if s.contains("drm protected") || s.contains("drm-protected"){return Problem("Video DRM ile korunuyor.")}
+    if s.contains("drm protected") || s.contains("drm-protected"){return Problem("Video DRM ile korunuyor.", reason:"drm")}
     if s.contains("not a bot") || s.contains("not a robot"){return Problem("YouTube otomatik erişim doğrulaması istiyor.")}
     if s.contains("failed to load python") || s.contains("library load disallowed"){return Problem("macOS paket içindeki Python motorunu yükleyemedi. Ayrıntılar kelebek.log dosyasında.")}
-    if s.contains("http error 404") || s.contains("404: not found"){return Problem("Medya sunucusu kaynağı bulamadı (HTTP 404).")}
-    if s.contains("410: gone") || s.contains("http error 410"){return Problem("Medya bağlantısının süresi dolmuş. Sayfayı yenileyip tekrar deneyin.")}
+    if s.contains("http error 404") || s.contains("404: not found"){return Problem("Medya sunucusu kaynağı bulamadı (HTTP 404).", reason:"http404")}
+    if s.contains("410: gone") || s.contains("http error 410"){return Problem("Medya bağlantısının süresi dolmuş. Sayfayı yenileyip tekrar deneyin.", reason:"http410")}
     if s.contains("sign in") || s.contains("login") || s.contains("cookies") || s.contains("private video") || s.contains("403"){return Problem("Site erişimi reddetti veya oturum istiyor. Kelebek tarayıcı çerezlerini otomatik kullanmaz.")}
     if s.contains("javascript runtime") || s.contains("challenge solving"){return Problem("YouTube çözümlemesi için JavaScript doğrulaması tamamlanamadı.")}
-    if s.contains("timed out") || s.contains("network") || s.contains("connection") || s.contains("resolve host"){return Problem("Ağ bağlantısı kurulamadı veya süre doldu.")}
-    if s.contains("unsupported url"){return Problem("Video bağlantısı bu çıkarıcı tarafından desteklenmiyor.")}
+    if s.contains("timed out") || s.contains("network") || s.contains("connection") || s.contains("resolve host"){return Problem("Ağ bağlantısı kurulamadı veya süre doldu.", reason:"network")}
+    if s.contains("unsupported url"){return Problem("Video bağlantısı bu çıkarıcı tarafından desteklenmiyor.", reason:"unsupported")}
     if s.contains("ffmpeg") && ffmpeg()==nil{return Problem("Bu ses ve görüntü akışlarını birleştirmek için FFmpeg gerekli.")}
-    if ["requested format is not available","no video formats","no formats found"].contains(where:s.contains){return Problem("Seçilen format kaynakta kullanılamıyor. Kaliteleri yeniden getirin.")}
+    if ["requested format is not available","no video formats","no formats found"].contains(where:s.contains){return Problem("Seçilen format kaynakta kullanılamıyor. Kaliteleri yeniden getirin.", reason:"format")}
     return Problem("Video çözümlenemedi veya artık erişilebilir değil. Ayrıntılar kelebek.log dosyasında.")
 }
 func run(_ path:String,_ args:[String],extractor:Bool=false,trace:MediaTrace?=nil) throws -> Data {
@@ -141,7 +142,7 @@ private func probeSource(_ u:URL,_ trace:MediaTrace?)throws ->Info {
     catch {trace?.add("yt-dlp","fail");throw error}
     guard let item=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw Problem("Çıkarıcı geçerli video bilgisi döndürmedi.")}
     trace?.add("yt-dlp","ok",["extractor":item["extractor_key"] as? String ?? "other"])
-    guard item["has_drm"] as? Bool != true else{throw Problem("Video DRM ile korunuyor.")}
+    guard item["has_drm"] as? Bool != true else{throw Problem("Video DRM ile korunuyor.", reason:"drm")}
     if let entries=item["entries"] as? [Any] {
         var sources=[String]()
         for case let entry as [String:Any] in entries where entry["has_drm"] as? Bool != true {
@@ -173,11 +174,11 @@ private func probeSource(_ u:URL,_ trace:MediaTrace?)throws ->Info {
             formats.append(Format(id:id,label:"\(h)p"+suffix))
         }
     }
-    if rows.isEmpty && (item["formats"] as? [[String:Any]])?.contains(where:{($0["has_drm"] as? Bool)==true})==true{throw Problem("Video DRM ile korunuyor.")}
+    if rows.isEmpty && (item["formats"] as? [[String:Any]])?.contains(where:{($0["has_drm"] as? Bool)==true})==true{throw Problem("Video DRM ile korunuyor.", reason:"drm")}
     guard !formats.isEmpty else{
         logDetail("Formatlar","Kaynak satırı: \(rows.count), ayrı ses: \(audio != nil), FFmpeg: \(merger != nil)")
         if merger==nil && audio != nil {throw Problem("Paket içindeki FFmpeg bulunamadı.")}
-        throw Problem("Kaynak indirilebilir bir video formatı sunmadı.")
+        throw Problem("Kaynak indirilebilir bir video formatı sunmadı.", reason:"format")
     }
     return Info(title:item["title"] as? String ?? "Video",formats:formats,thumbnail:item["thumbnail"] as? String)
 }
@@ -478,10 +479,9 @@ final class MediaTrace {
         events.append(e)
     }
     func finish(_ stage:String,_ error:Error?=nil){
-        let detail=error?.localizedDescription.lowercased() ?? ""
         var fields:[String:Any]=["durationMs":Int(-start.timeIntervalSinceNow*1000)]
         if error != nil {
-            fields["reason"]=["404","403","410","401"].first(where:{detail.contains($0)}).map{"http"+$0} ?? (detail.contains("drm") ? "drm":detail.contains("desteklenmiyor") ? "unsupported":detail.contains("formatı sunmadı") || detail.contains("format kaynakta kullanılamıyor") ? "format":"unknown")
+            fields["reason"]=(error as? Problem)?.reason ?? "unknown"
         }
         add(stage,error == nil ? "ok":"fail",fields)
         _=try? traceCommand(["action":"record","op":op,"events":events])

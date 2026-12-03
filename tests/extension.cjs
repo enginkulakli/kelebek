@@ -25,3 +25,11 @@ const frame={tab:{id:3},frameId:7,documentId:'active'};
 assert.deepEqual(Array.from(ctx.mediaCandidates(player,'blob:xyz',null,observe(frame))),[manifestResponse.url,player]);
 assert.equal(observe({...frame,documentId:'next'}).length,0);
 assert.equal(ctx.mediaKind('https://cdn.example/123.m4s','video/mp4'),'');
+// Safari may omit documentId. A response associated with a previous iframe page
+// must not be offered, even when the frame ID is reused.
+capture({...manifestResponse,tabId:4,documentId:undefined,documentUrl:'https://embed.example/old'});
+assert.equal(observe({tab:{id:4},frameId:7,url:'https://embed.example/new'}).length,0);
+assert.equal(observe({tab:{id:4},frameId:7,url:'https://embed.example/old#player'})[0].http,200);
+assert.equal(ctx.probeReason({error:'Başlık bilgisi alınamadı.'}),'unknown');
+assert.equal(ctx.probeReason({formats:[]}), 'format');
+assert.equal(ctx.probeReason({reason:'unsupported',error:'Çözümlenemedi.'}), 'unsupported');

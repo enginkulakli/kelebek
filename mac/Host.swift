@@ -81,7 +81,7 @@ func nativeHost() {
     guard n>0,n<=65536,let d=exact(n) else{return}
     let r:[String:Any]
     do {r=try handle((try JSONSerialization.jsonObject(with:d) as? [String:Any]) ?? [:])}
-    catch {logFailure("Tarayıcı isteği",error);let message=(error as? Problem)?.message ?? "İstek tamamlanamadı.";r=["error":message,"protected":message.contains(" DRM ")]}
+    catch {logFailure("Tarayıcı isteği",error);let message=(error as? Problem)?.message ?? "İstek tamamlanamadı.";r=["error":message,"reason":(error as? Problem)?.reason ?? "unknown","protected":message.contains(" DRM ")]}
     guard let data=try? JSONSerialization.data(withJSONObject:r) else{return}
     var size=UInt32(data.count).littleEndian
     FileHandle.standardOutput.write(Data(bytes:&size,count:4));FileHandle.standardOutput.write(data)

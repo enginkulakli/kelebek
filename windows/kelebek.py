@@ -189,9 +189,9 @@ def native():
     try:
         reply=handle(json.loads(sys.stdin.buffer.read(size)))
     except ValueError as e:
-        reply=dict(error=diagnostic(e),protected=" DRM " in str(e))
+        reply=dict(error=diagnostic(e),reason=keltrace.reason(e),protected=" DRM " in str(e))
     except Exception as e:
-        message=diagnostic(e);reply=dict(error=message,protected=" DRM " in message)
+        message=diagnostic(e);reply=dict(error=message,reason=keltrace.reason(e),protected=" DRM " in message)
     data=json.dumps(reply).encode()
     sys.stdout.buffer.write(struct.pack("<I",len(data))+data)
     sys.stdout.buffer.flush()
