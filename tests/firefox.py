@@ -9,7 +9,7 @@ root=pathlib.Path.cwd()
 windows=os.name=="nt"
 app=root/"build/root/Kelebek.app"
 exe=(root/"dist/Kelebek/Kelebek.exe") if windows else (app/"Contents/MacOS/Kelebek")
-extension=root/"build/Kelebek-Firefox-0.3.3.xpi"
+extension=root/"build/Kelebek-Firefox-0.3.4.xpi"
 page=b"""<!doctype html><button id=play>Oynat</button><script>
 document.querySelector('button').onclick=()=>{
  const v=document.createElement('video');v.width=480;v.height=270;v.muted=true;v.controls=true;

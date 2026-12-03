@@ -18,6 +18,8 @@ func logFailure(_ component:String,_ error:Error) {
 }
 func logDetail(_ component:String,_ detail:String){
     let sanitized=detail.replacingOccurrences(of:#"https?://[^\s\"'<>]+"#,with:"[adres]",options:.regularExpression)
+        .replacingOccurrences(of:#"(?im)^.*(?:authorization|cookie|set-cookie)\s*[:=].*$"#,with:"[gizli başlık]",options:.regularExpression)
+        .replacingOccurrences(of:#"(?i)[?&][^\s\"'<>]+"#,with:"[parametre]",options:.regularExpression)
     let log=support.appendingPathComponent("kelebek.log")
     let line="\(Date().ISO8601Format()) [\(component)] \(sanitized.prefix(3000))\n"
     try? mkdir(support)

@@ -27,7 +27,7 @@ def main():
             assert "error" in native({"key":base64.b64encode(secrets.token_bytes(32)).decode(),"request":{"action":"probe","url":testurl}})
             video=temp/"video.mp4"
             subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-loglevel","error","-f","lavfi","-i","color=c=green:s=480x270:d=6","-pix_fmt","yuv420p","-movflags","+faststart",str(video)],check=True)
-            scripts="\n".join((ext/p).read_text() for p in ["source.js","resources.js","background.js","content.js"])
+            scripts="\n".join((ext/p).read_text() for p in ["source.js","background.js","content.js"])
             # Make test controls inspectable while retaining the actual event and trusted-click checks.
             scripts=scripts.replace("mode:'closed'","mode:'open'")
             html="""<!doctype html><meta charset=utf-8><button id=play>Oynat</button><script>

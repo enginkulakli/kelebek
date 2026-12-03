@@ -10,7 +10,7 @@ chrome.runtime.onMessage.addListener((m,s,reply) => {
   }
   if (m.action === 'status' ? typeof m.jobId !== 'string' : (!['probe','enqueue'].includes(m.action) || !parseHttpUrl(m.url))) return false;
   chrome.runtime.sendNativeMessage(host,{action:m.action,url:m.url,format:m.format||'best',title:m.title,quality:m.quality,jobId:m.jobId},r=>{
-    reply(chrome.runtime.lastError ? {error:'Kelebek uygulamasını Uygulamalar klasörüne taşıyıp bir kez açın.'} : r);
+    reply(chrome.runtime.lastError ? {stage:'Masaüstüne aktarım',error:'Kelebek uygulamasını Uygulamalar klasörüne taşıyıp bir kez açın.'} : r);
   });
   return true;
 });

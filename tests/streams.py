@@ -23,4 +23,21 @@ with tempfile.TemporaryDirectory() as temp:
             result=subprocess.run([ffmpeg,"-v","error","-i",str(file),"-map","0:v","-map","0:a","-f","null","-"],capture_output=True)
             assert result.returncode==0,result.stderr
             print("STREAM_VIDEO_AUDIO_OK",name)
+            if name.endswith(".m3u8"):
+                # Make only the MKV muxer unavailable in an isolated test runtime.
+                import shutil, shlex
+                testexe=root/"fallback"/"test-transfer"
+                fake=testexe.parent/"root/Kelebek.app/Contents/Resources"
+                (fake/"media").mkdir(parents=True)
+                original=exe.parent/"root/Kelebek.app/Contents/Resources"
+                shutil.copy2(exe,testexe)
+                (fake/"yt-dlp").symlink_to(original/"yt-dlp")
+                (fake/"media/ffprobe").symlink_to(original/"media/ffprobe")
+                wrapper=fake/"media/ffmpeg"
+                wrapper.write_text('#!/bin/sh\nfor arg do last=$arg; done\ncase "$last" in *.kelebek.mkv) exit 1;; esac\nexec '+shlex.quote(str(original/"media/ffmpeg"))+' "$@"\n')
+                wrapper.chmod(0o755)
+                fallback=folder/"fallback";fallback.mkdir()
+                subprocess.run([testexe,f"http://127.0.0.1:{server.server_port}/{name}",fallback],env=env,check=True,timeout=45)
+                subprocess.run([ffmpeg,"-v","error","-i",fallback/"Deneme.mp4","-map","0:v","-map","0:a","-f","null","-"],check=True)
+                print("MP4_FALLBACK_AUDIO_VIDEO_OK")
             server.shutdown()

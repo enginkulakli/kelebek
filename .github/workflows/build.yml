@@ -33,20 +33,32 @@ jobs:
           path: build/public-media.json
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-0.3.3-macOS-arm64
-          path: build/Kelebek-0.3.3-macOS-arm64.pkg
+          name: Kelebek-0.3.4-macOS-arm64
+          path: build/Kelebek-0.3.4-macOS-arm64.pkg
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-Chrome-Edge-0.3.3
+          name: Kelebek-Chrome-Edge-0.3.4
           path: extension/
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-Safari-0.3.3
+          name: Kelebek-Safari-0.3.4
           path: build/root/Kelebek.app/Contents/PlugIns/KelebekSafari.appex/Contents/Resources/
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-Firefox-0.3.3-unsigned
-          path: build/Kelebek-Firefox-0.3.3.xpi
+          name: Kelebek-Firefox-0.3.4-unsigned
+          path: build/Kelebek-Firefox-0.3.4.xpi
+      - name: Her gerçek medya denemesinin sonucunu bildir
+        run: |
+          python - <<'PYTHON'
+          import json, os
+          from pathlib import Path
+          result=json.loads(Path("build/public-media.json").read_text())
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as summary:
+              for name,row in result.items():
+                  print(f"- {name} · {row['status']}",file=summary)
+          if any(row["status"]!="başarılı" for row in result.values()):
+              raise SystemExit("Gerçek medya denemelerinin tümü başarılı olmadı.")
+          PYTHON
   windows-media:
     runs-on: ubuntu-latest
     steps:
@@ -103,22 +115,26 @@ jobs:
       - run: python -m pip install imageio-ffmpeg==0.6.0 selenium==4.35.0
       - run: python tests/firefox.py
       - run: python -m pip install playwright==1.55.0
-      - name: Google Chrome ile gerçek aktarım
-        id: stable_chrome
-        continue-on-error: true
-        run: python tests/chrome.py chrome
-      - name: Microsoft Edge ile gerçek aktarım
-        id: stable_edge
-        continue-on-error: true
-        run: python tests/chrome.py msedge
-      - shell: bash
-        run: |
-          echo "Google Chrome: ${{ steps.stable_chrome.outcome }}; Microsoft Edge: ${{ steps.stable_edge.outcome }}" >> "$GITHUB_STEP_SUMMARY"
       - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" windows/setup.iss'
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-0.3.3-Windows-x64
+          name: Kelebek-0.3.4-Windows-x64
           path: build/*.exe
+      - name: Chrome ve Edge gerçek aktarım sonuçları
+        shell: bash
+        run: |
+          failed=0
+          for browser in chrome msedge; do
+            code=0
+            python tests/chrome.py "$browser" || code=$?
+            case "$code" in
+              0) status="Başarılı" ;;
+              77) status="Çalıştırılamadı"; failed=1 ;;
+              *) status="Başarısız"; failed=1 ;;
+            esac
+            echo "$browser · $status" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          exit "$failed"
   browser:
     runs-on: macos-15
     steps:
@@ -131,17 +147,21 @@ jobs:
       - run: python -m pip install playwright==1.55.0
       - run: python -m playwright install chromium
       - run: python tests/chrome.py
-      - name: Google Chrome ile gerçek aktarım
-        id: stable_chrome
-        continue-on-error: true
-        run: python tests/chrome.py chrome
-      - name: Microsoft Edge ile gerçek aktarım
-        id: stable_edge
-        continue-on-error: true
-        run: python tests/chrome.py msedge
-      - shell: bash
+      - name: Chrome ve Edge gerçek aktarım sonuçları
+        shell: bash
         run: |
-          echo "Google Chrome: ${{ steps.stable_chrome.outcome }}; Microsoft Edge: ${{ steps.stable_edge.outcome }}" >> "$GITHUB_STEP_SUMMARY"
+          failed=0
+          for browser in chrome msedge; do
+            code=0
+            python tests/chrome.py "$browser" || code=$?
+            case "$code" in
+              0) status="Başarılı" ;;
+              77) status="Çalıştırılamadı"; failed=1 ;;
+              *) status="Başarısız"; failed=1 ;;
+            esac
+            echo "$browser · $status" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          exit "$failed"
   safari:
     runs-on: macos-15
     timeout-minutes: 45
@@ -164,7 +184,7 @@ jobs:
           pluginkit -m -A -i tr.kelebek.indir.Safari | grep -F tr.kelebek.indir.Safari
       - name: Validate the shipped bundle with WebKit and query Safari
         run: |
-          pkgutil --expand-full build/Kelebek-0.3.3-macOS-arm64.pkg build/expanded
+          pkgutil --expand-full build/Kelebek-0.3.4-macOS-arm64.pkg build/expanded
           app="$PWD/build/expanded/Payload/Kelebek.app"
           codesign --verify --deep --strict "$app"
           swiftc -parse-as-library tests/safari-bundle.swift -o build/safari-bundle
@@ -176,6 +196,8 @@ jobs:
           pkill -x Kelebek || true
       - run: sudo safaridriver --enable || true
       - run: python tests/safari.py
+      - if: always()
+        run: echo "Gerçek Safari uzantısıyla uçtan uca aktarım · Çalıştırılamadı (test tarayıcı API’lerini enjekte eder)." >> "$GITHUB_STEP_SUMMARY"
   firefox:
     runs-on: macos-15
     timeout-minutes: 45

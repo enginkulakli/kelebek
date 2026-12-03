@@ -18,3 +18,10 @@ const observe=ctx.observeMedia({webRequest:{onHeadersReceived:{addListener(fn){c
 capture({url:'https://cdn.example/play?id=123',tabId:2,frameId:4,statusCode:200,responseHeaders:[{name:'Content-Type',value:'application/dash+xml'}]});
 assert.equal(observe({tab:{id:2},frameId:4}).length,1);
 assert.equal(observe({tab:{id:2},frameId:5}).length,0);
+const manifestResponse={url:'https://cdn.example/stream?ticket=private',tabId:3,frameId:7,statusCode:200,documentId:'active',responseHeaders:[{name:'Content-Type',value:'application/vnd.apple.mpegurl'}]};
+capture(manifestResponse);
+for(let i=0;i<15;i++) capture({...manifestResponse,url:'https://cdn.example/'+i+'.mp4',responseHeaders:[]});
+const frame={tab:{id:3},frameId:7,documentId:'active'};
+assert.deepEqual(Array.from(ctx.mediaCandidates(player,'blob:xyz',null,observe(frame))),[manifestResponse.url,player]);
+assert.equal(observe({...frame,documentId:'next'}).length,0);
+assert.equal(ctx.mediaKind('https://cdn.example/123.m4s','video/mp4'),'');

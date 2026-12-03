@@ -38,6 +38,8 @@ def url(value):
 
 def diagnostic(exc):
     detail=re.sub(r'https?://[^\s"\'<>]+','[adres]',str(exc))
+    detail=re.sub(r'(?im)^.*(?:authorization|cookie|set-cookie)\s*[:=].*$', '[gizli başlık]', detail)
+    detail=re.sub(r"""[?&][^\s"'<>]+""", '[parametre]', detail)
     try:
         DATA.mkdir(parents=True,exist_ok=True)
         with (DATA/"kelebek.log").open("a",encoding="utf8") as f:
