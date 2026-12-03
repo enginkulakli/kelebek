@@ -1,5 +1,7 @@
 name: Kelebek paketleri
 on: [push, workflow_dispatch]
+env:
+  PYTHONUTF8: "1"
 permissions:
   contents: read
 jobs:
