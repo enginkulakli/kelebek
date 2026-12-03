@@ -18,6 +18,7 @@ jobs:
       - run: scripts/package-mac.sh
       - run: python3 scripts/firefox.py
       - run: python3 tests/packaged-media.py
+      - run: build/runtime-env/bin/python tests/diagnostics.py
       - run: python3 tests/native.py
       - run: swiftc -swift-version 5 mac/Engine.swift tests/main.swift -o build/test-transfer && python3 tests/transfer.py
       - run: swiftc -swift-version 5 -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/management.swift -o build/management && python3 tests/management.py
@@ -35,20 +36,20 @@ jobs:
           path: build/public-media.json
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-0.3.4-macOS-arm64
-          path: build/Kelebek-0.3.4-macOS-arm64.pkg
+          name: Kelebek-0.3.5-macOS-arm64
+          path: build/Kelebek-0.3.5-macOS-arm64.pkg
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-Chrome-Edge-0.3.4
+          name: Kelebek-Chrome-Edge-0.3.5
           path: extension/
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-Safari-0.3.4
+          name: Kelebek-Safari-0.3.5
           path: build/root/Kelebek.app/Contents/PlugIns/KelebekSafari.appex/Contents/Resources/
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-Firefox-0.3.4-unsigned
-          path: build/Kelebek-Firefox-0.3.4.xpi
+          name: Kelebek-Firefox-0.3.5-unsigned
+          path: build/Kelebek-Firefox-0.3.5.xpi
       - name: Her gerçek medya denemesinin sonucunu bildir
         run: |
           python - <<'PYTHON'
@@ -109,6 +110,7 @@ jobs:
       - run: node tests/overlay.cjs
       - run: python scripts/sound.py build/media/kelebek.wav
       - run: pyinstaller --noconfirm --onedir --name Kelebek --collect-all yt_dlp --collect-all yt_dlp_ejs --copy-metadata yt-dlp --add-data "extension;extension" --add-data "extension-id.txt;." --add-data "LICENSE;." --add-data "windows/version.txt;." --add-data "build/media;media" windows/kelebek.py
+      - run: python tests/diagnostics.py
       - run: python tests/windows-management.py
       - run: python scripts/firefox.py
       - run: |
@@ -120,7 +122,7 @@ jobs:
       - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" windows/setup.iss'
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-0.3.4-Windows-x64
+          name: Kelebek-0.3.5-Windows-x64
           path: build/*.exe
       - name: Chrome ve Edge gerçek aktarım sonuçları
         shell: bash
@@ -186,7 +188,7 @@ jobs:
           pluginkit -m -A -i tr.kelebek.indir.Safari | grep -F tr.kelebek.indir.Safari
       - name: Validate the shipped bundle with WebKit and query Safari
         run: |
-          pkgutil --expand-full build/Kelebek-0.3.4-macOS-arm64.pkg build/expanded
+          pkgutil --expand-full build/Kelebek-0.3.5-macOS-arm64.pkg build/expanded
           app="$PWD/build/expanded/Payload/Kelebek.app"
           codesign --verify --deep --strict "$app"
           swiftc -parse-as-library tests/safari-bundle.swift -o build/safari-bundle

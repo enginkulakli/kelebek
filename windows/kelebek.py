@@ -17,9 +17,12 @@ import uuid
 from urllib.parse import urlsplit
 
 from yt_dlp import YoutubeDL
+import keltrace
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
 DATA = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Kelebek" / "Veriler"
+def trace_root():return DATA/"Tanilama"
+
 INBOX = DATA / "Gelen"
 ORIGIN = "chrome-extension://" + (ROOT / "extension-id.txt").read_text().strip() + "/"
 HOST = "tr.kelebek.indir"
@@ -43,7 +46,7 @@ def diagnostic(exc):
     try:
         DATA.mkdir(parents=True,exist_ok=True)
         with (DATA/"kelebek.log").open("a",encoding="utf8") as f:
-            f.write(time.strftime("%Y-%m-%d %H:%M:%S")+" "+type(exc).__name__+" "+detail[:3000]+"\n")
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S")+" "+type(exc).__name__+" "+keltrace.reason(exc)+"\n")
     except OSError:pass
     if type(exc) is ValueError:return str(exc)
     s=detail.lower()
@@ -68,9 +71,20 @@ def opts():
     return dict(quiet=True,noplaylist=True,socket_timeout=20,cachedir=False,logtostderr=True,
                 ffmpeg_location=ffmpeg(),concurrent_fragment_downloads=4,js_runtimes={"deno":{"path":str(ROOT/"media"/"deno.exe")}} if (ROOT/"media"/"deno.exe").exists() else {"deno":{}})
 
-def probe(value, allow_list=False):
+def probe(value, allow_list=False, operation=None, initial=()):
+    trace=keltrace.Trace(trace_root(),operation,value,initial)
+    return trace.run('probe',lambda:probe_source(value,allow_list,trace))
+
+def watch_http(ydl,trace):
+    if trace.enabled:
+        original=ydl.urlopen
+        ydl.urlopen=lambda request:keltrace.observe_request(original,trace,request)
+
+def probe_source(value,allow_list,trace):
     with YoutubeDL(opts()) as ydl:
-        info = ydl.extract_info(url(value), download=False)
+        watch_http(ydl,trace)
+        info = trace.run('yt-dlp',lambda:ydl.extract_info(url(value), download=False))
+        trace.add('probe','seen',extractor=info.get('extractor_key','other'))
     if "entries" in info:
         sources=[]
         for entry in info["entries"] or []:
@@ -123,11 +137,32 @@ def find_job(key):
     return next((j for j in read_jobs() if j["id"]==key),None)
 
 def handle(msg):
+    action=msg.get('action')
+    if action=='trace-state':
+        key=keltrace.session(trace_root())
+        return dict(enabled=bool(key),session=hashlib.sha256(key.encode()).hexdigest()[:20] if key else '')
+    trace=keltrace.Trace(trace_root(),msg.get('jobId'),msg.get('url',''),msg.get('events',[]))
+    if action=='trace-open' and trace.enabled:
+        write(trace_root()/'report-request',trace.op)
+        return dict(ok=True)
+    if action=='trace':
+        trace.flush();return dict(ok=True)
+    if action=='enqueue':
+        trace.add('queue','sent')
+        try:r=handle_request(msg)
+        except Exception as e:
+            trace.add('queue','fail',reason=keltrace.reason(e));raise
+        else:
+            trace.add('queue','accepted' if r.get('ok') else 'fail');return r
+        finally:trace.flush()
+    return handle_request(msg)
+
+def handle_request(msg):
     if msg.get("action")=="status":
         result=find_job(uuid.UUID(msg["jobId"]).hex)
         return dict(jobId=result["id"],status=result["status"],detail=result["detail"]) if result else dict(error="Görev listede bulunmuyor.")
     if msg.get("action")=="probe":
-        return probe(msg["url"],allow_list=True)
+        return probe(msg["url"],allow_list=True,operation=msg.get("jobId"),initial=msg.get("events",[]))
     if msg.get("action")!="enqueue":
         raise ValueError("Bilinmeyen işlem.")
     job=ticket(msg)
@@ -290,6 +325,10 @@ def check_resume(ydl, job, directory):
         except Exception as exc:raise ValueError(msg) from exc
 
 def transfer_worker(job):
+    trace=keltrace.Trace(trace_root(),job["id"],job["url"])
+    return trace.run("download",lambda:perform_transfer(job,trace))
+
+def perform_transfer(job,trace):
     def emit(**value):
         print(json.dumps(value),flush=True)
     def progress(d):
@@ -303,8 +342,9 @@ def transfer_worker(job):
     options=dict(opts(),format=job["format"],paths={"home":str(directory)},outtmpl="video.%(ext)s",
                  continuedl=True,progress_hooks=[progress],windowsfilenames=True)
     with YoutubeDL(options) as ydl:
+        watch_http(ydl,trace)
         check_resume(ydl,job,directory)
-        if ydl.download([url(job["url"])]):raise ValueError("İndirme motoru dosyayı tamamlayamadı.")
+        if trace.run("yt-dlp",lambda:ydl.download([url(job["url"])])):raise ValueError("İndirme motoru dosyayı tamamlayamadı.")
     products=[p for p in directory.glob("video.*") if p.stem=="video" and p.suffix not in (".part",".ytdl")]
     if len(products)!=1:raise ValueError("Tamamlanan dosya belirlenemedi.")
     if job.get("autoContainer"):
@@ -312,7 +352,9 @@ def transfer_worker(job):
         for container in ("mkv","mp4"):
             if source.suffix=="."+container:break
             output=directory/("video.kelebek."+container)
+            trace.add("ffmpeg","start");started=time.monotonic()
             result=subprocess.run([ffmpeg(),"-nostdin","-v","error","-y","-i",str(source),"-map","0:v","-map","0:a?","-c","copy",str(output)],capture_output=True)
+            trace.add("ffmpeg","ok" if result.returncode==0 else "fail",exit=result.returncode,durationMs=int(1000*(time.monotonic()-started)))
             if result.returncode==0:
                 products=[output]
                 break
@@ -381,11 +423,13 @@ def gui(ready=None,open_explorer=subprocess.Popen):
     ttk.Label(form,text="Video bağlantısı").pack(anchor="w")
     ttk.Entry(form,textvariable=text).pack(fill="x",pady=6)
     name=tk.StringVar()
+    attempt=[uuid.uuid4().hex]
     def inspect():
+        attempt[0]=op=uuid.uuid4().hex
         value=text.get().strip()
         status.set("Kaliteler aranıyor…")
         def worker():
-            try: events.put(("formats",value,probe(value)))
+            try: events.put(("formats",value,probe(value,operation=op,initial=[dict(stage="discovery",result="seen",browser="Desktop",url=value)])))
             except Exception as e: events.put(("warning",value,diagnostic(e)))
         threading.Thread(target=worker,daemon=True).start()
     ttk.Button(form,text="Kaliteleri getir",command=inspect).pack(anchor="w")
@@ -399,6 +443,7 @@ def gui(ready=None,open_explorer=subprocess.Popen):
         if history_issue or quality.current()<0:return
         fmt=labels[quality.current()]
         job=ticket(dict(url=text.get().strip(),format=fmt["id"],quality=fmt["label"],title=name.get()))
+        job["id"]=attempt[0];attempt[0]=uuid.uuid4().hex
         write(INBOX/(job["id"]+".json"),job);tabs.select(listing)
     ttk.Button(form,text="İndirmeyi başlat",command=enqueue).pack(anchor="w")
     ttk.Label(form,textvariable=status).pack(anchor="w")
@@ -539,6 +584,39 @@ $n=[Windows.UI.Notifications.ToastNotification]::new($d)
     ttk.Label(config,textvariable=folder).pack(anchor="w")
     ttk.Button(config,text="İndirme klasörünü seç",command=choose).pack(anchor="w")
     ttk.Button(config,text="Chrome eklenti klasörünü aç",command=lambda:os.startfile(ROOT/"extension")).pack(anchor="w")
+    def export_report(op):
+        target=filedialog.asksaveasfilename(parent=window,title="Tanılama Raporu Oluştur",defaultextension=".zip",initialfile="Kelebek-Tanilama-"+op[:8]+".zip")
+        if not target:return
+        try:keltrace.report(trace_root(),op,target,ffmpeg())
+        except Exception:messagebox.showerror("Kelebek","Bu işlem için kayıt yok veya ZIP yazılamadı.")
+        else:messagebox.showinfo("Kelebek","ZIP kaydedildi. Paylaşmadan önce içeriğini inceleyebilirsiniz.")
+    ttk.Label(config,text="Gelişmiş → Hata Ayıklama").pack(anchor="w")
+    trace_on=tk.BooleanVar(value=bool(keltrace.session(trace_root())))
+    def toggle_trace():
+        try:keltrace.toggle(trace_root(),trace_on.get())
+        except OSError:
+            trace_on.set(bool(keltrace.session(trace_root())));messagebox.showerror("Kelebek","Tercih kaydedilemedi.")
+    ttk.Checkbutton(config,text="Ayrıntılı log kaydı",variable=trace_on,command=toggle_trace).pack(anchor="w")
+    def inspect_log():
+        dialog=tk.Toplevel(window);dialog.title("Son tanılama kayıtları")
+        ops=keltrace.list_ops(trace_root())
+        if not ops:ttk.Label(dialog,text="Henüz kayıt yok.").pack();return
+        menu=ttk.Combobox(dialog,state="readonly",width=64,values=[r["label"]+" · "+r["id"][:8] for r in ops])
+        menu.pack();menu.current(0)
+        details=tk.Text(dialog,height=14,width=78);details.pack()
+        def show(*_):
+            details.configure(state="normal");details.delete("1.0","end")
+            for e in keltrace.read(trace_root(),ops[menu.current()]["id"])[-100:]:
+                details.insert("end"," · ".join(str(e[k]) for k in ("time","stage","result","reason","source") if k in e)+"\n")
+            details.configure(state="disabled")
+        menu.bind("<<ComboboxSelected>>",show);show()
+        ttk.Button(dialog,text="Tanılama Raporu Oluştur",command=lambda:export_report(ops[menu.current()]["id"])).pack()
+    ttk.Button(config,text="Son kayıtları görüntüle / Tanılama Raporu Oluştur",command=inspect_log).pack(anchor="w")
+    ttk.Button(config,text="Eski logları temizle",command=lambda:keltrace.dispatch(trace_root(),dict(action="clear"))).pack(anchor="w")
+    if listing in views:
+        b=ttk.Button(listing,text="Bu işlem için tanılama raporu oluştur",command=lambda:export_report(picked()["id"]))
+        actions.append((b,["Yarım Kaldı","Hata"]))
+    ttk.Button(form,text="Bu işlem için tanılama raporu oluştur",command=lambda:export_report(attempt[0])).pack(anchor="w")
     def start(job):
         args=[sys.executable]+([] if getattr(sys,"frozen",False) else [__file__])+["--transfer"]
         p=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW)
@@ -566,6 +644,12 @@ $n=[Windows.UI.Notifications.ToastNotification]::new($d)
         if not active:window.destroy()
     window.protocol("WM_DELETE_WINDOW",close)
     def tick():
+        request=trace_root()/"report-request"
+        if request.exists():
+            try:
+                requested=keltrace.uid(json.loads(request.read_text("utf8")));request.unlink()
+                if requested:window.after_idle(lambda:export_report(requested))
+            except (OSError,ValueError):pass
         if history_issue:return
         changed=False
         for file in sorted(INBOX.glob("*.json")):

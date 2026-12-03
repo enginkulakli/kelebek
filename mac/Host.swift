@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 func extID() throws -> String {try String(contentsOf:resources.appendingPathComponent("extension-id.txt"),encoding:.utf8).trimmingCharacters(in:.whitespacesAndNewlines)}
 let firefoxID="kelebek@kelebek.local"
 func register(root:URL=support.deletingLastPathComponent(),executable:URL?=Bundle.main.executableURL,chromiumID:String?=nil) -> [String] {
@@ -26,6 +27,19 @@ func exact(_ n:Int)->Data? {
     return d
 }
 func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
+    if m["action"] as? String=="trace-state"{guard let bytes=try? Data(contentsOf:traceRoot.appendingPathComponent("session")) else{return ["enabled":false]}
+        return ["enabled":true,"session":SHA256.hash(data:bytes).prefix(10).map{String(format:"%02x",$0)}.joined()]}
+    if m["action"] as? String=="trace-open",traceEnabled(),let raw=m["jobId"] as? String,let op=UUID(uuidString:raw){
+        try Data(op.uuidString.utf8).write(to:traceRoot.appendingPathComponent("report-request"),options:.atomic)
+        if wake{_=try run("/usr/bin/open",[Bundle.main.bundleURL.path])}
+        return ["ok":true]
+    }
+    if m["action"] as? String=="trace"{
+        if traceEnabled(),let op=m["jobId"] as? String,UUID(uuidString:op) != nil,let events=m["events"] as? [[String:Any]]{
+            _=try? traceCommand(["action":"record","op":op,"events":Array(events.prefix(72))])
+        }
+        return ["ok":true]
+    }
     if m["action"] as? String=="status",let raw=m["jobId"] as? String,let id=UUID(uuidString:raw){
         guard let job=try persistedJob(id) else{return ["error":"Görev artık listede bulunmuyor."]}
         return ["jobId":id.uuidString,"status":job.status,"progress":job.fraction,"detail":job.detail]
@@ -33,7 +47,7 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
     let u=try checked(m["url"] as? String ?? "")
     switch m["action"] as? String {
     case "probe":
-        let info=try probe(u)
+        let info=try probe(u,operation:m["jobId"] as? String,events:m["events"] as? [[String:Any]] ?? [])
         if !info.sources.isEmpty{return ["sources":info.sources]}
         return ["title":info.title,"formats":info.formats.map{["id":$0.id,"label":$0.label]}]
     case "enqueue":
@@ -42,14 +56,19 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
         var job=Job(url:u.absoluteString,format:f,quality:String((m["quality"] as? String ?? f).prefix(150)),title:String((m["title"] as? String ?? u.lastPathComponent).prefix(200)))
         job.autoContainer=true
         if let raw=m["jobId"] as? String,let id=UUID(uuidString:raw){job.id=id}
-        if let previous=try persistedJob(job.id){return ["ok":true,"jobId":job.id.uuidString,"status":previous.status]}
+        let trace=MediaTrace(job.id.uuidString,u.absoluteString)
+        trace?.events=m["events"] as? [[String:Any]] ?? []
+        trace?.add("queue","sent")
+        var accepted=false
+        defer{trace?.finish("queue",accepted ? nil:Problem("Kuyruk onayı alınamadı."))}
+        if let previous=try persistedJob(job.id){accepted=true;return ["ok":true,"jobId":job.id.uuidString,"status":previous.status]}
         job.requestDeadline=Date().addingTimeInterval(7)
         try mkdir(inbox)
         let file=inbox.appendingPathComponent(job.id.uuidString+".json")
         try JSONEncoder().encode(job).write(to:file,options:.atomic)
         if wake{_=try run("/usr/bin/open",["-g",Bundle.main.bundleURL.path])}
         for _ in 0..<70 {
-            if let accepted=try persistedJob(job.id){return ["ok":true,"jobId":job.id.uuidString,"status":accepted.status]}
+            if let existing=try persistedJob(job.id){accepted=true;return ["ok":true,"jobId":job.id.uuidString,"status":existing.status]}
             Thread.sleep(forTimeInterval:0.1)
         }
         throw Problem("Kelebek kuyruğu görevi onaylamadı. Açık Kelebek sürümünü kontrol edin ve yeniden deneyin.")

@@ -17,11 +17,10 @@ func logFailure(_ component:String,_ error:Error) {
     logDetail(component, "\(e.domain) (\(e.code)): \(e.localizedDescription)")
 }
 func logDetail(_ component:String,_ detail:String){
-    let sanitized=detail.replacingOccurrences(of:#"https?://[^\s\"'<>]+"#,with:"[adres]",options:.regularExpression)
-        .replacingOccurrences(of:#"(?im)^.*(?:authorization|cookie|set-cookie)\s*[:=].*$"#,with:"[gizli başlık]",options:.regularExpression)
-        .replacingOccurrences(of:#"(?i)[?&][^\s\"'<>]+"#,with:"[parametre]",options:.regularExpression)
+    let sanitized=["404","403","410","DRM","unsupported","timeout","ffmpeg","format"].first{detail.lowercased().contains($0.lowercased())} ?? "işlem"
+    let safeComponent=component.contains("/") ? URL(fileURLWithPath:component).lastPathComponent:component
     let log=support.appendingPathComponent("kelebek.log")
-    let line="\(Date().ISO8601Format()) [\(component)] \(sanitized.prefix(3000))\n"
+    let line="\(Date().ISO8601Format()) [\(safeComponent)] \(sanitized)\n"
     try? mkdir(support)
     let fd=open(log.path,O_WRONLY|O_CREAT|O_APPEND|O_NOFOLLOW,0o600)
     guard fd>=0 else{return}
@@ -79,13 +78,14 @@ func extractorFailure(_ detail:String)->Problem {
     if s.contains("format"){return Problem("Seçilen format kaynakta kullanılamıyor. Kaliteleri yeniden getirin.")}
     return Problem("Video çözümlenemedi veya artık erişilebilir değil. Ayrıntılar kelebek.log dosyasında.")
 }
-func run(_ path:String,_ args:[String],extractor:Bool=false) throws -> Data {
+func run(_ path:String,_ args:[String],extractor:Bool=false,trace:MediaTrace?=nil) throws -> Data {
     let p=Process(), pipe=Pipe()
     p.executableURL=URL(fileURLWithPath:path); p.arguments=args; p.standardOutput=pipe
     let errorURL=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     guard fm.createFile(atPath:errorURL.path,contents:nil,attributes:[.posixPermissions:0o600]) else{throw Problem("İşlem günlüğü açılamadı.")}
     defer{try? fm.removeItem(at:errorURL)}
     let stderr=try FileHandle(forWritingTo:errorURL);defer{try? stderr.close()}
+    if let trace=trace{trace.configure(p)}
     p.standardError=stderr
     do {try p.run()} catch {logFailure(path,error);throw Problem("Yardımcı işlem başlatılamadı: "+p.executableURL!.lastPathComponent)}
     let data=pipe.fileHandleForReading.readDataToEndOfFile()
@@ -125,10 +125,20 @@ let common=["--ignore-config","--no-cache-dir","--no-playlist","--socket-timeout
 func direct(_ u:URL)->Bool {["mp4","webm"].contains(u.pathExtension.lowercased())}
 func validID(_ s:String)->Bool {s.range(of:#"\A[A-Za-z0-9_.-]{1,100}(\+[A-Za-z0-9_.-]{1,100})?\z"#,options:.regularExpression) != nil}
 struct Info {let title:String;let formats:[Format];let thumbnail:String?;var sources:[String]=[]}
-func probe(_ u:URL)throws ->Info {
+func probe(_ u:URL,operation:String?=nil,events:[[String:Any]] = [])throws ->Info {
+    let trace=MediaTrace(operation,u.absoluteString)
+    trace?.events=Array(events.prefix(72));trace?.add("probe","start")
+    do {let result=try probeSource(u,trace);trace?.finish("probe");return result}
+    catch {trace?.finish("probe",error);throw error}
+}
+private func probeSource(_ u:URL,_ trace:MediaTrace?)throws ->Info {
     if direct(u){return Info(title:u.deletingPathExtension().lastPathComponent,formats:[Format(id:"best",label:"Otomatik (En iyi kalite)")],thumbnail:nil)}
-    let data=try run(try engine(),common+["--dump-single-json","--",u.absoluteString],extractor:true)
+    trace?.add("yt-dlp","start")
+    let data:Data
+    do {data=try run(try engine(),common+["--dump-single-json","--",u.absoluteString],extractor:true,trace:trace)}
+    catch {trace?.add("yt-dlp","fail");throw error}
     guard let item=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw Problem("Çıkarıcı geçerli video bilgisi döndürmedi.")}
+    trace?.add("yt-dlp","ok",["extractor":item["extractor_key"] as? String ?? "other"])
     guard item["has_drm"] as? Bool != true else{throw Problem("Video DRM ile korunuyor.")}
     if let entries=item["entries"] as? [Any] {
         var sources=[String]()
@@ -290,6 +300,11 @@ private func checkExtractorResume(_ work:URL, _ url:URL, _ format:String)throws 
 }
 @discardableResult
 func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),progress:@escaping(Double,String)->Void)throws -> SavedFile {
+    let trace=MediaTrace(job.id.uuidString,job.url);trace?.add("download","start")
+    do {let out=try performDownload(job,folder:folder,control:control,trace:trace,progress:progress);trace?.finish("download");return out}
+    catch {trace?.finish("download",error);throw error}
+}
+private func performDownload(_ job:Job,folder:URL,control:TransferControl=TransferControl(),trace:MediaTrace?,progress:@escaping(Double,String)->Void)throws -> SavedFile {
     let u=try checked(job.url)
     guard validID(job.format) else{throw Problem("Kalite seçimi geçersiz.")}
     try mkdir(folder)
@@ -307,9 +322,10 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
             process.executableURL=URL(fileURLWithPath:tool)
             process.arguments=["-v","error","-nostdin","-y","-i",source.path,"-map","0:v","-map","0:a?","-c","copy",temp.path]
             process.standardInput=lease.file;process.standardError=pipe
-            try control.start(process)
+            trace?.add("ffmpeg","start");try control.start(process)
             let detail=String(decoding:pipe.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self)
             process.waitUntilExit();try control.check()
+            trace?.add("ffmpeg",process.terminationStatus==0 ? "ok":"fail",["exit":Int(process.terminationStatus)])
             if process.terminationStatus==0 {return try place(temp,folder,name,container)}
             logDetail("FFmpeg "+container,detail)
             try? fm.removeItem(at:temp)
@@ -350,6 +366,13 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
             Thread.sleep(forTimeInterval:0.12)
         }
         p.waitUntilExit();try control.check()
+        if let trace=trace,let headers=try? String(contentsOf:headFile,encoding:.isoLatin1){
+            for line in headers.components(separatedBy:.newlines) where line.hasPrefix("HTTP/"){
+                if let code=line.split(separator:" ").dropFirst().first.flatMap({Int($0)}){
+                    trace.add((300..<400).contains(code) ? "redirect":"http",code>=400 ? "fail":"seen",["http":code])
+                }
+            }
+        }
         let mime=String(decoding:pipe.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self).lowercased()
         if p.terminationStatus != 0 {logDetail("curl","Çıkış: \(p.terminationStatus) "+((try? String(contentsOf:errFile,encoding:.utf8)) ?? ""))}
         if existing>0 && [22,33,36].contains(p.terminationStatus){throw Problem("Kaynak devam isteğini reddetti. Kısmi dosya korundu. Yeniden Başlat seçeneğini kullanın.")}
@@ -369,7 +392,9 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
         try control.check()
         let p=Process(),pipe=Pipe()
         p.executableURL=URL(fileURLWithPath:try engine())
+        trace?.add("yt-dlp","start")
         let args=common+["-f",job.format,"--newline","--no-color","--progress","--progress-template","download:K|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s","--concurrent-fragments","4","--print","after_move:KELEBEK_PATH:%(filepath)s","-P",work.path,"-o","video.%(ext)s"]
+        trace?.configure(p)
         p.arguments=args+["--",u.absoluteString];p.standardOutput=pipe;p.standardError=pipe;p.standardInput=lease.file;try control.start(p)
         var buffer=Data()
         var diagnostic=""
@@ -391,6 +416,7 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
         }
         p.waitUntilExit()
         try control.check()
+        trace?.add("yt-dlp",p.terminationStatus==0 ? "ok":"fail",["exit":Int(p.terminationStatus)])
         guard p.terminationStatus==0 else{
             logDetail("yt-dlp","Çıkış: \(p.terminationStatus), neden: \(p.terminationReason.rawValue)")
             if p.terminationReason == .uncaughtSignal {logDetail("yt-dlp",diagnostic);throw Problem("İndirme motoru sistem tarafından sonlandırıldı.")}
@@ -419,4 +445,43 @@ func place(_ temp:URL,_ folder:URL,_ name:String,_ ext:String)throws -> URL {
         do {try fm.moveItem(at:temp,to:target);return target} catch {if !fm.fileExists(atPath:target.path){throw error}}
     }
     throw Problem("Dosya için kullanılabilir ad bulunamadı.")
+}
+
+let traceRoot=support.appendingPathComponent("Tanilama",isDirectory:true)
+func traceEnabled()->Bool {fm.fileExists(atPath:traceRoot.appendingPathComponent("session").path)}
+func traceCommand(_ request:[String:Any]) throws -> Any {
+    var body=request;body["root"]=traceRoot.path
+    let input=Pipe(),output=Pipe(),proc=Process()
+    proc.executableURL=URL(fileURLWithPath:try engine());proc.arguments=["--kelebek-diagnostics"]
+    proc.standardInput=input;proc.standardOutput=output;proc.standardError=FileHandle.nullDevice
+    let data=try JSONSerialization.data(withJSONObject:body)
+    try proc.run();try input.fileHandleForWriting.write(contentsOf:data);try input.fileHandleForWriting.close()
+    let reply=output.fileHandleForReading.readDataToEndOfFile();proc.waitUntilExit()
+    guard proc.terminationStatus==0 else{throw Problem("Tanılama kaydı okunamadı veya rapor yazılamadı.")}
+    return try JSONSerialization.jsonObject(with:reply,options:.fragmentsAllowed)
+}
+final class MediaTrace {
+    let op:String,url:String,start=Date()
+    var events=[[String:Any]]()
+    init?(_ op:String?,_ url:String){
+        guard traceEnabled(),let op=op,UUID(uuidString:op) != nil else{return nil}
+        self.op=op;self.url=url
+    }
+    func configure(_ process:Process){
+        var env=ProcessInfo.processInfo.environment
+        env["KELEBEK_TRACE_OP"]=op;env["KELEBEK_TRACE_ROOT"]=traceRoot.path;process.environment=env
+    }
+    func add(_ stage:String,_ result:String,_ fields:[String:Any]=[:]){
+        var e=fields;e["stage"]=stage;e["result"]=result;e["url"]=url;e["at"]=Date().timeIntervalSince1970
+        events.append(e)
+    }
+    func finish(_ stage:String,_ error:Error?=nil){
+        let detail=error?.localizedDescription.lowercased() ?? ""
+        var fields:[String:Any]=["durationMs":Int(-start.timeIntervalSinceNow*1000)]
+        if error != nil {
+            fields["reason"]=["404","403","410","401"].first(where:{detail.contains($0)}).map{"http"+$0} ?? (detail.contains("drm") ? "drm":detail.contains("desteklenmiyor") ? "unsupported":"unknown")
+        }
+        add(stage,error == nil ? "ok":"fail",fields)
+        _=try? traceCommand(["action":"record","op":op,"events":events])
+    }
 }

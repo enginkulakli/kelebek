@@ -2,6 +2,7 @@
 The packaged extension resources and native handler/desktop bridge are real; Safari extension activation is a manual check."""
 import base64, json, os, pathlib, secrets, subprocess, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+import browser_trace
 import imageio_ffmpeg
 from playwright.sync_api import sync_playwright
 root=pathlib.Path.cwd()
@@ -13,6 +14,7 @@ def main():
         key=base64.b64encode(secrets.token_bytes(32)).decode()
         subprocess.run(["defaults","write","tr.kelebek.indir","safariKey","-string",key],check=True)
         subprocess.run(["defaults","write","tr.kelebek.indir","folder","-string",str(dest)],check=True)
+        trace_root=browser_trace.start()
         desktop=subprocess.Popen([str(app/"Contents/MacOS/Kelebek")])
         def native(message):
             request=json.dumps(message).encode()
@@ -103,6 +105,7 @@ document.querySelector('#play').onclick=async()=>{const v=document.createElement
                     time.sleep(.2)
                 subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-v","error","-i",str(target),"-map","0:v","-f","null","-"],check=True)
                 print("Safari yerel işleyicisi → şifreli köprü → masaüstü indirme: MKV video doğrulaması geçti.")
+                browser_trace.verify(trace_root,"Safari")
                 srv.shutdown()
         finally:desktop.terminate();desktop.wait(timeout=15)
 if __name__=="__main__":main()

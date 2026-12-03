@@ -3,6 +3,7 @@ import importlib.util,json,os,pathlib,subprocess,sys,tempfile,threading,time
 from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 root=pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(root/"windows"))
 class Handler(BaseHTTPRequestHandler):
     ranges=[]
     def serve(self,head=False):

@@ -1,5 +1,6 @@
 """Firefox WebDriver installs the real unsigned XPI temporarily and exercises Native Messaging."""
 import http.server, os, pathlib, subprocess, tempfile, threading, time
+import browser_trace
 import imageio_ffmpeg
 from selenium import webdriver
 from selenium.webdriver.support.ui import WebDriverWait
@@ -9,7 +10,7 @@ root=pathlib.Path.cwd()
 windows=os.name=="nt"
 app=root/"build/root/Kelebek.app"
 exe=(root/"dist/Kelebek/Kelebek.exe") if windows else (app/"Contents/MacOS/Kelebek")
-extension=root/"build/Kelebek-Firefox-0.3.4.xpi"
+extension=root/"build/Kelebek-Firefox-0.3.5.xpi"
 page=b"""<!doctype html><button id=play>Oynat</button><script>
 document.querySelector('button').onclick=()=>{
  const v=document.createElement('video');v.width=480;v.height=270;v.muted=true;v.controls=true;
@@ -39,6 +40,7 @@ with tempfile.TemporaryDirectory() as folder:
     else:
         subprocess.run(["defaults","write","tr.kelebek.indir","folder","-string",str(dest)],check=True)
         manifest=pathlib.Path.home()/"Library/Application Support/Mozilla/NativeMessagingHosts/tr.kelebek.indir.json"
+    trace_root=browser_trace.start()
     desktop=subprocess.Popen([str(exe)])
     try:
         for _ in range(30):
@@ -107,6 +109,7 @@ with tempfile.TemporaryDirectory() as folder:
             wait.until(lambda _:any(dest.glob("feature*.mkv")))
             assert not any(dest.glob("preview*.mkv"))
             print("FIREFOX_IFRAME_SOURCE_SELECTION_OK")
+            browser_trace.verify(trace_root,"Firefox")
             print("FIREFOX_NATIVE_DOWNLOAD_OK")
             server.shutdown()
     finally:

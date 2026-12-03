@@ -123,28 +123,57 @@ function frameResources() {
   if (typeof performance==='undefined' || !performance.getEntriesByType) return [];
   return performance.getEntriesByType('resource')
     .filter(e=>mediaType(e.name,e.contentType))
-    .map(e=>({url:e.name,type:e.contentType || ''}));
+    .map(e=>({url:e.name,type:e.contentType || '',at:(performance.timeOrigin+e.startTime)/1000,method:'timing'}));
 }
 
 function observeMedia(api){
-  const frames=new Map();
+  const frames=new Map(), watching=new Set(), responses=new Map();
   const key=(tab,frame)=>tab+':'+frame;
   api.webRequest?.onHeadersReceived.addListener(d=>{
     const id=key(d.tabId,d.frameId);
-    if (d.type==='main_frame' || d.type==='sub_frame') frames.delete(id);
+    if (d.type==='main_frame' || d.type==='sub_frame'){frames.delete(id);responses.delete(id);watching.delete(id);}
     const type=d.responseHeaders?.find(h=>h.name.toLowerCase()==='content-type')?.value || '';
     const kind=mediaKind(d.url,type);
+    const segment=/\.(ts|m4s|cmfv|cmfa)$/i.test(parseHttpUrl(d.url)?.pathname || '');
+    if(watching.has(id) && (segment || kind || d.type==='media') && d.statusCode>=300){
+      const stage=d.statusCode<400?'redirect':segment?'segment':['HLS','DASH'].includes(kind)?'manifest':'http';
+      responses.set(id,[...(responses.get(id)||[]),{stage,result:d.statusCode<400?'seen':'fail',url:d.url,http:d.statusCode,media:kind || 'unknown',at:Date.now()/1000}].slice(-24));
+    }
     if (d.tabId<0 || d.statusCode<200 || d.statusCode>=300 || !kind) return;
     const group=kind==='HLS' || kind==='DASH'?'manifests':'files';
     const frame=frames.get(id) || {manifests:[],files:[]};
-    frame[group]=[{url:d.url,type,doc:d.documentId},...frame[group].filter(x=>x.url!==d.url)].slice(0,8);
+    frame[group]=[{url:d.url,type,at:Date.now()/1000,method:"network",doc:d.documentId,parent:d.parentFrameId},...frame[group].filter(x=>x.url!==d.url)].slice(0,8);
     frames.set(id,frame);
   },{urls:['http://*/*','https://*/*']},['responseHeaders']);
   api.tabs?.onRemoved?.addListener(tab=>{
-    for(const id of frames.keys()) if(id.startsWith(tab+':')) frames.delete(id);
+    for(const cache of [frames,watching,responses]) for(const id of cache.keys()) if(id.startsWith(tab+':')) cache.delete(id);
   });
-  return sender=>{
+  const sources=sender=>{
     const frame=frames.get(key(sender.tab.id,sender.frameId));
     return frame?[...frame.manifests,...frame.files].filter(x=>!x.doc || !sender.documentId || x.doc===sender.documentId):[];
   };
+  sources.watch=(sender,on)=>{
+    const id=key(sender.tab.id,sender.frameId);
+    if(on)watching.add(id);else{watching.delete(id);responses.delete(id);}
+  };
+  sources.http=sender=>responses.get(key(sender.tab.id,sender.frameId)) || [];
+  return sources;
+}
+
+// Keep only failed bridge operations from a confirmed diagnostic session.
+// A reconnect to a different session discards them.
+async function recoverBridge(api,state,nativeSend){
+  const saved=(await api.storage.local.get('bridgeFailures')).bridgeFailures || [];
+  if(!saved.length)return;
+  for(const failure of saved){
+    if(state.enabled && failure.session===state.session){
+      await nativeSend({action:'trace',jobId:failure.id,events:[{at:failure.at,stage:'bridge',result:'fail',reason:failure.reason}]});
+    }
+  }
+  await api.storage.local.remove('bridgeFailures');
+}
+async function rememberBridge(api,message,reason){
+  if(!message.traceSession || !/^[a-f0-9]{20}$/.test(message.traceSession) || !/^[a-f0-9-]{36}$/i.test(message.jobId||''))return;
+  const saved=(await api.storage.local.get('bridgeFailures')).bridgeFailures || [];
+  await api.storage.local.set({bridgeFailures:[...saved.filter(e=>e.id!==message.jobId).slice(-7),{id:message.jobId,at:Date.now()/1000,session:message.traceSession,reason}]});
 }

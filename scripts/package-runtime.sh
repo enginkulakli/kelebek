@@ -4,7 +4,7 @@ target=$1/Resources
 mkdir -p "$target"
 opts=()
 if [[ ${KELEBEK_SIGN_ID:--} != - ]]; then opts+=(--codesign-identity "$KELEBEK_SIGN_ID"); fi
-"${KELEBEK_BUILD_PYTHON:-python3}" -m PyInstaller --clean --noconfirm --onedir --name yt-dlp --specpath build --workpath build/freeze --distpath "$target" --collect-all yt_dlp --collect-all yt_dlp_ejs ${opts[@]+"${opts[@]}"} scripts/engine-entry.py
+"${KELEBEK_BUILD_PYTHON:-python3}" -m PyInstaller --paths windows --clean --noconfirm --onedir --name yt-dlp --specpath build --workpath build/freeze --distpath "$target" --collect-all yt_dlp --collect-all yt_dlp_ejs ${opts[@]+"${opts[@]}"} scripts/engine-entry.py
 "${KELEBEK_BUILD_PYTHON:-python3}" scripts/runtime-licenses.py "$target/Lisanslar"
 curl -fsSL --retry 3 https://raw.githubusercontent.com/denoland/deno/v2.9.8/LICENSE.md -o "$target/Lisanslar/Deno.txt"
 mkdir -p "$target/media"

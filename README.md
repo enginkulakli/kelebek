@@ -1,3 +1,9 @@
+# Kelebek v0.3.5 · yerel tanılama
+
+**Ayarlar → Gelişmiş → Hata Ayıklama → Ayrıntılı log kaydı** seçeneğini açıp indirmeyi yeniden deneyin. Hata satırındaki **Bu işlem için tanılama raporu oluştur** düğmesiyle ZIP konumunu seçin. Kuyruğa ulaşmayan denemeleri **Son tanılama kayıtlarını görüntüle** bölümünden saat ve işlem kimliğiyle seçebilirsiniz. Arşivi açıp inceleyebilir, ardından kaydı kapatabilirsiniz.
+
+Aynı oturumda kaynak kimliklerini karşılaştırın. HTTP 404 gözlenen isteğin yanıtıdır; tek başına bağlantının süresinin dolduğunu göstermez. Köprü hiç kurulamadan gerçekleşen eşleştirme hataları masaüstüne ulaşamayabilir. Önceden doğrulanmış oturumdaki köprü kesintisi aynı oturum yeniden bağlanınca aktarılabilir. İzleme yalnızca gözlenen aşamaları raporlar. Yerel kayıtlar yedi günlük ve 4000 olaylık pencere ile sınırlıdır.
+
 # Kelebek v0.3.4 · kararlılık çalışması
 
 Uzantının ayarlarında **Medya Tanılama** seçeneğini açıp hatayı tekrarlayın. Oynatıcıdaki hata satırı tarayıcıyı, çerçeveyi, blob/HTML5 türünü, kaynak sayısını, gözlenen biçimleri ve işlemin durduğu aşamayı gösterir. Kuyruğun kabulünden sonraki aktarım hatası masaüstündeki görevde görünür. Tanılama varsayılan olarak kapalıdır.

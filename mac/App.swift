@@ -1,3 +1,4 @@
+import UniformTypeIdentifiers
 import SafariServices
 import CryptoKit
 import SwiftUI
@@ -112,6 +113,11 @@ class Store: ObservableObject {
     }
     func browserTick(){
         guard !quitting else{return}
+        let request=traceRoot.appendingPathComponent("report-request")
+        if let raw=try? String(contentsOf:request,encoding:.utf8),let op=UUID(uuidString:raw){
+            try? fm.removeItem(at:request)
+            DispatchQueue.main.async{NSApp.activate(ignoringOtherApps:true);saveDiagnosticReport(op.uuidString)}
+        }
         if safari==nil,Date()>=nextSafariRetry,UserDefaults.standard.string(forKey:"safariKey") != nil {enableSafari(copy:false)}
         tick()
     }
@@ -210,6 +216,7 @@ typealias LocalState<Value> = SwiftUI.State<Value>
 struct Panel:View {
     @ObservedObject var store:Store
     @LocalState private var section="Bağlantıdan İndir"
+    @LocalState private var attempt=UUID()
     @LocalState private var url=""
     @LocalState private var name=""
     @LocalState private var selected=""
@@ -249,11 +256,12 @@ struct Panel:View {
                         TextField("Dosya adı",text:$name).textFieldStyle(.roundedBorder)
                         Picker("Kalite ve format",selection:$selected){ForEach(result.formats,id:\.label){Text($0.label).tag($0.label)}}
                         Button("İndirmeyi başlat"){
-                            guard let format=result.formats.first(where:{$0.label==selected}),store.add(Job(url:url,format:format.id,quality:selected,title:name,thumbnail:result.thumbnail,autoContainer:true)) else{return}
+                            guard let format=result.formats.first(where:{$0.label==selected}),store.add(Job(id:attempt,url:url,format:format.id,quality:selected,title:name,thumbnail:result.thumbnail,autoContainer:true)) else{return}
                             section="İndirmeler";url="";info=nil
                         }.buttonStyle(.borderedProminent)
                     }
                     Text(message).foregroundStyle(.secondary)
+                    if !message.isEmpty && traceEnabled(){Button("Bu işlem için tanılama raporu oluştur"){saveDiagnosticReport(attempt.uuidString)}}
                 }else if section=="Ayarlar"{
                     ScrollView(.vertical,showsIndicators:true){VStack(alignment:.leading,spacing:12){
                     Text(store.safariState).font(.callout)
@@ -262,6 +270,7 @@ struct Panel:View {
                     Picker("Görünüm",selection:$theme){ForEach(["Sistem","Açık","Koyu"],id:\.self){Text($0)}}
                     Stepper("Eş zamanlı indirme: "+String(limit),value:$limit,in:1...4)
                     Toggle("Pencere kapanınca arka planda çalış",isOn:$background)
+                    DiagnosticControls()
                     Text("İndirme Bildirimleri").bold()
                     HStack{Picker("Başlangıç sesi",selection:$startSound){ForEach(["Kanat","Rüzgâr","Sessiz"],id:\.self){Text($0)}};Button("Önizle"){playCompletionSound(startSound)}}
                     Slider(value:$volume,in:0...1){Text("Ses seviyesi")}
@@ -296,6 +305,7 @@ struct Panel:View {
                     if rows.isEmpty{Text("Burada henüz indirme yok.").foregroundStyle(.secondary)}
                     ScrollView{VStack(spacing:12){ForEach(rows){j in
                         DownloadRow(j:j,store:store){deleteJob=j}
+                        if ["Hata","Yarım Kaldı"].contains(j.status) && traceEnabled(){Button("Bu işlem için tanılama raporu oluştur"){saveDiagnosticReport(j.id.uuidString)}}
                     }}}
                 }
                 Spacer()
@@ -318,9 +328,10 @@ struct Panel:View {
         }
     }
     func inspect(){
+        let operation=UUID();attempt=operation
         let input=url.trimmingCharacters(in:.whitespacesAndNewlines);url=input;busy=true;message="";info=nil
         DispatchQueue.global().async{
-            let result=Result{try probe(checked(input))}
+            let result=Result{try probe(checked(input),operation:operation.uuidString,events:[["stage":"discovery","result":"seen","method":"direct","browser":"Desktop","url":input]])}
             DispatchQueue.main.async{busy=false;guard url==input else{return}
                 switch result{case .success(let r) where !r.sources.isEmpty:message="Sayfa bir medya listesi döndürdü. Tarayıcıdaki oynatıcıdan bir kaynak seçin."
                 case .success(let r):info=r;name=r.title;selected=r.formats.first?.label ?? ""
@@ -374,4 +385,52 @@ func playCompletionSound(_ choice:String){
     currentSound=effect
     effect?.volume=(UserDefaults.standard.object(forKey:"volume") as? NSNumber)?.floatValue ?? 0.8
     effect?.play()
+}
+
+private func saveDiagnosticReport(_ op:String){
+    let panel=NSSavePanel();panel.allowedContentTypes=[.zip]
+    panel.nameFieldStringValue="Kelebek-Tanilama-"+String(op.prefix(8))+".zip"
+    guard panel.runModal() == .OK,let file=panel.url else{return}
+    DispatchQueue.global(qos:.utility).async{
+        do{
+            _=try traceCommand(["action":"report","op":op,"target":file.path,"ffmpeg":ffmpeg() ?? ""])
+            DispatchQueue.main.async{NSWorkspace.shared.activateFileViewerSelecting([file])}
+        }catch{DispatchQueue.main.async{let alert=NSAlert();alert.messageText="Bu işlem için kayıt bulunamadı veya ZIP yazılamadı.";alert.runModal()}}
+    }
+}
+private struct DiagnosticControls:View {
+    @LocalState var enabled=traceEnabled()
+    @LocalState var operations=[[String:String]]()
+    @LocalState var selected=""
+    @LocalState var detail=""
+    var body:some View{
+        VStack(alignment:.leading){
+            Text("Gelişmiş → Hata Ayıklama").bold()
+            Toggle("Ayrıntılı log kaydı",isOn:$enabled).onChange(of:enabled){value in
+                do{_=try traceCommand(["action":"toggle","on":value]);refresh()}
+                catch{detail="Tanılama tercihi kaydedilemedi.";enabled=traceEnabled()}
+            }
+            Button("Son tanılama kayıtlarını görüntüle"){refresh()}
+            if !operations.isEmpty{
+                Picker("İşlem",selection:$selected){
+                    ForEach(operations,id:\.self){row in Text((row["label"] ?? "")+" · "+String((row["id"] ?? "").prefix(8))).tag(row["id"] ?? "")}
+                }.onChange(of:selected){_ in show()}
+                Button("Tanılama Raporu Oluştur"){saveDiagnosticReport(selected)}
+            }
+            if !detail.isEmpty{Text(detail).font(.caption).textSelection(.enabled)}
+            Button("Eski logları temizle"){
+                do{_=try traceCommand(["action":"clear"]);refresh()}catch{detail="Kayıtlar temizlenemedi."}
+            }
+        }
+    }
+    func refresh(){
+        do{operations=try traceCommand(["action":"list"]) as? [[String:String]] ?? []
+            selected=operations.first?["id"] ?? "";show()
+        }catch{detail="Tanılama listesi okunamadı."}
+    }
+    func show(){
+        guard !selected.isEmpty else{detail="Henüz kayıt yok.";return}
+        let rows=(try? traceCommand(["action":"view","op":selected])) as? [[String:Any]] ?? []
+        detail=rows.suffix(8).map{row in ["time","stage","result","reason","source"].compactMap{row[$0] as? String}.joined(separator:" · ")}.joined(separator:"\n")
+    }
 }

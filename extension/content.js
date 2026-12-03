@@ -29,6 +29,7 @@
     const epoch=visibilityEpoch;
     void relay('overlay-read').then(s=>{if(epoch===visibilityEpoch && s?.dismissed)setVisibility(true);});
   }
+  let playerCounter=0;
   const players = new Map();
   const protectedVideos = new WeakSet();
   let prefs = {small:true, decorative:true, ads:true,diagnostics:false};
@@ -43,14 +44,36 @@
     const root=document.createElement('div');
     root.style.cssText='all:initial!important;position:fixed!important;z-index:2147483647!important;pointer-events:none!important';
     const shadow=root.attachShadow({mode:'closed'});
-    shadow.innerHTML='<style>:host{color-scheme:light}section{font:13px system-ui;color:#192a2b;text-align:right}button,select{font:600 13px system-ui;pointer-events:auto;cursor:pointer;padding:7px 11px;border:0;border-radius:9px}button{background:#163d38;color:white}button:disabled{opacity:.65}aside{pointer-events:auto;max-width:260px;background:white;padding:9px;border-radius:10px;margin-top:4px;box-shadow:0 3px 18px #0003}select{max-width:100%}p{margin:4px}</style><section><button type="button">🦋 Videoyu İndir</button> <button type="button" aria-label="İndirme çubuğunu kapat">×</button><aside hidden><p role="status"></p><select class="source" aria-label="Video kaynağı" hidden></select><select aria-label="Kalite ve format" hidden></select> <button type="button" hidden>İndir</button></aside></section>';
-    const [open,close,send]=shadow.querySelectorAll('button');
+    shadow.innerHTML='<style>:host{color-scheme:light}section{font:13px system-ui;color:#192a2b;text-align:right}button,select{font:600 13px system-ui;pointer-events:auto;cursor:pointer;padding:7px 11px;border:0;border-radius:9px}button{background:#163d38;color:white}button:disabled{opacity:.65}aside{pointer-events:auto;max-width:260px;background:white;padding:9px;border-radius:10px;margin-top:4px;box-shadow:0 3px 18px #0003}select{max-width:100%}p{margin:4px}</style><section><button type="button">🦋 Videoyu İndir</button> <button type="button" aria-label="İndirme çubuğunu kapat">×</button><aside hidden><p role="status"></p><select class="source" aria-label="Video kaynağı" hidden></select><select aria-label="Kalite ve format" hidden></select> <button type="button" hidden>İndir</button><button type="button" hidden>Bu işlem için tanılama raporu oluştur</button></aside></section>';
+    const [open,close,send,report]=shadow.querySelectorAll('button');
     close.onclick=e=>{if(e.isTrusted){e.stopPropagation();dismiss();}};
     const panel=shadow.querySelector('aside'), note=shadow.querySelector('p'), select=shadow.querySelector('select:not(.source)'), sourceMenu=shadow.querySelector('.source');
     let target, title, jobId, sequence=0;
-    let stage, detected=[];
+    const playerId=++playerCounter;
+    const played=Date.now();
+    let stage, detected=[], op, traceSession, logging=false, events=[];
+    function mark(stage,result,fields={}){
+      if(logging && events.length<64)events.push({stage,result,playerId,at:Date.now()/1000,...fields});
+    }
+    function batch(){
+      // Native Messaging envelopes have a 64 KiB limit. Cap diagnostic bytes independently.
+      let size=0;
+      return events.splice(0).filter(e=>{size+=new TextEncoder().encode(JSON.stringify(e)).length;return size<18000;});
+    }
+    function flush(){
+      if(logging && events.length)void relayTrace();
+      async function relayTrace(){try{await chrome.runtime.sendMessage({action:'trace',traceSession,jobId:op,events:batch()});}catch{}}
+    }
+    if(report)report.onclick=async e=>{
+      if(!e.isTrusted || !logging)return;
+      const r=await chrome.runtime.sendMessage({action:'trace-open',jobId:op}).catch(()=>null);
+      note.textContent=r?.ok?'ZIP konumunu Kelebek penceresinde seçin.':'Kelebek bağlantısı kurulamadı. Uygulamadaki son tanılama kayıtlarını kontrol edin.';
+    };
     function failure(message){
-      note.textContent=message;
+      if(report)report.hidden=!logging;
+      mark(stage==='Kuyruğa kabul'?'queue':stage==='Masaüstüne aktarım'?'bridge':stage==='Kaynak keşfi'?'discovery':'probe','fail',
+        {reason:/eşleştir/i.test(message)?'pairing':stage==='Masaüstüne aktarım'?'connection':stage==='Kaynak keşfi'?'no-source':'unknown'});
+      flush();note.textContent=message;
       if(!prefs.diagnostics)return;
       const agent=navigator.userAgent;
       const browser=/Firefox/i.test(agent)?'Firefox':/Edg\//.test(agent)?'Edge':/Chrome/.test(agent)?'Chrome':'Safari';
@@ -66,10 +89,21 @@
       panel.hidden=!panel.hidden;
       const current=++sequence;
       if (panel.hidden) return;
-      sourceMenu.hidden=select.hidden=send.hidden=true;
+      sourceMenu.hidden=select.hidden=send.hidden=true;if(report)report.hidden=true;
       target=null;jobId=null;
       note.textContent='Kaliteler aranıyor…';
       stage='Kaynak keşfi';detected=[];
+      op=crypto.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const n=crypto.getRandomValues(new Uint8Array(1))[0]&15;return (c==='x'?n:8|(n&3)).toString(16)});
+      const state=await chrome.runtime.sendMessage({action:'trace-state'}).catch(()=>null);
+      if(current!==sequence)return;
+      logging=state?.enabled===true;traceSession=logging?state.session:null;events=[];
+      if(logging){
+        const match=navigator.userAgent.match(/(Edg|Firefox|Chrome)\/([\d.]+)/) || navigator.userAgent.match(/(Version)\/([\d.]+)/);
+        const browser=/Edg\//.test(navigator.userAgent)?'Edge':match?.[1]==='Version'?'Safari':match?.[1];
+        const version=browser==='Edge'?navigator.userAgent.match(/Edg\/([\d.]+)/)?.[1]:match?.[2];
+        mark('bridge','accepted',{browser,browserVersion:version,pageUrl:location.href,parentUrl:document.referrer,method:topFrame?'page':'frame',player:video.currentSrc.startsWith('blob:')?'blob':'HTML5'});
+        events.push(...(state.http||[]).slice(-16));
+      }
       if (blocked()) {failure('Bu video DRM ile korunuyor.');return;}
       try {
         const network=await chrome.runtime.sendMessage({action:'sources'}).catch(()=>[]);
@@ -79,7 +113,17 @@
         const child=video.querySelector?.('source[src]')?.src;
         const candidates=mediaCandidates(page,src,child,sources);
         detected=[...sources.map(x=>typeof x==='string'?{url:x}:x),...[src,child].filter(u=>parseHttpUrl(u)).map(url=>({url}))];
-        function show(url,result){
+        if(logging){
+          const seen=new Set();
+          mark('discovery','ok',{count:detected.length});
+          for(const x of detected){
+            mark('discovery',seen.has(x.url)?'duplicate':'seen',{url:x.url,method:x.method || 'html',parent:x.parent,media:mediaKind(x.url,x.type)||'unknown',afterPlayMs:Math.round((x.at || Date.now()/1000)*1000-played)});
+            if(!candidates.has(x.url))mark('selection','excluded',{url:x.url,method:'manifest'});
+            seen.add(x.url);
+          }
+        }
+        function show(url,result,method='auto'){
+          mark('selection','selected',{url,method});
           target=url;title=result.title;jobId=null;
           select.replaceChildren(...result.formats.map(f=>new Option(f.label,f.id)));
           note.textContent=result.formats.length===1?'Tek kalite mevcut':'Kalite ve format';
@@ -91,7 +135,8 @@
         for(const url of candidates){
           if(options.length && url===page)break;
           stage='Masaüstüne aktarım';
-          const result=await chrome.runtime.sendMessage({action:'probe',url});
+          mark('bridge','sent',{url,method:listItems.has(url)?'extractor':url===page?'page':'direct'});
+          const result=await chrome.runtime.sendMessage({action:'probe',url,traceSession,jobId:op,events:batch()});
           if(!result)throw Error('Kelebek yanıt vermedi.');
           stage=result.stage || 'Yerel çözümleme';
           if(current!==sequence)return;
@@ -106,6 +151,7 @@
             continue;
           }
           if(!result?.formats?.length){if(result.stage==='Masaüstüne aktarım')throw Error(result.error);
+            mark('selection','excluded',{url,reason:'format'});
             if(!lastError || url!==page)lastError=result.error;continue;}
           if(url===src || (!src && url===child) || (url===page && isAllowlistedUrl(page))){show(url,result);return;}
           options.push({url,result});
@@ -126,7 +172,7 @@
         sourceMenu.onchange=()=>{
           if(current!==sequence)return;
           if(sourceMenu.value===''){target=null;select.hidden=send.hidden=true;return;}
-          const item=options[Number(sourceMenu.value)];show(item.url,item.result);
+          const item=options[Number(sourceMenu.value)];show(item.url,item.result,'user');
         };
       } catch(err) {if(current===sequence)failure(stage==='Masaüstüne aktarım' && !err.message.includes('Kelebek')?'Kelebek ile bağlantı kurulamadı.':err.message);}
     };
@@ -134,9 +180,9 @@
       if (!e.isTrusted || !target || blocked()) return;
       send.disabled=true;stage='Kuyruğa kabul';
       const sendingPage=route();
-      jobId=jobId||crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('').replace(/^(........)(....)(....)(....)(............)$/,'$1-$2-$3-$4-$5');
+      jobId=jobId||op;mark('queue','sent',{url:target});
       const submitted=jobId;
-      try {const r=await chrome.runtime.sendMessage({action:'enqueue',url:target,format:select.value,title,jobId,quality:select.selectedOptions[0]?.text});
+      try {const r=await chrome.runtime.sendMessage({action:'enqueue',url:target,format:select.value,title,jobId,traceSession,events:batch(),quality:select.selectedOptions[0]?.text});
         if(sendingPage!==route())return;
         if(!r?.ok || typeof r.jobId!=="string" || r.jobId.replace(/-/g,"").toLowerCase()!==submitted.replace(/-/g,"").toLowerCase()){stage=r?.stage || stage;failure(r?.error||'Kelebek kuyruğu görevi onaylamadı.');return;}
         dismiss();
