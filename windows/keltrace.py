@@ -18,13 +18,13 @@ from pathlib import Path
 STAGES = "discovery selection bridge queue probe download manifest segment redirect ffmpeg yt-dlp http".split()
 RESULTS = "seen duplicate excluded selected sent accepted start ok fail paused".split()
 METHODS = "html timing network extractor page direct auto user manifest frame blob HTML5 segment".split()
-REASONS = "http404 http403 http410 http401 network drm unsupported format pairing connection no-source no-ack process unknown".split()
+REASONS = "http404 http403 http410 http401 network drm unsupported format pairing connection no-source no-ack process multiple unknown".split()
 LABELS = dict(discovery="Kaynak keşfi", selection="Kaynak seçimi", bridge="Masaüstü bağlantısı",
               queue="Kuyruk", probe="Kaynak çözümleme", download="İndirme", manifest="Manifest",
               segment="Medya parçası", redirect="Yönlendirme", ffmpeg="FFmpeg", http="HTTP")
 ENUMS = dict(stage=STAGES, result=RESULTS, method=METHODS, reason=REASONS,
              browser=["Safari","Chrome","Edge","Firefox","Desktop"], media=["HLS","DASH","MP4","WebM","unknown"],
-             player=["HTML5","blob"], extractor=["Youtube","Generic","HTML5MediaEmbed","Vimeo","TikTok","Twitter","Instagram","Facebook","other"])
+             requestStage=["entryManifest","childPlaylist","segment"],player=["HTML5","blob"], extractor=["Youtube","Generic","HTML5MediaEmbed","Vimeo","TikTok","Twitter","Instagram","Facebook","other"])
 RESULT_LABELS=dict(seen="gözlendi",duplicate="tekrar görüldü",excluded="elendi",selected="seçildi",sent="gönderildi",accepted="kabul edildi",start="başladı",ok="başarılı",fail="hata",paused="duraklatıldı")
 LIMIT=4000
 TTL=7*86400
@@ -38,7 +38,7 @@ def reason(error):
     for code in (404,403,410,401):
         if re.search(r'\b'+str(code)+r'\b',s):return 'http'+str(code)
     for label, words in [('drm',['drm']),('network',['network','timed out','ağ bağlantısı']),
-                         ('unsupported',['unsupported','desteklenmiyor']),('format',['format']),
+                         ('unsupported',['unsupported','desteklenmiyor']),('format',['requested format is not available','no video formats','formatı sunmadı','format kaynakta kullanılamıyor']),
                          ('pairing',['eşleşt']),('connection',['connection','bağlantı'])]:
         if any(w in s for w in words):return label
     return 'unknown'
@@ -49,7 +49,7 @@ def clean(event):
     for k in ('count','frame','parent','playerId','durationMs','afterPlayMs','http','exit'):
         v=event.get(k)
         if type(v) is int and -1<=v<=2147483647:out[k]=v
-    for k in ('source','page','parentPage'):
+    for k in ('source','candidate','page','parentPage'):
         if re.fullmatch('[0-9a-f]{20}',str(event.get(k,''))):out[k]=event[k]
     for k in ('browserVersion',):
         if re.fullmatch(r'[0-9]{1,4}(?:\.[0-9]{1,5}){0,3}',str(event.get(k,''))):out[k]=event[k]
@@ -83,10 +83,10 @@ def record(root,operation,events):
     for item in events[:96]:
         ev=clean(item)
         if not ev:continue
-        for raw,name in [('url','source'),('pageUrl','page'),('parentUrl','parentPage')]:
+        for raw,name in [('candidateUrl','candidate'),('url','source'),('pageUrl','page'),('parentUrl','parentPage')]:
             value=item.get(raw)
             if isinstance(value,str) and value:
-                ev[name]=hmac.new(bytes.fromhex(key),value[:16384].encode(),hashlib.sha256).hexdigest()[:20]
+                ev[name]=hmac.new(bytes.fromhex(key),value.encode(),hashlib.sha256).hexdigest()[:20]
         at=item.get("at",now)
         stamp=at if type(at) in (int,float) and now-86400<=at<=now else now
         rows.append((stamp,hashlib.sha256(key.encode()).hexdigest()[:20],op,json.dumps(ev)))
@@ -201,15 +201,25 @@ def observe_request(original,trace,request):
     url=getattr(request,'url',request if isinstance(request,str) else '')
     path=urlsplit(url).path.lower()
     stage='manifest' if path.endswith(('.m3u8','.mpd')) else 'segment' if path.endswith(('.m4s','.ts','.cmfv','.cmfa')) else 'http'
+    fields=dict(url=url,candidateUrl=trace.url)
+    if stage=='manifest' and trace.url:
+        if url==trace.url:fields['requestStage']='entryManifest'
+        elif urlsplit(trace.url).path.lower().endswith('.m3u8') and path.endswith('.m3u8'):fields['requestStage']='childPlaylist'
+    elif stage=='segment':fields['requestStage']='segment'
     start=time.monotonic()
     try:response=original(request)
     except Exception as e:
         code=getattr(e,'status',None) or getattr(e,'code',None)
-        ev=dict(stage=stage,result='fail',url=url,reason=reason(e),durationMs=int(1000*(time.monotonic()-start)))
+        ev=dict(stage=stage,result='fail',**fields,reason=reason(e),durationMs=int(1000*(time.monotonic()-start)))
         if type(code) is int:ev['http']=code
         try:record(trace.root,trace.op,[ev])
         except (ValueError,OSError,sqlite3.Error):pass
         raise
+    if stage=='manifest':
+        code=getattr(response,'status',None)
+        if isinstance(code,int) and 200<=code<300:
+            try:record(trace.root,trace.op,[dict(stage=stage,result='ok',http=int(code),**fields)])
+            except (OSError,ValueError,sqlite3.Error):pass
     # Some adapters expose the original redirect responses. Never infer a 302
     # merely from a changed final URL.
     for hop in (getattr(response,'history',None) or [])[:8]:

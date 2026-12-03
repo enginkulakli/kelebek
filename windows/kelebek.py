@@ -59,7 +59,7 @@ def diagnostic(exc):
         (("timed out","network","connection"),"Ağ bağlantısı kurulamadı veya süre doldu."),
         (("unsupported url",),"Bu video bağlantısı desteklenmiyor."),
 
-        (("format",),"Seçilen format artık kullanılamıyor.")]:
+        (("requested format is not available","no video formats","no formats found"),"Seçilen format artık kullanılamıyor.")]:
         if any(p in s for p in phrases):return message
     return "Video işlemi başarısız oldu. Ayrıntılar kelebek.log dosyasında."
 

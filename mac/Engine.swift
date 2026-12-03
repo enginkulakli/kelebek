@@ -75,7 +75,7 @@ func extractorFailure(_ detail:String)->Problem {
     if s.contains("timed out") || s.contains("network") || s.contains("connection") || s.contains("resolve host"){return Problem("Ağ bağlantısı kurulamadı veya süre doldu.")}
     if s.contains("unsupported url"){return Problem("Video bağlantısı bu çıkarıcı tarafından desteklenmiyor.")}
     if s.contains("ffmpeg") && ffmpeg()==nil{return Problem("Bu ses ve görüntü akışlarını birleştirmek için FFmpeg gerekli.")}
-    if s.contains("format"){return Problem("Seçilen format kaynakta kullanılamıyor. Kaliteleri yeniden getirin.")}
+    if ["requested format is not available","no video formats","no formats found"].contains(where:s.contains){return Problem("Seçilen format kaynakta kullanılamıyor. Kaliteleri yeniden getirin.")}
     return Problem("Video çözümlenemedi veya artık erişilebilir değil. Ayrıntılar kelebek.log dosyasında.")
 }
 func run(_ path:String,_ args:[String],extractor:Bool=false,trace:MediaTrace?=nil) throws -> Data {
@@ -471,7 +471,7 @@ final class MediaTrace {
     }
     func configure(_ process:Process){
         var env=ProcessInfo.processInfo.environment
-        env["KELEBEK_TRACE_OP"]=op;env["KELEBEK_TRACE_ROOT"]=traceRoot.path;process.environment=env
+        env["KELEBEK_TRACE_CANDIDATE"]=url;env["KELEBEK_TRACE_OP"]=op;env["KELEBEK_TRACE_ROOT"]=traceRoot.path;process.environment=env
     }
     func add(_ stage:String,_ result:String,_ fields:[String:Any]=[:]){
         var e=fields;e["stage"]=stage;e["result"]=result;e["url"]=url;e["at"]=Date().timeIntervalSince1970
@@ -481,7 +481,7 @@ final class MediaTrace {
         let detail=error?.localizedDescription.lowercased() ?? ""
         var fields:[String:Any]=["durationMs":Int(-start.timeIntervalSinceNow*1000)]
         if error != nil {
-            fields["reason"]=["404","403","410","401"].first(where:{detail.contains($0)}).map{"http"+$0} ?? (detail.contains("drm") ? "drm":detail.contains("desteklenmiyor") ? "unsupported":"unknown")
+            fields["reason"]=["404","403","410","401"].first(where:{detail.contains($0)}).map{"http"+$0} ?? (detail.contains("drm") ? "drm":detail.contains("desteklenmiyor") ? "unsupported":detail.contains("formatı sunmadı") || detail.contains("format kaynakta kullanılamıyor") ? "format":"unknown")
         }
         add(stage,error == nil ? "ok":"fail",fields)
         _=try? traceCommand(["action":"record","op":op,"events":events])

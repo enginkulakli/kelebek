@@ -100,6 +100,21 @@ function installOverlayRelay(api) {
   });
 }
 
+function probeReason(result){
+  const message=result?.error || '';
+  const status=message.match(/HTTP(?: Error)? (404|403|401|410)\b/i);
+  if(status)return 'http'+status[1];
+  if(/desteklenmiyor|unsupported url/i.test(message))return 'unsupported';
+  if(/formatı sunmadı|format (?:kaynakta|artık) kullanılamıyor|requested format is not available/i.test(message) ||
+     (!message && Array.isArray(result?.formats) && !result.formats.length))return 'format';
+  if(/drm/i.test(message))return 'drm';
+  if(/ağ bağlantısı/i.test(message))return 'network';
+  return 'unknown';
+}
+function probeReasonLabel(reason){
+  if(reason.startsWith('http'))return 'HTTP '+reason.slice(4);
+  return {unsupported:'çıkarıcı desteklemiyor',format:'uygun biçim yok',network:'ağ hatası',drm:'DRM koruması',unknown:'nedeni belirlenemedi'}[reason];
+}
 function mediaCandidates(page,src,source,sources){
         const explicit=[src,source].filter(u=>parseHttpUrl(u));
         const observations=(sources || []).map(x=>typeof x==='string'?{url:x}:x).filter(x=>parseHttpUrl(x?.url));
@@ -123,7 +138,7 @@ function frameResources() {
   if (typeof performance==='undefined' || !performance.getEntriesByType) return [];
   return performance.getEntriesByType('resource')
     .filter(e=>mediaType(e.name,e.contentType))
-    .map(e=>({url:e.name,type:e.contentType || '',at:(performance.timeOrigin+e.startTime)/1000,method:'timing'}));
+    .map(e=>({url:e.name,type:e.contentType || '',at:(performance.timeOrigin+e.startTime)/1000,http:e.responseStatus||undefined,method:'timing'}));
 }
 
 function observeMedia(api){
@@ -142,7 +157,7 @@ function observeMedia(api){
     if (d.tabId<0 || d.statusCode<200 || d.statusCode>=300 || !kind) return;
     const group=kind==='HLS' || kind==='DASH'?'manifests':'files';
     const frame=frames.get(id) || {manifests:[],files:[]};
-    frame[group]=[{url:d.url,type,at:Date.now()/1000,method:"network",doc:d.documentId,parent:d.parentFrameId},...frame[group].filter(x=>x.url!==d.url)].slice(0,8);
+    frame[group]=[{url:d.url,type,at:Date.now()/1000,method:"network",http:d.statusCode,documentUrl:d.documentUrl,doc:d.documentId,parent:d.parentFrameId},...frame[group].filter(x=>x.url!==d.url)].slice(0,8);
     frames.set(id,frame);
   },{urls:['http://*/*','https://*/*']},['responseHeaders']);
   api.tabs?.onRemoved?.addListener(tab=>{
@@ -150,7 +165,7 @@ function observeMedia(api){
   });
   const sources=sender=>{
     const frame=frames.get(key(sender.tab.id,sender.frameId));
-    return frame?[...frame.manifests,...frame.files].filter(x=>!x.doc || !sender.documentId || x.doc===sender.documentId):[];
+    return frame?[...frame.manifests,...frame.files].filter(x=>(!x.doc || !sender.documentId || x.doc===sender.documentId) && (!x.documentUrl || !sender.url || x.documentUrl.split('#')[0]===sender.url.split('#')[0])):[];
   };
   sources.watch=(sender,on)=>{
     const id=key(sender.tab.id,sender.frameId);

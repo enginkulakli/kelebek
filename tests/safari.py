@@ -3,6 +3,7 @@ The packaged extension resources and native handler/desktop bridge are real; Saf
 import base64, json, os, pathlib, secrets, subprocess, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import browser_trace
+import safari_hls
 import imageio_ffmpeg
 from playwright.sync_api import sync_playwright
 root=pathlib.Path.cwd()
@@ -84,6 +85,7 @@ document.querySelector('#play').onclick=async()=>{const v=document.createElement
                                 menu=Select(WebDriverWait(driver,30).until(lambda d:locate(d,".source")))
                                 movie=next(o for o in menu.options if "safari-test" in o.text)
                                 menu.select_by_value(movie.get_attribute("value"))
+                        safari_hls.exercise(temp,dest,scripts,native,key,trace_root,driver=driver)
                         print("Safari WebDriver: gerçek Safari sayfasında video ve düğme tıklamaları geçti.",flush=True)
                     except Exception:
                         print("Safari tanısı:",driver.execute_script("return [window.messages,document.querySelector('video')?.currentSrc,document.querySelector('video')?.readyState,document.querySelector('video')?.error?.message,[...document.querySelectorAll('div')].map(e=>e.shadowRoot?.textContent?.slice(-180))]"),flush=True)
@@ -97,6 +99,7 @@ document.querySelector('#play').onclick=async()=>{const v=document.createElement
                         movie=page.locator(".source option").filter(has_text="safari-test")
                         page.locator(".source").select_option(value=movie.get_attribute("value"))
                         page.get_by_role("button",name="İndir",exact=True).click()
+                        safari_hls.exercise(temp,dest,scripts,native,key,trace_root,page=page)
                         browser.close()
                     print("WebKit: video ve düğme tıklamaları geçti. Safari uzantı oturumu sınanmadı.",flush=True)
                 target=dest/"safari-test.mkv"

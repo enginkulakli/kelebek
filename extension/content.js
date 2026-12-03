@@ -71,10 +71,10 @@
       const r=await chrome.runtime.sendMessage({action:'trace-open',jobId:op}).catch(()=>null);
       note.textContent=r?.ok?'ZIP konumunu Kelebek penceresinde seçin.':'Kelebek bağlantısı kurulamadı. Uygulamadaki son tanılama kayıtlarını kontrol edin.';
     };
-    function failure(message){
+    function failure(message, reason){
       if(report)report.hidden=!logging;
       mark(stage==='Kuyruğa kabul'?'queue':stage==='Masaüstüne aktarım'?'bridge':stage==='Kaynak keşfi'?'discovery':'probe','fail',
-        {reason:/eşleştir/i.test(message)?'pairing':stage==='Masaüstüne aktarım'?'connection':stage==='Kaynak keşfi'?'no-source':'unknown'});
+        {reason:reason || (/eşleştir/i.test(message)?'pairing':stage==='Masaüstüne aktarım'?'connection':stage==='Kaynak keşfi'?'no-source':probeReason({error:message}))});
       flush();note.textContent=message;
       if(!prefs.diagnostics)return;
       const agent=navigator.userAgent;
@@ -84,7 +84,8 @@
       note.textContent+=' · '+[browser,player,stage,new Set(detected.map(x=>x.url)).size+' kaynak',kinds.join(', ') || 'biçim bilinmiyor'].join(' · ');
     }
     const reset=()=>{sequence++;panel.hidden=true; target=null; jobId=null;};
-    video.addEventListener('loadstart',reset);
+    let sourceEpoch=0;
+    video.addEventListener('loadstart',()=>{sourceEpoch=Date.now()/1000;reset();});
     const blocked=()=>video.mediaKeys || protectedVideos.has(video);
     open.onclick=async e=>{
       if (!e.isTrusted) return;
@@ -109,7 +110,7 @@
       if (blocked()) {failure('Bu video DRM ile korunuyor.');return;}
       try {
         const network=await chrome.runtime.sendMessage({action:'sources'}).catch(()=>[]);
-        const sources=[...frameResources(),...(network || [])];
+        const sources=[...frameResources(),...(network || [])].filter(x=>!sourceEpoch || x.at>=sourceEpoch);
         const src=video.currentSrc || video.src;
         const page=normalizeVideoUrl(location.href);
         const child=video.querySelector?.('source[src]')?.src;
@@ -119,7 +120,7 @@
           const seen=new Set();
           mark('discovery','ok',{count:detected.length});
           for(const x of detected){
-            mark('discovery',seen.has(x.url)?'duplicate':'seen',{url:x.url,method:x.method || 'html',parent:x.parent,media:mediaKind(x.url,x.type)||'unknown',afterPlayMs:Math.round((x.at || Date.now()/1000)*1000-played)});
+            mark('discovery',seen.has(x.url)?'duplicate':'seen',{url:x.url,method:x.method || 'html',parent:x.parent,media:mediaKind(x.url,x.type)||'unknown',http:x.http,afterPlayMs:Math.round((x.at || Date.now()/1000)*1000-played)});
             if(!candidates.has(x.url))mark('selection','excluded',{url:x.url,method:'manifest'});
             seen.add(x.url);
           }
@@ -132,7 +133,8 @@
           select.hidden=send.hidden=false;
         }
         const options=[];
-        let lastError, listReturned=false;
+        const failures=[];
+        let listReturned=false;
         const listItems=new Set();
         for(const url of candidates){
           if(options.length && url===page)break;
@@ -153,18 +155,26 @@
             continue;
           }
           if(!result?.formats?.length){if(result.stage==='Masaüstüne aktarım')throw Error(result.error);
-            mark('selection','excluded',{url,reason:'format'});
-            if(!lastError || url!==page)lastError=result.error;continue;}
+            const reason=probeReason(result);
+            failures.push({reason,message:result.error,kind:url===page?'Sayfa':mediaKind(url,detected.find(x=>x.url===url)?.type)||'Kaynak'});
+            mark('selection','excluded',{url,reason});continue;}
           if(url===src || (!src && url===child) || (url===page && isAllowlistedUrl(page))){show(url,result);return;}
           options.push({url,result});
         }
-        if(!options.length){if(!detected.length && !isAllowlistedUrl(page)){stage='Kaynak keşfi';throw Error('Oynatıcıda medya adresi gözlenmedi. '+(lastError || ''));}throw Error(lastError||'İndirilebilir kaynak doğrulanamadı.');}
+        if(!options.length){
+          if(!failures.length){stage='Kaynak keşfi';failure('İndirilebilir kaynak gözlenmedi.');return;}
+          const counts=new Map();
+          for(const {reason,kind} of failures){
+            const label=kind+' · '+probeReasonLabel(reason);
+            counts.set(label,(counts.get(label)||0)+1);
+          }
+          const reasons=new Set(failures.map(f=>f.reason));
+          failure('Kaynaklar elendi: '+[...counts].map(([label,n])=>n+' × '+label).join('; ')+(failures.some(f=>f.reason==='unknown' && f.message)?' · '+failures.find(f=>f.reason==='unknown' && f.message).message:''),
+            reasons.size===1?failures[0].reason:'multiple');
+          return;
+        }
         if(options.length===1 && !listReturned){show(options[0].url,options[0].result);return;}
         note.textContent=listReturned?'Sayfadaki kaynaklardan seçim yapın. Listede fragman veya önizleme bulunabilir.':'Bu oynatıcı için video kaynağını seçin.';
-        if(prefs.diagnostics && lastError){
-          const prompt=note.textContent;
-          failure(prompt+' Aday çözümleme hatası: '+lastError);
-        }
         sourceMenu.replaceChildren(new Option('Kaynak seçin',''),...options.map(({url,result},i)=>{
           const quality=result.formats.find(f=>/^\d+p/.test(f.label))?.label;
           const label=[new URL(url).hostname,result.title,quality].filter(Boolean).join(' · ');
