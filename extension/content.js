@@ -85,7 +85,15 @@
     }
     const reset=()=>{sequence++;panel.hidden=true; target=null; jobId=null;};
     let sourceEpoch=0;
-    video.addEventListener('loadstart',()=>{sourceEpoch=Date.now()/1000;reset();});
+    // A blob player fetches the next manifest before assigning video.src. Its
+    // first loadstart can arrive after play and must preserve those requests.
+    let lastPlayback=video.readyState>=3?played/1000:0;
+    video.addEventListener('playing',()=>{lastPlayback=Date.now()/1000;});
+    video.addEventListener('loadstart',()=>{
+      sourceEpoch=Math.max(sourceEpoch,lastPlayback);
+      lastPlayback=0;
+      reset();
+    });
     const blocked=()=>video.mediaKeys || protectedVideos.has(video);
     open.onclick=async e=>{
       if (!e.isTrusted) return;
