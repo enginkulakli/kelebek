@@ -51,6 +51,8 @@
     let target, title, jobId, sequence=0;
     const playerId=++playerCounter;
     const played=Date.now();
+    // Arm the frame observer at playback, before the user opens the download menu.
+    void chrome.runtime.sendMessage({action:'trace-state'}).catch(()=>{});
     let stage, detected=[], op, traceSession, logging=false, events=[];
     function mark(stage,result,fields={}){
       if(logging && events.length<64)events.push({stage,result,playerId,at:Date.now()/1000,...fields});

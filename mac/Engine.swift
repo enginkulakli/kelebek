@@ -87,9 +87,11 @@ func run(_ path:String,_ args:[String],extractor:Bool=false,trace:MediaTrace?=ni
     let stderr=try FileHandle(forWritingTo:errorURL);defer{try? stderr.close()}
     if let trace=trace{trace.configure(p)}
     p.standardError=stderr
+    let started=Date()
     do {try p.run()} catch {logFailure(path,error);throw Problem("Yardımcı işlem başlatılamadı: "+p.executableURL!.lastPathComponent)}
     let data=pipe.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
+    trace?.add("yt-dlp",p.terminationStatus==0 ? "ok":"fail",["durationMs":Int(-started.timeIntervalSinceNow*1000),"exit":Int(p.terminationStatus)])
     if p.terminationStatus != 0 {
         let detail=(try? String(contentsOf:errorURL,encoding:.utf8)) ?? ""
         logDetail(path,"Çıkış: \(p.terminationStatus), neden: \(p.terminationReason.rawValue)")
@@ -322,10 +324,10 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
             process.executableURL=URL(fileURLWithPath:tool)
             process.arguments=["-v","error","-nostdin","-y","-i",source.path,"-map","0:v","-map","0:a?","-c","copy",temp.path]
             process.standardInput=lease.file;process.standardError=pipe
-            trace?.add("ffmpeg","start");try control.start(process)
+            let conversion=Date();trace?.add("ffmpeg","start");try control.start(process)
             let detail=String(decoding:pipe.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self)
             process.waitUntilExit();try control.check()
-            trace?.add("ffmpeg",process.terminationStatus==0 ? "ok":"fail",["exit":Int(process.terminationStatus)])
+            trace?.add("ffmpeg",process.terminationStatus==0 ? "ok":"fail",["durationMs":Int(-conversion.timeIntervalSinceNow*1000),"exit":Int(process.terminationStatus)])
             if process.terminationStatus==0 {return try place(temp,folder,name,container)}
             logDetail("FFmpeg "+container,detail)
             try? fm.removeItem(at:temp)
@@ -392,7 +394,7 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
         try control.check()
         let p=Process(),pipe=Pipe()
         p.executableURL=URL(fileURLWithPath:try engine())
-        trace?.add("yt-dlp","start")
+        let started=Date();trace?.add("yt-dlp","start")
         let args=common+["-f",job.format,"--newline","--no-color","--progress","--progress-template","download:K|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s","--concurrent-fragments","4","--print","after_move:KELEBEK_PATH:%(filepath)s","-P",work.path,"-o","video.%(ext)s"]
         trace?.configure(p)
         p.arguments=args+["--",u.absoluteString];p.standardOutput=pipe;p.standardError=pipe;p.standardInput=lease.file;try control.start(p)
@@ -416,7 +418,7 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
         }
         p.waitUntilExit()
         try control.check()
-        trace?.add("yt-dlp",p.terminationStatus==0 ? "ok":"fail",["exit":Int(p.terminationStatus)])
+        trace?.add("yt-dlp",p.terminationStatus==0 ? "ok":"fail",["exit":Int(p.terminationStatus),"durationMs":Int(-started.timeIntervalSinceNow*1000)])
         guard p.terminationStatus==0 else{
             logDetail("yt-dlp","Çıkış: \(p.terminationStatus), neden: \(p.terminationReason.rawValue)")
             if p.terminationReason == .uncaughtSignal {logDetail("yt-dlp",diagnostic);throw Problem("İndirme motoru sistem tarafından sonlandırıldı.")}

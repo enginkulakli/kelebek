@@ -19,6 +19,7 @@ jobs:
       - run: python3 scripts/firefox.py
       - run: python3 tests/packaged-media.py
       - run: build/runtime-env/bin/python tests/diagnostics.py
+      - run: python3 tests/packaged-trace.py
       - run: python3 tests/native.py
       - run: swiftc -swift-version 5 mac/Engine.swift tests/main.swift -o build/test-transfer && python3 tests/transfer.py
       - run: swiftc -swift-version 5 -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/management.swift -o build/management && python3 tests/management.py

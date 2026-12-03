@@ -25,6 +25,7 @@ LABELS = dict(discovery="Kaynak keşfi", selection="Kaynak seçimi", bridge="Mas
 ENUMS = dict(stage=STAGES, result=RESULTS, method=METHODS, reason=REASONS,
              browser=["Safari","Chrome","Edge","Firefox","Desktop"], media=["HLS","DASH","MP4","WebM","unknown"],
              player=["HTML5","blob"], extractor=["Youtube","Generic","HTML5MediaEmbed","Vimeo","TikTok","Twitter","Instagram","Facebook","other"])
+RESULT_LABELS=dict(seen="gözlendi",duplicate="tekrar görüldü",excluded="elendi",selected="seçildi",sent="gönderildi",accepted="kabul edildi",start="başladı",ok="başarılı",fail="hata",paused="duraklatıldı")
 LIMIT=4000
 TTL=7*86400
 
@@ -116,10 +117,12 @@ def list_ops(root):
     latest={}
     for row in read(root):
         op=row['operation']
-        latest[op]=(row['time'][:19]+' UTC · '+LABELS.get(row['stage'],row['stage'])+' · '+row['result'])
+        latest[op]=(row['time'][:19]+' UTC · '+LABELS.get(row['stage'],row['stage'])+' · '+RESULT_LABELS[row['result']])
     return [dict(id=k,label=v) for k,v in reversed(list(latest.items()))]
 
 def report(root,op,target,media=None):
+    op=uid(op)
+    if not op:raise ValueError('Bir işlem seçin.')
     rows=read(root,op)
     if not rows:raise ValueError('Bu işlem için tanılama kaydı yok.')
     env=dict(application='0.3.5',system=platform.system(),osVersion=platform.release(),architecture=platform.machine())
@@ -134,7 +137,7 @@ def report(root,op,target,media=None):
             if m:env['ffmpeg']=m[1]
         except (OSError,ValueError,subprocess.SubprocessError,IndexError):pass
     def describe(e):
-        return f"{e['time']} · {LABELS.get(e['stage'],e['stage'])} · {e['result']} · kaynak {e.get('source','—')} · {e.get('reason','')} {e.get('http','')}"
+        return f"{e['time']} · {LABELS.get(e['stage'],e['stage'])} · {RESULT_LABELS[e['result']]} · kaynak {e.get('source','—')} · {e.get('reason','')} {e.get('http','')}"
     errors=[describe(e) for e in rows if e['result']=='fail' or e.get('http',0)>=400]
     summary=f"İşlem {op}\n{len(rows)} olay kaydedildi.\nSon gözlem: {describe(rows[-1])}\n"+'\n'.join(errors)
     files={'summary.txt':summary,'events.jsonl':'\n'.join(json.dumps(e,ensure_ascii=False) for e in rows)+'\n',
@@ -207,4 +210,11 @@ def observe_request(original,trace,request):
         try:record(trace.root,trace.op,[ev])
         except (ValueError,OSError,sqlite3.Error):pass
         raise
+    # Some adapters expose the original redirect responses. Never infer a 302
+    # merely from a changed final URL.
+    for hop in (getattr(response,'history',None) or [])[:8]:
+        code=getattr(hop,'status',None) or getattr(hop,'status_code',None)
+        if type(code) is int and 300<=code<400:
+            try:record(trace.root,trace.op,[dict(stage='redirect',result='seen',http=code,url=getattr(hop,'url',url))])
+            except (OSError,ValueError,sqlite3.Error):pass
     return response
