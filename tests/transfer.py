@@ -6,12 +6,12 @@ class Transfer(unittest.TestCase):
         payload=b'\x00\x00\x00\x18ftypmp42'+b'0'*12000
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_HEAD(self):
-                if self.path=='/watch':
+                if self.path in ('/watch','/list'):
                     self.send_response(200)
                     self.send_header('Content-Type','text/html')
                     self.end_headers()
                     return
-                if self.path!='/test.mp4':
+                if self.path not in ('/test.mp4','/other.mp4'):
                     self.send_error(404)
                     return
                 self.send_response(200)
@@ -22,6 +22,8 @@ class Transfer(unittest.TestCase):
                 self.do_HEAD()
                 if self.path=='/test.mp4':
                     self.wfile.write(payload)
+                elif self.path=='/other.mp4':self.wfile.write(payload[:-1]+b'1')
+                elif self.path=='/list':self.wfile.write(b'<html><title>Liste</title><video src="/test.mp4"></video><video src="/other.mp4"></video></html>')
                 elif self.path=='/watch':
                     self.wfile.write(b'<html><title>Video</title><video controls src="/test.mp4"></video></html>')
         with tempfile.TemporaryDirectory() as temp, http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
@@ -40,6 +42,9 @@ class Transfer(unittest.TestCase):
                 web=run('/watch')
                 self.assertEqual(web.returncode,0,web.stderr.decode())
                 self.assertEqual((pathlib.Path(temp)/"Deneme (2).mp4").read_bytes(),payload)
+                selected=subprocess.run([root/'build/test-transfer',base+'/list',temp,'--second'],capture_output=True,timeout=60)
+                self.assertEqual(selected.returncode,0,selected.stderr.decode())
+                self.assertEqual((pathlib.Path(temp)/"Deneme (3).mp4").read_bytes(),payload[:-1]+b'1')
             finally:
                 server.shutdown()
 if __name__=='__main__':

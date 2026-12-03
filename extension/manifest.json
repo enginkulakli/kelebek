@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Kelebek",
   "description": "Oynatılan videoları Mac veya Windows üzerinde indir.",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxRRpx3j5k9lDBtAt/wSCJK13n9OEjVYjM9dkjtP9ySGXttTI7Z/t3f44Gdqr4EzBhl8MDehSkVboJc7PTW4zsBXaD0GpzxNXGYt/27t/Y4egHil3e9XbhSMPCP3vXX38xaLfuoDMuVtLovoeDumIl4u4t/sct84FcL1QR154fJhCIjZa3GCnd0zi9Ky0QAmxzv65JL19NrPvYoWK6h0oZvhyC5TlAHkcvVNZbBOqq3VxA2cSoEqg9D8B5wHsUOwgjMgU9IyftlbvkyAOHXl4jxHy5XKniM/NVfFL6ItBE3LOzgfn7djKFKY+G+P09PklCb3kx6VImzOo9LiZLkVSGQIDAQAB",
   "permissions": [
     "nativeMessaging",

@@ -9,7 +9,7 @@ root=pathlib.Path.cwd()
 windows=os.name=="nt"
 app=root/"build/root/Kelebek.app"
 exe=(root/"dist/Kelebek/Kelebek.exe") if windows else (app/"Contents/MacOS/Kelebek")
-extension=root/"build/Kelebek-Firefox-0.3.3.xpi"
+extension=root/"build/Kelebek-Firefox-0.3.4.xpi"
 page=b"""<!doctype html><button id=play>Oynat</button><script>
 document.querySelector('button').onclick=()=>{
  const v=document.createElement('video');v.width=480;v.height=270;v.muted=true;v.controls=true;
@@ -84,9 +84,10 @@ with tempfile.TemporaryDirectory() as folder:
             subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-v","error","-i",str(file),"-map","0:v","-f","null","-"],check=True)
             wait.until(lambda d: d.execute_script("return getComputedStyle(arguments[0]).display",layer)=="none")
             driver.get("http://127.0.0.1:"+str(server.server_port)+"/container")
-            driver.execute_script("let frame=document.createElement('iframe');frame.width=640;frame.height=420;frame.src='/embedded';document.body.append(frame)")
-            wait.until(lambda d:d.find_element(By.TAG_NAME,"iframe"))
-            driver.switch_to.frame(driver.find_element(By.TAG_NAME,"iframe"))
+            for frame_path in ("/wrapper","/embedded"):
+                driver.execute_script("let frame=document.createElement('iframe');frame.width=640;frame.height=420;frame.src=arguments[0];document.body.append(frame)",frame_path)
+                wait.until(lambda d:d.find_element(By.TAG_NAME,"iframe"))
+                driver.switch_to.frame(driver.find_element(By.TAG_NAME,"iframe"))
             driver.execute_async_script("""
               const done=arguments[0]; (async()=>{
                 await (await fetch('/preview.webm')).blob();

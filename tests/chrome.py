@@ -91,8 +91,17 @@ def main(channel="chromium"):
             context=pw.chromium.launch_persistent_context(str(profile),channel=channel,headless=True,
                 ignore_default_args=["--disable-extensions"],args=args)
             if channel!="chromium":
-                cdp=context.new_cdp_session(context.pages[0])
-                loaded=cdp.send("Extensions.loadUnpacked",{"path":str(EXT)})
+                if not context.browser:
+                    print("Çalıştırılamadı: Tarayıcı düzeyinde CDP oturumu yok.")
+                    raise SystemExit(77)
+                cdp=context.browser.new_browser_cdp_session()
+                try:
+                    loaded=cdp.send("Extensions.loadUnpacked",{"path":str(EXT)})
+                except Exception as exc:
+                    if "Method not available" in str(exc) or "wasn't found" in str(exc):
+                        print("Çalıştırılamadı: Tarayıcı uzantı yükleme komutunu sunmuyor.")
+                        raise SystemExit(77) from exc
+                    raise
                 assert loaded["id"]==ORIGIN,loaded
             page=context.new_page();page.goto("http://127.0.0.1:"+str(server.server_port))
             page.get_by_role("button",name="Oynat").click()

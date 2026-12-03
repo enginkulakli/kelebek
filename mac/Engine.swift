@@ -18,6 +18,8 @@ func logFailure(_ component:String,_ error:Error) {
 }
 func logDetail(_ component:String,_ detail:String){
     let sanitized=detail.replacingOccurrences(of:#"https?://[^\s\"'<>]+"#,with:"[adres]",options:.regularExpression)
+        .replacingOccurrences(of:#"(?im)^.*(?:authorization|cookie|set-cookie)\s*[:=].*$"#,with:"[gizli başlık]",options:.regularExpression)
+        .replacingOccurrences(of:#"(?i)[?&][^\s\"'<>]+"#,with:"[parametre]",options:.regularExpression)
     let log=support.appendingPathComponent("kelebek.log")
     let line="\(Date().ISO8601Format()) [\(component)] \(sanitized.prefix(3000))\n"
     try? mkdir(support)
@@ -67,6 +69,7 @@ func extractorFailure(_ detail:String)->Problem {
     if s.contains("drm protected") || s.contains("drm-protected"){return Problem("Video DRM ile korunuyor.")}
     if s.contains("not a bot") || s.contains("not a robot"){return Problem("YouTube otomatik erişim doğrulaması istiyor.")}
     if s.contains("failed to load python") || s.contains("library load disallowed"){return Problem("macOS paket içindeki Python motorunu yükleyemedi. Ayrıntılar kelebek.log dosyasında.")}
+    if s.contains("http error 404") || s.contains("404: not found"){return Problem("Medya sunucusu kaynağı bulamadı (HTTP 404).")}
     if s.contains("410: gone") || s.contains("http error 410"){return Problem("Medya bağlantısının süresi dolmuş. Sayfayı yenileyip tekrar deneyin.")}
     if s.contains("sign in") || s.contains("login") || s.contains("cookies") || s.contains("private video") || s.contains("403"){return Problem("Site erişimi reddetti veya oturum istiyor. Kelebek tarayıcı çerezlerini otomatik kullanmaz.")}
     if s.contains("javascript runtime") || s.contains("challenge solving"){return Problem("YouTube çözümlemesi için JavaScript doğrulaması tamamlanamadı.")}
@@ -121,12 +124,26 @@ let common=["--ignore-config","--no-cache-dir","--no-playlist","--socket-timeout
     + (toolPath("deno").map{["--js-runtimes","deno:"+$0]} ?? [])
 func direct(_ u:URL)->Bool {["mp4","webm"].contains(u.pathExtension.lowercased())}
 func validID(_ s:String)->Bool {s.range(of:#"\A[A-Za-z0-9_.-]{1,100}(\+[A-Za-z0-9_.-]{1,100})?\z"#,options:.regularExpression) != nil}
-struct Info {let title:String;let formats:[Format];let thumbnail:String?}
+struct Info {let title:String;let formats:[Format];let thumbnail:String?;var sources:[String]=[]}
 func probe(_ u:URL)throws ->Info {
     if direct(u){return Info(title:u.deletingPathExtension().lastPathComponent,formats:[Format(id:"best",label:"Otomatik (En iyi kalite)")],thumbnail:nil)}
     let data=try run(try engine(),common+["--dump-single-json","--",u.absoluteString],extractor:true)
     guard let item=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw Problem("Çıkarıcı geçerli video bilgisi döndürmedi.")}
     guard item["has_drm"] as? Bool != true else{throw Problem("Video DRM ile korunuyor.")}
+    if let entries=item["entries"] as? [Any] {
+        var sources=[String]()
+        for case let entry as [String:Any] in entries where entry["has_drm"] as? Bool != true {
+            let webpage=entry["webpage_url"] as? String
+            let standalone=entry["requested_formats"] == nil && entry["acodec"] as? String != "none" && entry["vcodec"] as? String != "none"
+            let candidate=(webpage != nil && webpage != u.absoluteString) ? webpage : (standalone ? entry["url"] as? String : nil)
+            if let candidate=candidate,candidate != u.absoluteString,(try? checked(candidate)) != nil,!sources.contains(candidate) {
+                sources.append(candidate)
+                if sources.count==8 {break}
+            }
+        }
+        guard !sources.isEmpty else{throw Problem("Sayfa bir medya listesi döndürdü. Oynatıcıdan bir kaynak seçin.")}
+        return Info(title:"Medya listesi",formats:[],thumbnail:nil,sources:sources)
+    }
     let rows=(item["formats"] as? [[String:Any]] ?? []).filter{($0["has_drm"] as? Bool) != true}
     let audio=rows.last{($0["vcodec"] as? String)=="none" && ($0["acodec"] as? String) != "none"}?["format_id"] as? String
     let merger=ffmpeg()

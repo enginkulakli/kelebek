@@ -322,7 +322,8 @@ struct Panel:View {
         DispatchQueue.global().async{
             let result=Result{try probe(checked(input))}
             DispatchQueue.main.async{busy=false;guard url==input else{return}
-                switch result{case .success(let r):info=r;name=r.title;selected=r.formats.first?.label ?? ""
+                switch result{case .success(let r) where !r.sources.isEmpty:message="Sayfa bir medya listesi döndürdü. Tarayıcıdaki oynatıcıdan bir kaynak seçin."
+                case .success(let r):info=r;name=r.title;selected=r.formats.first?.label ?? ""
                 case .failure(let e):message=(e as? Problem)?.message ?? "Video bilgileri okunamadı."}
             }
         }

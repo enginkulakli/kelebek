@@ -1,3 +1,9 @@
+# Kelebek v0.3.4 · kararlılık çalışması
+
+Uzantının ayarlarında **Medya Tanılama** seçeneğini açıp hatayı tekrarlayın. Oynatıcıdaki hata satırı tarayıcıyı, çerçeveyi, blob/HTML5 türünü, kaynak sayısını, gözlenen biçimleri ve işlemin durduğu aşamayı gösterir. Kuyruğun kabulünden sonraki aktarım hatası masaüstündeki görevde görünür. Tanılama varsayılan olarak kapalıdır.
+
+Bildirilen film sayfasının ilk HTML yanıtında video, source ve iframe bulunmadı. Tarayıcıda oynatıcı açılınca iç içe iki iframe ve oynayan bir blob video görüldü. Bu gözlem yerel motora hangi adresin ulaştığını kanıtlamaz. İndirme başarısı doğrulanana kadar bu dal test amaçlıdır.
+
 # Kelebek v0.3.3
 
 Aynı oynatıcıda birden fazla indirilebilir kaynak bulunduğunda **Video kaynağı** listesinden seçim yapın. Listede kaynağın alan adı, çözümleyicinin döndürdüğü başlık ve varsa çözünürlük gösterilir. Safari’de eşleştirme uyarısı eski karakter kodlaması kullanan sayfalarda da Türkçe görüntülenecek şekilde paketlenir.
