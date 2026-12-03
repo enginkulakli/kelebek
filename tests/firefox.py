@@ -90,6 +90,7 @@ with tempfile.TemporaryDirectory() as folder:
                 driver.execute_script("let frame=document.createElement('iframe');frame.width=640;frame.height=420;frame.src=arguments[0];document.body.append(frame)",frame_path)
                 wait.until(lambda d:d.find_element(By.TAG_NAME,"iframe"))
                 driver.switch_to.frame(driver.find_element(By.TAG_NAME,"iframe"))
+                wait.until(lambda d: d.execute_script("return location.pathname === arguments[0] && document.readyState === 'complete'", frame_path))
             driver.execute_async_script("""
               const done=arguments[0]; (async()=>{
                 await (await fetch('/preview.webm')).blob();
