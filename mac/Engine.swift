@@ -69,6 +69,7 @@ func extractorFailure(_ detail:String)->Problem {
     if s.contains("drm protected") || s.contains("drm-protected"){return Problem("Video DRM ile korunuyor.")}
     if s.contains("not a bot") || s.contains("not a robot"){return Problem("YouTube otomatik erişim doğrulaması istiyor.")}
     if s.contains("failed to load python") || s.contains("library load disallowed"){return Problem("macOS paket içindeki Python motorunu yükleyemedi. Ayrıntılar kelebek.log dosyasında.")}
+    if s.contains("http error 404") || s.contains("404: not found"){return Problem("Medya sunucusu kaynağı bulamadı (HTTP 404).")}
     if s.contains("410: gone") || s.contains("http error 410"){return Problem("Medya bağlantısının süresi dolmuş. Sayfayı yenileyip tekrar deneyin.")}
     if s.contains("sign in") || s.contains("login") || s.contains("cookies") || s.contains("private video") || s.contains("403"){return Problem("Site erişimi reddetti veya oturum istiyor. Kelebek tarayıcı çerezlerini otomatik kullanmaz.")}
     if s.contains("javascript runtime") || s.contains("challenge solving"){return Problem("YouTube çözümlemesi için JavaScript doğrulaması tamamlanamadı.")}

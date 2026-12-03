@@ -112,7 +112,11 @@
         }
         if(!options.length){if(!detected.length && !isAllowlistedUrl(page)){stage='Kaynak keşfi';throw Error('Oynatıcıda medya adresi gözlenmedi. '+(lastError || ''));}throw Error(lastError||'İndirilebilir kaynak doğrulanamadı.');}
         if(options.length===1 && !listReturned){show(options[0].url,options[0].result);return;}
-        note.textContent='Bu oynatıcı için video kaynağını seçin.';
+        note.textContent=listReturned?'Sayfadaki kaynaklardan seçim yapın. Listede fragman veya önizleme bulunabilir.':'Bu oynatıcı için video kaynağını seçin.';
+        if(prefs.diagnostics && lastError){
+          const prompt=note.textContent;
+          failure(prompt+' Aday çözümleme hatası: '+lastError);
+        }
         sourceMenu.replaceChildren(new Option('Kaynak seçin',''),...options.map(({url,result},i)=>{
           const quality=result.formats.find(f=>/^\d+p/.test(f.label))?.label;
           const label=[new URL(url).hostname,result.title,quality].filter(Boolean).join(' · ');

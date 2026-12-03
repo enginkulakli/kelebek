@@ -49,6 +49,7 @@ def diagnostic(exc):
     s=detail.lower()
     for phrases, message in [
         (("drm protected","drm-protected"),"Video DRM ile korunuyor."),
+        (("http error 404","404: not found"),"Medya sunucusu kaynağı bulamadı (HTTP 404)."),
         (("not a bot",),"Site otomatik erişim doğrulaması istiyor."),
         (("sign in","login","cookies","private video","403"),"Site erişimi reddetti veya oturum istiyor."),
         (("javascript runtime","challenge solving"),"YouTube JavaScript doğrulaması tamamlanamadı."),
