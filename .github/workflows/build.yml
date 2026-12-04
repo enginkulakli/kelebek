@@ -1,5 +1,8 @@
 name: Kelebek paketleri
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches-ignore: [fix/v0.3.6-hls-root-cause]
+  workflow_dispatch:
 env:
   PYTHONUTF8: "1"
 permissions:

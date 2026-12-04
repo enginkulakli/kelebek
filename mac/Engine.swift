@@ -18,7 +18,7 @@ func logFailure(_ component:String,_ error:Error) {
     logDetail(component, "\(e.domain) (\(e.code)): \(e.localizedDescription)")
 }
 func logDetail(_ component:String,_ detail:String){
-    let sanitized=["404","403","410","DRM","unsupported","timeout","ffmpeg","format"].first{detail.lowercased().contains($0.lowercased())} ?? "işlem"
+    let sanitized=["404","403","401","410","DRM","unsupported","timeout","ffmpeg","format"].first{detail.lowercased().contains($0.lowercased())} ?? "işlem"
     let safeComponent=component.contains("/") ? URL(fileURLWithPath:component).lastPathComponent:component
     let log=support.appendingPathComponent("kelebek.log")
     let line="\(Date().ISO8601Format()) [\(safeComponent)] \(sanitized)\n"
@@ -69,6 +69,7 @@ func extractorFailure(_ detail:String)->Problem {
     if s.contains("drm protected") || s.contains("drm-protected"){return Problem("Video DRM ile korunuyor.", reason:"drm")}
     if s.contains("not a bot") || s.contains("not a robot"){return Problem("YouTube otomatik erişim doğrulaması istiyor.")}
     if s.contains("failed to load python") || s.contains("library load disallowed"){return Problem("macOS paket içindeki Python motorunu yükleyemedi. Ayrıntılar kelebek.log dosyasında.")}
+    if s.contains("http error 401") || s.contains("401: unauthorized"){return Problem("Medya sunucusu bu istek için kimlik doğrulaması istiyor (HTTP 401).", reason:"http401")}
     if s.contains("http error 404") || s.contains("404: not found"){return Problem("Medya sunucusu kaynağı bulamadı (HTTP 404).", reason:"http404")}
     if s.contains("410: gone") || s.contains("http error 410"){return Problem("Medya bağlantısının süresi dolmuş. Sayfayı yenileyip tekrar deneyin.", reason:"http410")}
     if s.contains("sign in") || s.contains("login") || s.contains("cookies") || s.contains("private video") || s.contains("403"){return Problem("Site erişimi reddetti veya oturum istiyor. Kelebek tarayıcı çerezlerini otomatik kullanmaz.")}
@@ -79,30 +80,64 @@ func extractorFailure(_ detail:String)->Problem {
     if ["requested format is not available","no video formats","no formats found"].contains(where:s.contains){return Problem("Seçilen format kaynakta kullanılamıyor. Kaliteleri yeniden getirin.", reason:"format")}
     return Problem("Video çözümlenemedi veya artık erişilebilir değil. Ayrıntılar kelebek.log dosyasında.")
 }
-func run(_ path:String,_ args:[String],extractor:Bool=false,trace:MediaTrace?=nil) throws -> Data {
+// Volatile only: old jobs and the saved queue never contain header values.
+final class SafariRequestContext: NSObject {
+    static let jobs: NSCache<NSUUID, SafariRequestContext> = {
+        let cache=NSCache<NSUUID, SafariRequestContext>()
+        cache.countLimit=64
+        return cache
+    }()
+    let source:URL
+    let referer:URL
+    private let expires=Date().addingTimeInterval(30*60)
+
+    init?(source:URL, value:String?) {
+        guard source.pathExtension.lowercased()=="m3u8", let value, value==value.trimmingCharacters(in:.whitespacesAndNewlines),
+              !value.contains(where:{$0.isNewline}), let ref=try? checked(value), ref.query==nil, ref.fragment==nil,
+              let scheme=source.scheme?.lowercased(), scheme==ref.scheme?.lowercased(),
+              source.host?.lowercased()==ref.host?.lowercased() else{return nil}
+        let standard=scheme=="https" ? 443:80
+        guard (source.port ?? standard)==(ref.port ?? standard) else{return nil}
+        self.source=source;self.referer=ref
+    }
+    func configure(_ process:Process, for url:URL) {
+        guard url==source, expires>Date() else{return}
+        var env=process.environment ?? ProcessInfo.processInfo.environment
+        env["KELEBEK_HLS_SOURCE"]=source.absoluteString;env["KELEBEK_HLS_REFERER"]=referer.absoluteString
+        process.environment=env
+    }
+}
+private final class ProcessDiagnostics: @unchecked Sendable {
+    var text = ""
+}
+func run(_ path:String,_ args:[String],extractor:Bool=false,trace:MediaTrace?=nil,context:SafariRequestContext?=nil) throws -> Data {
     let p=Process(), pipe=Pipe()
     p.executableURL=URL(fileURLWithPath:path); p.arguments=args; p.standardOutput=pipe
-    let errorURL=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    guard fm.createFile(atPath:errorURL.path,contents:nil,attributes:[.posixPermissions:0o600]) else{throw Problem("İşlem günlüğü açılamadı.")}
-    defer{try? fm.removeItem(at:errorURL)}
-    let stderr=try FileHandle(forWritingTo:errorURL);defer{try? stderr.close()}
+    let errors=Pipe(), diagnostic=ProcessDiagnostics()
     if let trace=trace{trace.configure(p)}
-    p.standardError=stderr
+    if let context{context.configure(p,for:context.source)}
+    p.standardError=errors
     let started=Date()
     do {try p.run()} catch {logFailure(path,error);throw Problem("Yardımcı işlem başlatılamadı: "+p.executableURL!.lastPathComponent)}
+    // Drain both pipes concurrently. Extractor stderr can include sensitive URLs.
+    let readErrors=DispatchWorkItem {
+        diagnostic.text=String(decoding:errors.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self)
+    }
+    DispatchQueue.global(qos:.utility).async(execute:readErrors)
     let data=pipe.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
+    readErrors.wait()
     trace?.add("yt-dlp",p.terminationStatus==0 ? "ok":"fail",["durationMs":Int(-started.timeIntervalSinceNow*1000),"exit":Int(p.terminationStatus)])
     if p.terminationStatus != 0 {
-        let detail=(try? String(contentsOf:errorURL,encoding:.utf8)) ?? ""
+        let detail=diagnostic.text
         logDetail(path,"Çıkış: \(p.terminationStatus), neden: \(p.terminationReason.rawValue)")
         if p.terminationReason == .uncaughtSignal {throw Problem("İndirme motoru sistem tarafından sonlandırıldı.")}
         if extractor{throw extractorFailure(detail)}
         if !detail.isEmpty{logDetail(URL(fileURLWithPath:path).lastPathComponent,detail)}
         throw Problem("Kaynağa erişilemedi. Ağ veya kaynak yanıtını kontrol edin.")
     }
-    if extractor,let warnings=try? String(contentsOf:errorURL,encoding:.utf8),!warnings.isEmpty {
-        logDetail("yt-dlp",warnings)
+    if extractor,!diagnostic.text.isEmpty {
+        logDetail("yt-dlp",diagnostic.text)
     }
     return data
 }
@@ -128,17 +163,17 @@ let common=["--ignore-config","--no-cache-dir","--no-playlist","--socket-timeout
 func direct(_ u:URL)->Bool {["mp4","webm"].contains(u.pathExtension.lowercased())}
 func validID(_ s:String)->Bool {s.range(of:#"\A[A-Za-z0-9_.-]{1,100}(\+[A-Za-z0-9_.-]{1,100})?\z"#,options:.regularExpression) != nil}
 struct Info {let title:String;let formats:[Format];let thumbnail:String?;var sources:[String]=[]}
-func probe(_ u:URL,operation:String?=nil,events:[[String:Any]] = [])throws ->Info {
+func probe(_ u:URL,operation:String?=nil,events:[[String:Any]] = [],context:SafariRequestContext?=nil)throws ->Info {
     let trace=MediaTrace(operation,u.absoluteString)
     trace?.events=Array(events.prefix(72));trace?.add("probe","start")
-    do {let result=try probeSource(u,trace);trace?.finish("probe");return result}
+    do {let result=try probeSource(u,trace,context);trace?.finish("probe");return result}
     catch {trace?.finish("probe",error);throw error}
 }
-private func probeSource(_ u:URL,_ trace:MediaTrace?)throws ->Info {
+private func probeSource(_ u:URL,_ trace:MediaTrace?,_ context:SafariRequestContext?)throws ->Info {
     if direct(u){return Info(title:u.deletingPathExtension().lastPathComponent,formats:[Format(id:"best",label:"Otomatik (En iyi kalite)")],thumbnail:nil)}
     trace?.add("yt-dlp","start")
     let data:Data
-    do {data=try run(try engine(),common+["--dump-single-json","--",u.absoluteString],extractor:true,trace:trace)}
+    do {data=try run(try engine(),common+["--dump-single-json","--",u.absoluteString],extractor:true,trace:trace,context:context)}
     catch {trace?.add("yt-dlp","fail");throw error}
     guard let item=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw Problem("Çıkarıcı geçerli video bilgisi döndürmedi.")}
     trace?.add("yt-dlp","ok",["extractor":item["extractor_key"] as? String ?? "other"])
@@ -277,11 +312,11 @@ private func validator(_ h:[String:String])->String? {
     if let e=h["etag"],e.hasPrefix("\""){return e}
     return h["last-modified"]
 }
-private func checkExtractorResume(_ work:URL, _ url:URL, _ format:String)throws {
+private func checkExtractorResume(_ work:URL, _ url:URL, _ format:String,_ context:SafariRequestContext?)throws {
     let files=try fm.contentsOfDirectory(at:work,includingPropertiesForKeys:nil)
     let partials=files.filter{$0.pathExtension=="part"}
     guard !partials.isEmpty,!files.contains(where:{$0.pathExtension=="ytdl"}) else{return}
-    let data=try run(try engine(),common+["-J","-f",format,"--",url.absoluteString])
+    let data=try run(try engine(),common+["-J","-f",format,"--",url.absoluteString],context:context)
     guard let info=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw Problem("Kaynak doğrulanamadı.")}
     let formats=info["requested_formats"] as? [[String:Any]] ?? [info]
     for part in partials {
@@ -391,13 +426,15 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
         }
         output=try publish(tmp,u.pathExtension.lowercased())
     } else {
-        try checkExtractorResume(work,u,job.format)
+        let context=SafariRequestContext.jobs.object(forKey:job.id as NSUUID)
+        try checkExtractorResume(work,u,job.format,context?.source==u ? context:nil)
         try control.check()
         let p=Process(),pipe=Pipe()
         p.executableURL=URL(fileURLWithPath:try engine())
         let started=Date();trace?.add("yt-dlp","start")
         let args=common+["-f",job.format,"--newline","--no-color","--progress","--progress-template","download:K|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s","--concurrent-fragments","4","--print","after_move:KELEBEK_PATH:%(filepath)s","-P",work.path,"-o","video.%(ext)s"]
         trace?.configure(p)
+        context?.configure(p,for:u)
         p.arguments=args+["--",u.absoluteString];p.standardOutput=pipe;p.standardError=pipe;p.standardInput=lease.file;try control.start(p)
         var buffer=Data()
         var diagnostic=""

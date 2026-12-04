@@ -35,3 +35,16 @@ with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(('127.0.0.1',0),Mi
     t.dispatch(target,{'action':'clear'});assert not t.list_ops(target)
     srv.shutdown()
 print('DIAGNOSTICS_404_ZIP_PRIVACY_OK')
+
+with tempfile.TemporaryDirectory() as tmp:
+    root=pathlib.Path(tmp);op=str(uuid.uuid4());t.toggle(root,True)
+    url='https://fixture.invalid/master.m3u8?secret=private'
+    t.record(root,op,[dict(stage='manifest',result='seen',observer='browser',url=url,http=200,requestVerb='GET',hasReferer=True),
+                      dict(stage='manifest',result='fail',observer='engine',url=url,candidateUrl=url,http=404,requestVerb='GET',hasReferer=False,requestStage='entryManifest')])
+    t.report(root,op,root/'test.zip')
+    with zipfile.ZipFile(root/'test.zip') as archive:
+        summary=archive.read('summary.txt').decode()
+        assert 'Aynı URL · tarayıcı GET · 200 · Referer var' in summary
+        assert 'motor (adaptör öncesi; gönderim doğrulanmadı) GET · 404 · Referer görünen başlıklarda yok' in summary
+        assert all(b'private' not in archive.read(name) for name in archive.namelist())
+    print('BROWSER_ENGINE_REPORT_OK')

@@ -29,6 +29,7 @@
     const epoch=visibilityEpoch;
     void relay('overlay-read').then(s=>{if(epoch===visibilityEpoch && s?.dismissed)setVisibility(true);});
   }
+  void chrome.runtime.sendMessage({action:'trace-state'}).catch(()=>{});
   let playerCounter=0;
   const players = new Map();
   const protectedVideos = new WeakSet();
@@ -128,7 +129,7 @@
           const seen=new Set();
           mark('discovery','ok',{count:detected.length});
           for(const x of detected){
-            mark('discovery',seen.has(x.url)?'duplicate':'seen',{url:x.url,method:x.method || 'html',parent:x.parent,media:mediaKind(x.url,x.type)||'unknown',http:x.http,afterPlayMs:Math.round((x.at || Date.now()/1000)*1000-played)});
+            mark('discovery',seen.has(x.url)?'duplicate':'seen',{url:x.url,method:x.method || 'html',parent:x.parent,media:mediaKind(x.url,x.type)||'unknown',observer:'browser',requestVerb:x.requestVerb,hasReferer:x.hasReferer,hasOrigin:x.hasOrigin,hasUserAgent:x.hasUserAgent,http:x.http,afterPlayMs:Math.round((x.at || Date.now()/1000)*1000-played)});
             if(!candidates.has(x.url))mark('selection','excluded',{url:x.url,method:'manifest'});
             seen.add(x.url);
           }

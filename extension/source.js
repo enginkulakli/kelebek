@@ -142,32 +142,83 @@ function frameResources() {
     .map(e=>({url:e.name,type:e.contentType || '',at:(performance.timeOrigin+e.startTime)/1000,http:e.responseStatus||undefined,method:'timing'}));
 }
 
-function observeMedia(api){
+function observeMedia(api, safariDiagnostics=false){
   const frames=new Map(), watching=new Set(), responses=new Map();
   const key=(tab,frame)=>tab+':'+frame;
+  const pending=new Map(), contexts=new Map(), usable=new Map();
+  // Read only these names, never copy header values into the trace.
+  try { api.webRequest?.onBeforeSendHeaders?.addListener(d=>{
+    const id=key(d.tabId,d.frameId);
+    if(!d.requestHeaders)return;
+    if(safariDiagnostics && d.tabId>=0 && d.method==='GET' && mediaKind(d.url)==='HLS'){
+      const url=parseHttpUrl(d.url);
+      const value=d.requestHeaders.find(h=>h.name.toLowerCase()==='referer')?.value;
+      const ref=parseHttpUrl(value);
+      let decision='ready';
+      if(value==null)decision='headerNotVisible';
+      else if(!ref || ref.username || ref.password || ref.search || ref.hash)decision='unsafeReferer';
+      else if(ref.origin!==url.origin)decision='crossOrigin';
+      else if(d.requestHeaders.some(h=>/^(cookie|authorization)$/i.test(h.name)))decision='credentialedRequest';
+      contexts.set(d.requestId,{id,url:d.url,hasReferer:value!=null,decision,
+        value:decision==='ready'?value:undefined,at:Date.now()});
+      if(contexts.size>64)contexts.delete(contexts.keys().next().value);
+    }
+    if(!watching.has(id))return;
+    const names=new Set(d.requestHeaders.map(h=>h.name.toLowerCase()));
+    pending.set(d.requestId,{id,hasReferer:names.has('referer'),hasOrigin:names.has('origin'),hasUserAgent:names.has('user-agent')});
+    if(safariDiagnostics)pending.get(d.requestId).hasCookie=names.has('cookie');
+    if(pending.size>256)pending.delete(pending.keys().next().value);
+  },{urls:['http://*/*','https://*/*']},['requestHeaders']); } catch { /* Some Safari versions expose responses only. */ }
   api.webRequest?.onHeadersReceived.addListener(d=>{
     const id=key(d.tabId,d.frameId);
-    if (d.type==='main_frame' || d.type==='sub_frame'){frames.delete(id);responses.delete(id);watching.delete(id);}
+    if (d.type==='main_frame' || d.type==='sub_frame'){frames.delete(id);responses.delete(id);watching.delete(id);usable.delete(id);}
+    const observed=contexts.get(d.requestId);contexts.delete(d.requestId);
+    if(observed?.id===id && observed.url===d.url && d.statusCode>=200 && d.statusCode<300){
+      const prior=usable.get(id)||[];usable.delete(id);usable.set(id,[observed,...prior.filter(x=>x.url!==d.url)].slice(0,4));
+      if(usable.size>64)usable.delete(usable.keys().next().value);
+    }
+    const saved=pending.get(d.requestId);pending.delete(d.requestId);
+    const context=watching.has(id)?{observer:'browser',requestVerb:d.method}: {};
+    if(saved?.id===id && watching.has(id)){
+      for(const k of ['hasReferer','hasOrigin','hasUserAgent'])context[k]=saved[k];
+      if(safariDiagnostics)context.hasCookie=saved.hasCookie;
+    }
     const type=d.responseHeaders?.find(h=>h.name.toLowerCase()==='content-type')?.value || '';
     const kind=mediaKind(d.url,type);
     const segment=/\.(ts|m4s|cmfv|cmfa)$/i.test(parseHttpUrl(d.url)?.pathname || '');
-    if(watching.has(id) && (segment || kind || d.type==='media') && d.statusCode>=300){
-      const stage=d.statusCode<400?'redirect':segment?'segment':['HLS','DASH'].includes(kind)?'manifest':'http';
-      responses.set(id,[...(responses.get(id)||[]),{stage,result:d.statusCode<400?'seen':'fail',url:d.url,http:d.statusCode,media:kind || 'unknown',at:Date.now()/1000}].slice(-24));
+    if(watching.has(id) && (segment || kind || d.type==='media') && d.statusCode>=200){
+      const stage=d.statusCode>=300 && d.statusCode<400?'redirect':segment?'segment':['HLS','DASH'].includes(kind)?'manifest':'http';
+      responses.set(id,[...(responses.get(id)||[]),{...context,stage,result:d.statusCode<400?'seen':'fail',url:d.url,http:d.statusCode,media:kind || 'unknown',at:Date.now()/1000}].slice(-24));
     }
     if (d.tabId<0 || d.statusCode<200 || d.statusCode>=300 || !kind) return;
     const group=kind==='HLS' || kind==='DASH'?'manifests':'files';
     const frame=frames.get(id) || {manifests:[],files:[]};
-    frame[group]=[{url:d.url,type,at:Date.now()/1000,method:"network",http:d.statusCode,documentUrl:d.documentUrl,doc:d.documentId,parent:d.parentFrameId},...frame[group].filter(x=>x.url!==d.url)].slice(0,8);
+    frame[group]=[{...context,url:d.url,type,at:Date.now()/1000,method:"network",http:d.statusCode,documentUrl:d.documentUrl,doc:d.documentId,parent:d.parentFrameId},...frame[group].filter(x=>x.url!==d.url)].slice(0,8);
     frames.set(id,frame);
   },{urls:['http://*/*','https://*/*']},['responseHeaders']);
+  api.webRequest?.onBeforeRedirect?.addListener(d=>{
+    const id=key(d.tabId,d.frameId);
+    if(!watching.has(id))return;
+    const hit=(responses.get(id)||[]).slice().reverse().find(e=>e.stage==='redirect' && e.url===d.url && e.http===d.statusCode && !e.finalUrl);
+    if(hit && parseHttpUrl(d.redirectUrl))hit.finalUrl=d.redirectUrl;
+  },{urls:['http://*/*','https://*/*']});
   api.tabs?.onRemoved?.addListener(tab=>{
-    for(const cache of [frames,watching,responses]) for(const id of cache.keys()) if(id.startsWith(tab+':')) cache.delete(id);
+    for(const cache of [frames,watching,responses,usable]) for(const id of cache.keys()) if(id.startsWith(tab+':')) cache.delete(id);
   });
   const sources=sender=>{
     const frame=frames.get(key(sender.tab.id,sender.frameId));
     return frame?[...frame.manifests,...frame.files].filter(x=>(!x.doc || !sender.documentId || x.doc===sender.documentId) && (!x.documentUrl || !sender.url || x.documentUrl.split('#')[0]===sender.url.split('#')[0])):[];
   };
+  sources.refererDecision=(sender,url)=>{
+    if(mediaKind(url)!=='HLS')return {decision:'notHLS'};
+    if(!sources(sender).some(candidate=>candidate.url===url))return {decision:'noMatchingFrameRequest'};
+    const entry=usable.get(key(sender.tab.id,sender.frameId))?.find(x=>x.url===url);
+    if(!entry)return {decision:'headersNotObserved'};
+    const {hasReferer,decision,value}=entry;
+    if(Date.now()-entry.at>=120000)return {hasReferer,decision:'observationExpired'};
+    return {hasReferer,decision,value};
+  };
+  sources.referer=(sender,url)=>sources.refererDecision(sender,url).value;
   sources.watch=(sender,on)=>{
     const id=key(sender.tab.id,sender.frameId);
     if(on)watching.add(id);else{watching.delete(id);responses.delete(id);}
