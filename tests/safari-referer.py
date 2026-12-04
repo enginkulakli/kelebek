@@ -98,7 +98,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 self.send_header('Location', f'http://127.0.0.1:{other.server_port}/external.m3u8')
                 self.end_headers()
                 return
-            if not has_referer:
+            if not has_referer or (name == 'entry.m3u8' and self.headers.get('User-Agent') != ua):
                 self.send_error(401)
                 return
             body = master if name == 'entry.m3u8' else (root/name).read_bytes()
@@ -126,7 +126,7 @@ with tempfile.TemporaryDirectory() as tmp:
             return json.loads(result)
 
         control(action='toggle', on=True)
-        result = subprocess.run(['build/safari-referer', url, referer, dest], env=env, timeout=50, capture_output=True)
+        result = subprocess.run(['build/safari-referer', url, referer, dest, ua], env=env, timeout=50, capture_output=True)
         assert result.returncode == 0, 'Yerel Safari köprü/kuyruk testi başarısız.'
         assert observed[0] == ('entry.m3u8', False)
         assert all((name, True) in observed for name in ('entry.m3u8', 'child.m3u8', 'child0.ts'))
