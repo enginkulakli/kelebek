@@ -10,12 +10,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import Request, urlopen
 import uuid
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'windows'))
+engine_modules = str(Path(__file__).resolve().parents[1] / 'windows')
+sys.path.insert(0, engine_modules)
 import keltrace
+
+# CI installs imageio-ffmpeg in the test Python on PATH, while this script
+# runs with the runtime Python that provides the packaged yt-dlp dependencies.
+fixture_ffmpeg = subprocess.check_output(
+    ['python', '-c', 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())'],
+    text=True,
+).strip()
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi',
+    subprocess.run([fixture_ffmpeg, '-loglevel', 'error', '-f', 'lavfi',
                     '-i', 'color=s=320x240:d=2', '-c:v', 'libx264', '-f', 'hls',
                     str(root / 'child.m3u8')], check=True)
     child = (root / 'child.m3u8').read_bytes()
@@ -69,6 +77,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert response.status == 200
             env = dict(os.environ, KELEBEK_TRACE_ROOT=str(diag), KELEBEK_TRACE_OP=op,
                        KELEBEK_TRACE_CANDIDATE=url)
+            env['PYTHONPATH'] = os.pathsep.join(filter(None, (engine_modules, env.get('PYTHONPATH'))))
             result = subprocess.run([sys.executable, 'scripts/engine-entry.py', '--ignore-config',
                                      '--downloader', 'm3u8:native', '--retries', '0', '--fragment-retries', '0',
                                      '--abort-on-unavailable-fragments', '--no-cache-dir', *args, '--', url],
@@ -104,6 +113,8 @@ with tempfile.TemporaryDirectory() as tmp:
         output = root / 'valid.mkv'
         result, _ = run('valid', '--remux-video', 'mkv', '-o', str(root / 'valid.%(ext)s'))
         assert result.returncode == 0, result.stderr
-        subprocess.run(['ffmpeg', '-v', 'error', '-i', str(output), '-f', 'null', '-'], check=True)
+        # The packaged build has the MPEG-4 encoder but omits wrapped_avframe.
+        subprocess.run(['ffmpeg', '-v', 'error', '-xerror', '-i', str(output),
+                        '-map', '0:v:0', '-c:v', 'mpeg4', '-f', 'null', '-'], check=True)
         print('valid MKV decoded')
         server.shutdown()
