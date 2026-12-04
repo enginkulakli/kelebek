@@ -45,6 +45,6 @@ with tempfile.TemporaryDirectory() as tmp:
     with zipfile.ZipFile(root/'test.zip') as archive:
         summary=archive.read('summary.txt').decode()
         assert 'Aynı URL · tarayıcı GET · 200 · Referer var' in summary
-        assert 'motor GET · 404 · Referer görünen başlıklarda yok' in summary
+        assert 'motor (adaptör öncesi; gönderim doğrulanmadı) GET · 404 · Referer görünen başlıklarda yok' in summary
         assert all(b'private' not in archive.read(name) for name in archive.namelist())
     print('BROWSER_ENGINE_REPORT_OK')

@@ -83,9 +83,16 @@ with tempfile.TemporaryDirectory() as tmp:
                                ('redirect', 'entryManifest')]:
             result, rows = run(mode, '-o', str(root / (mode + '.mp4')))
             assert result.returncode != 0, mode
-            hit = next((r for r in rows if r.get('http') == 404), None)
+            hit = next((r for r in rows if r.get('http') == 404 and r.get('observer') == 'engine'), None)
             assert hit and hit.get('requestStage') == expected, (mode, rows)
+            transport = [r for r in rows if r.get('observer') == 'engineTransport']
+            real_404 = next(r for r in transport if r['http'] == 404)
+            assert real_404['requestStage'] == expected
+            assert real_404['requestVerb'] == 'GET' and real_404['hasUserAgent']
+            assert not real_404['hasCookie'] and not real_404['hasOrigin']
             if mode == 'redirect':
+                hop = next(r for r in transport if r['http'] == 302)
+                assert hop['stage'] == 'redirect' and hop['finalSource'] == real_404['source']
                 assert requests[:2] == [('GET', '/redirect/entry.m3u8?secret=a%2Fb&second=2', None),
                                         ('GET', '/missing/entry.m3u8?redirect=a%2Fb', None)]
                 assert hit.get('finalSource') and hit['finalSource'] != hit['source'], hit

@@ -22,7 +22,7 @@ REASONS = "http404 http403 http410 http401 network drm unsupported format pairin
 LABELS = dict(discovery="Kaynak keşfi", selection="Kaynak seçimi", bridge="Masaüstü bağlantısı",
               queue="Kuyruk", probe="Kaynak çözümleme", download="İndirme", manifest="Manifest",
               segment="Medya parçası", redirect="Yönlendirme", ffmpeg="FFmpeg", http="HTTP")
-ENUMS = dict(observer=["browser","engine"],stage=STAGES, result=RESULTS, method=METHODS, reason=REASONS,
+ENUMS = dict(observer=["browser","engine","engineTransport"],stage=STAGES, result=RESULTS, method=METHODS, reason=REASONS,
              browser=["Safari","Chrome","Edge","Firefox","Desktop"], media=["HLS","DASH","MP4","WebM","unknown"],
              requestStage=["entryManifest","childPlaylist","segment"], requestVerb=["GET","HEAD","POST"],player=["HTML5","blob"], extractor=["Youtube","Generic","HTML5MediaEmbed","Vimeo","TikTok","Twitter","Instagram","Facebook","other"])
 RESULT_LABELS=dict(seen="gözlendi",duplicate="tekrar görüldü",excluded="elendi",selected="seçildi",sent="gönderildi",accepted="kabul edildi",start="başladı",ok="başarılı",fail="hata",paused="duraklatıldı")
@@ -51,7 +51,7 @@ def clean(event):
         if type(v) is int and -1<=v<=2147483647:out[k]=v
     for k in ('source','candidate','finalSource','page','parentPage'):
         if re.fullmatch('[0-9a-f]{20}',str(event.get(k,''))):out[k]=event[k]
-    for k in ('hasReferer','hasOrigin','hasUserAgent'):
+    for k in ('hasReferer','hasOrigin','hasUserAgent','hasCookie'):
         if type(event.get(k)) is bool:out[k]=event[k]
     for k in ('browserVersion',):
         if re.fullmatch(r'[0-9]{1,4}(?:\.[0-9]{1,5}){0,3}',str(event.get(k,''))):out[k]=event[k]
@@ -144,23 +144,24 @@ def report(root,op,target,media=None):
     summary=f"İşlem {op}\n{len(rows)} olay kaydedildi.\nSon gözlem: {describe(rows[-1])}\n"+'\n'.join(errors)
     browser={}
     for e in rows:
-        if e.get('observer')=='browser' and e.get('source') and 200<=e.get('http',0)<300:
-            previous=browser.get((e['session'],e['source']),{})
+        if e.get('observer')=='browser' and e.get('source') and 200<=e.get('http',0):
+            previous=browser.get((e['session'],e['source'],e['stage']=='redirect'),{})
             if not previous or e.get('requestVerb') or not previous.get('requestVerb'):
-                browser[e['session'],e['source']]=e
+                browser[e['session'],e['source'],e['stage']=='redirect']=e
     def context(e):
         return ' · '.join([e.get('requestVerb','yöntem bilinmiyor'),str(e.get('http','?'))]+[
             label+' '+('gözlenmedi' if key not in e else 'var' if e[key] else 'görünen başlıklarda yok')
-            for key,label in [('hasReferer','Referer'),('hasOrigin','Origin'),('hasUserAgent','UA')]])
-    summary+='\n\nTarayıcı ve motor karşılaştırması (motor başlıkları ağ adaptöründen önce gözlenir)\n'
+            for key,label in [('hasReferer','Referer'),('hasOrigin','Origin'),('hasUserAgent','UA'),('hasCookie','Cookie')]])
+    summary+='\n\nTarayıcı ve motor karşılaştırması (WebExtension ve urllib HTTP bağlantısı)\n'
     for e in rows:
-        if e.get('observer')!='engine':continue
-        source=e.get('source'); b=browser.get((e['session'],source))
+        if e.get('observer') not in ('engine','engineTransport'):continue
+        source=e.get('source'); b=browser.get((e['session'],source,e['stage']=='redirect'))
+        boundary='motor HTTP bağlantısı' if e['observer']=='engineTransport' else 'motor (adaptör öncesi; gönderim doğrulanmadı)'
         summary+=f"Aday {e.get('candidate','?')} · istek {source} · {e.get('requestStage',e['stage'])} · son adres {e.get('finalSource','ayrı adres gözlenmedi')}\n"
-        summary+=('Aynı URL · tarayıcı '+context(b) if b else 'Bu istek için tarayıcıda başarılı eşleşme gözlenmedi')+' · motor '+context(e)+'\n'
+        summary+=('Aynı URL · tarayıcı '+context(b)  + (' · yönlendirme hedefi '+b['finalSource'] if b.get('finalSource') else '') if b else 'Bu istek için tarayıcıda eşleşme gözlenmedi')+' · '+boundary+' '+context(e)+'\n'
     files={'summary.txt':summary,'events.jsonl':'\n'.join(json.dumps(e,ensure_ascii=False) for e in rows)+'\n',
         'errors.txt':'\n'.join(errors) or 'Hata kaydedilmedi.', 'environment.json':json.dumps(env,ensure_ascii=False,indent=2),
-        'README.txt':'Saatler UTC. Kaynak, sayfa ve üst sayfa kimlikleri yalnızca aynı kayıt oturumu içinde karşılaştırılabilir. HTTP 404 tek başına bağlantının süresinin dolduğunu kanıtlamaz. finalSource, ağ katmanının döndürdüğü anonim son adrestir. HTTP yönlendirme kodları yalnızca gözlendiğinde yazılır. Başlık alanları, yt-dlp ağ adaptöründen önceki istekteki isimleri gösterir. Başlık değerleri kaydedilmez. Raporu paylaşmadan önce içeriğini inceleyebilirsiniz.'}
+        'README.txt':'Saatler UTC. Kaynak, sayfa ve üst sayfa kimlikleri yalnızca aynı kayıt oturumu içinde karşılaştırılabilir. HTTP 404 tek başına bağlantının süresinin dolduğunu kanıtlamaz. finalSource, ağ katmanının döndürdüğü anonim son adrestir. HTTP yönlendirme kodları yalnızca gözlendiğinde yazılır. engineTransport urllib veya urllib3 HTTP bağlantısının oluşturduğu başlıkları ve aldığı yanıtı gösterir. Diğer adaptörler, ağ aracı değişiklikleri ve yanıtsız istekler bu sınırda doğrulanmaz. Safari yalnızca WebExtension API’sinin görünür kıldığı başlıkları raporlar. Başlık değerleri kaydedilmez. Raporu paylaşmadan önce içeriğini inceleyebilirsiniz.'}
     target=Path(target)
     with tempfile.NamedTemporaryFile(dir=target.parent,delete=False) as f:tmp=Path(f.name)
     try:
@@ -214,17 +215,29 @@ class Trace:
             raise
         finally:self.flush()
 
-def observe_request(original,trace,request):
-    """Observe the public downloader HTTP boundary without reading bodies or headers."""
+def safe_record(trace, fields):
+    try:
+        record(trace.root, trace.op, [fields])
+    except (ValueError, OSError, sqlite3.Error):
+        pass
+
+
+def request_stage(url, candidate):
     from urllib.parse import urlsplit
+    path = urlsplit(url).path.lower()
+    if path.endswith(('.m3u8', '.mpd')):
+        return 'manifest', 'entryManifest' if url == candidate else (
+            'childPlaylist' if urlsplit(candidate).path.lower().endswith('.m3u8') and path.endswith('.m3u8') else None)
+    if path.endswith(('.m4s', '.ts', '.cmfv', '.cmfa')):
+        return 'segment', 'segment'
+    return 'http', None
+
+
+def observe_request(original,trace,request):
+    """Observe the downloader before adapter processing."""
     url=getattr(request,'url',request if isinstance(request,str) else '')
-    path=urlsplit(url).path.lower()
-    stage='manifest' if path.endswith(('.m3u8','.mpd')) else 'segment' if path.endswith(('.m4s','.ts','.cmfv','.cmfa')) else 'http'
-    fields=dict(observer="engine",url=url,candidateUrl=trace.url)
-    if stage=='manifest' and trace.url:
-        if url==trace.url:fields['requestStage']='entryManifest'
-        elif urlsplit(trace.url).path.lower().endswith('.m3u8') and path.endswith('.m3u8'):fields['requestStage']='childPlaylist'
-    elif stage=='segment':fields['requestStage']='segment'
+    stage,detail=request_stage(url,trace.url)
+    fields=dict(observer="engine",url=url,candidateUrl=trace.url,requestStage=detail)
     headers=getattr(request,'headers',None)
     if headers is not None:
         names={key.lower() for key in headers}

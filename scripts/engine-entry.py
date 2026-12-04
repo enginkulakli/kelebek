@@ -15,8 +15,15 @@ if __name__ == "__main__":
             from keltrace import Trace,observe_request
             trace=Trace(Path(os.environ["KELEBEK_TRACE_ROOT"]),os.environ["KELEBEK_TRACE_OP"],os.environ.get("KELEBEK_TRACE_CANDIDATE",""))
             if trace.enabled:
+                from httptrace import install_requests_trace, install_urllib_trace, logical_request
+                install_urllib_trace(trace)
+                install_requests_trace(trace)
                 original=yt_dlp.YoutubeDL.urlopen
                 def observed(self,req):
-                    return observe_request(lambda value:original(self,value),trace,req)
+                    token=logical_request.set(getattr(req,"url",req if isinstance(req,str) else None))
+                    try:
+                        return observe_request(lambda value:original(self,value),trace,req)
+                    finally:
+                        logical_request.reset(token)
                 yt_dlp.YoutubeDL.urlopen=observed
         yt_dlp.main()

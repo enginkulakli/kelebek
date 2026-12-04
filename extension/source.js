@@ -142,7 +142,7 @@ function frameResources() {
     .map(e=>({url:e.name,type:e.contentType || '',at:(performance.timeOrigin+e.startTime)/1000,http:e.responseStatus||undefined,method:'timing'}));
 }
 
-function observeMedia(api){
+function observeMedia(api, safariDiagnostics=false){
   const frames=new Map(), watching=new Set(), responses=new Map();
   const key=(tab,frame)=>tab+':'+frame;
   const pending=new Map();
@@ -152,6 +152,7 @@ function observeMedia(api){
     if(!watching.has(id) || !d.requestHeaders)return;
     const names=new Set(d.requestHeaders.map(h=>h.name.toLowerCase()));
     pending.set(d.requestId,{id,hasReferer:names.has('referer'),hasOrigin:names.has('origin'),hasUserAgent:names.has('user-agent')});
+    if(safariDiagnostics)pending.get(d.requestId).hasCookie=names.has('cookie');
     if(pending.size>256)pending.delete(pending.keys().next().value);
   },{urls:['http://*/*','https://*/*']},['requestHeaders']); } catch { /* Some Safari versions expose responses only. */ }
   api.webRequest?.onHeadersReceived.addListener(d=>{
@@ -161,6 +162,7 @@ function observeMedia(api){
     const context=watching.has(id)?{observer:'browser',requestVerb:d.method}: {};
     if(saved?.id===id && watching.has(id)){
       for(const k of ['hasReferer','hasOrigin','hasUserAgent'])context[k]=saved[k];
+      if(safariDiagnostics)context.hasCookie=saved.hasCookie;
     }
     const type=d.responseHeaders?.find(h=>h.name.toLowerCase()==='content-type')?.value || '';
     const kind=mediaKind(d.url,type);
