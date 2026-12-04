@@ -88,3 +88,14 @@ const hidden=safari.refererDecision(sender,media.url);
 assert.equal(hidden.decision,'headerNotVisible');assert.equal(hidden.value,'https://embed.example/watch');
 assert.equal(safari.refererDecision({...sender,frameId:3},media.url).decision,'noMatchingFrameRequest');
 assert.equal(safari.refererDecision({...sender,frameId:3},media.url).value,undefined);
+
+const mp4={...media,requestId:'mp4',url:'https://cdn.example/movie.mp4',statusCode:206};
+captureRequest({...mp4,requestHeaders:[{name:'Referer',value:sender.url},
+  {name:'User-Agent',value:'Fixture Safari'}, {name:'Cookie',value:'cookie-secret'},
+  {name:'Authorization',value:'authorization-secret'}]});
+captureResponse(mp4);
+const direct=safari.refererDecision(sender,mp4.url);
+assert.equal(direct.value,'https://embed.example/');
+assert.equal(direct.userAgent,'Fixture Safari');
+assert(!JSON.stringify(direct).includes('secret'));
+assert.equal(safari.refererDecision({...sender,documentId:'previous'},mp4.url).userAgent,undefined);

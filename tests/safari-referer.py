@@ -17,6 +17,10 @@ with tempfile.TemporaryDirectory() as tmp:
     dest.mkdir()
     subprocess.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'color=s=320x240:d=2',
                     '-c:v', 'libx264', '-f', 'hls', str(root/'child.m3u8')], check=True)
+    subprocess.run([ffmpeg, '-v', 'error', '-i', str(root/'child.m3u8'), '-c', 'copy',
+                    str(root/'movie.mp4')], check=True)
+    media_requests = []
+    ua = 'Kelebek Safari fixture'
     master = b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=250000\nchild.m3u8\n'
     observed = []
     unrelated = []
@@ -74,6 +78,19 @@ with tempfile.TemporaryDirectory() as tmp:
 
         def do_GET(self):
             name = urlsplit(self.path).path.lstrip('/')
+            if name == 'movie.mp4':
+                media_requests.append((self.headers.get('Referer'), self.headers.get('User-Agent'),
+                                       self.headers.get('Cookie'), self.headers.get('Authorization')))
+                if media_requests[-1][:2] != (origin + '/', ua):
+                    self.send_error(403)
+                    return
+                body = (root / name).read_bytes()
+                self.send_response(200)
+                self.send_header('Content-Type', 'video/mp4')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             has_referer = self.headers.get('Referer') == referer
             observed.append((name, has_referer))
             if name == 'redirect.m3u8':
@@ -143,6 +160,14 @@ with tempfile.TemporaryDirectory() as tmp:
         assert b'private-iframe-path' not in (root/'Library/Application Support/Kelebek/indirilenler.json').read_bytes()
         assert b'secret-query' not in (root/'Library/Application Support/Kelebek/indirilenler.json').read_bytes()
         print('SAFARI_HANDLER_HLS_401_200_SEGMENT_MKV_AND_CROSS_CDN_OK')
+        direct_dest = root / 'direct-out'
+        direct_dest.mkdir()
+        subprocess.run(['build/safari-referer', origin + '/movie.mp4', referer, direct_dest, ua],
+                       env=env, timeout=50, check=True, capture_output=True)
+        assert media_requests == [(origin + '/', ua, None, None)]
+        subprocess.run([ffmpeg, '-v', 'error', '-i', next(direct_dest.glob('*.mkv')), '-f', 'null', '-'], check=True)
+        assert ua.encode() not in (root/'Library/Application Support/Kelebek/indirilenler.json').read_bytes()
+        print('SAFARI_HANDLER_DIRECT_MP4_HEADERS_AND_PLAYABLE_OUTPUT_OK')
         server.shutdown()
         other.shutdown()
         entry.shutdown()

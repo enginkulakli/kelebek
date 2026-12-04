@@ -5,11 +5,12 @@ import Foundation
         let url=CommandLine.arguments[1], ref=CommandLine.arguments[2], folder=CommandLine.arguments[3]
         let op=UUID()
         let request:[String:Any]=["url":url,"jobId":op.uuidString]
-        do {
+        if !url.hasSuffix(".mp4") { do {
             _=try handle(request.merging(["action":"probe"]){_,value in value},wake:false)
             throw Problem("401 bekleniyordu.")
-        } catch let error as Problem where error.reason=="http401" {}
-        let context:[String:Any]=["url":url,"jobId":op.uuidString,"referer":ref]
+        } catch let error as Problem where error.reason=="http401" {} }
+        var context:[String:Any]=["url":url,"jobId":op.uuidString,"referer":ref]
+        if CommandLine.arguments.count>4 {context["userAgent"]=CommandLine.arguments[4]}
         let result=try handle(context.merging(["action":"probe"]){_,value in value},wake:false)
         guard let format=(result["formats"] as? [[String:String]])?.first?["id"] else{
             throw Problem("Manifest çözümlemesi başarısız.")

@@ -7,11 +7,12 @@ const shadow={querySelectorAll:()=>[button,close,submit],querySelector:q=>({asid
 const doc={documentElement:parent,addEventListener(k,fn){listeners[k]=fn},createElement(){return {style:{setProperty(k,v){this[k]=v}},attachShadow:()=>shadow,remove(){}}}};
 class Video {
   constructor(){this.isConnected=true;this.currentSrc='https://media.test/deneme.mp4'}
+  querySelectorAll(){return []}
   addEventListener(name,fn){(this.handlers??={})[name]=fn} closest(){return null} getBoundingClientRect(){return {width:640,height:360,bottom:380,top:20,right:700}}
 }
-const ctx=vm.createContext({crypto:require('node:crypto').webcrypto,setTimeout(){},URL,Map,WeakSet,Date,HTMLVideoElement:Video,document:doc,location:{href:'https://site.test/a'},innerWidth:900,innerHeight:600,addEventListener(){},setInterval(fn){tick=fn},Option:class{constructor(label,id){Object.assign(this,{label,id})}},chrome:{
+const ctx=vm.createContext({crypto:require('node:crypto').webcrypto,setTimeout(fn){fn()},URL,Map,WeakSet,Date,HTMLVideoElement:Video,document:doc,location:{href:'https://site.test/a'},innerWidth:900,innerHeight:600,addEventListener(){},setInterval(fn){tick=fn},Option:class{constructor(label,id){Object.assign(this,{label,id})}},chrome:{
   storage:{local:{get:async p=>p},onChanged:{addListener(){}}},
-  runtime:{async sendMessage(m){replies.push(m);if(playlist && m.action==='probe' && m.url===ctx.location.href)return {sources:['https://authorized.test/feature.mp4']};return m.action==='sources'?[]:m.action==='probe'?{title:'Deneme',formats:[{id:'best',label:'Özgün · MP4'}]}:{ok:true,jobId:accepted?m.jobId:undefined}}}
+  runtime:{async sendMessage(m){replies.push(m);if(m.action==='status')return {status:'Hata',detail:'HTTP 403'};if(playlist && m.action==='probe' && m.url===ctx.location.href)return {sources:['https://authorized.test/feature.mp4']};return m.action==='sources'?[]:m.action==='probe'?{title:'Deneme',formats:[{id:'best',label:'Özgün · MP4'}]}:{ok:true,jobId:accepted?m.jobId:undefined}}}
 }});
 for(const f of ['source','content'])vm.runInContext(fs.readFileSync('extension/'+f+'.js','utf8'),ctx);
 (async()=>{
@@ -27,8 +28,11 @@ for(const f of ['source','content'])vm.runInContext(fs.readFileSync('extension/'
   assert.match(note.textContent,/onaylamadı/);
   accepted=true;
   await submit.onclick({isTrusted:true});
+  assert.equal(replies.at(-1).action,'status');
   assert.equal(replies.at(-1).jobId,replies.at(-2).jobId);
-  assert.equal(parent.root.style.display,'none');
+  assert.match(note.textContent,/HTTP 403/);
+  assert.equal(parent.root.style.display,'block');
+  close.onclick({isTrusted:true,stopPropagation(){}});tick();
   listeners.playing({target:new Video()});tick();assert.equal(parent.root.style.display,'none');
   ctx.location.href='https://site.test/b';tick();assert.equal(parent.root.style.display,'block');
   close.onclick({isTrusted:true,stopPropagation(){}});tick();assert.equal(parent.root.style.display,'none');
@@ -36,13 +40,14 @@ for(const f of ['source','content'])vm.runInContext(fs.readFileSync('extension/'
   const video=new Video();video.currentSrc='blob:local';listeners.playing({target:video});
   await button.onclick({isTrusted:true});assert.equal(menu.hidden,false);assert.equal(submit.hidden,true);
   assert.equal(chosen.length,2);menu.value='0';menu.onchange();await submit.onclick({isTrusted:true});
-  assert.equal(replies.at(-1).url,'https://authorized.test/feature.mp4');
+  assert.equal(replies.filter(m=>m.action==='enqueue').at(-1).url,'https://authorized.test/feature.mp4');
   // play may fire before the first loadstart even though the blob was fetched earlier.
   const urls=['one','two','three'].map(n=>'https://fixture.test/'+n+'.m3u8?sig=a%2Fb');
   const observedAt=Date.now()/1000-1;
   let valid=false;
   ctx.chrome.runtime.sendMessage=async m=>{
     replies.push(m);
+    if(m.action==='status')return {status:'Tamamlananlar'};
     if(m.action==='sources')return urls.map(url=>({url,at:observedAt}));
     if(m.action==='probe')return valid && m.url===urls[1]?{formats:[{id:'best',label:'Otomatik'}]}:
       {reason:urls.includes(m.url)?'http404':'unsupported',error:'Kaynak elendi.'};
@@ -54,6 +59,6 @@ for(const f of ['source','content'])vm.runInContext(fs.readFileSync('extension/'
   await button.onclick({isTrusted:true});
   assert.match(note.textContent,/3 × HLS · HTTP 404/);assert.match(note.textContent,/1 × Sayfa · çıkarıcı desteklemiyor/);
   await button.onclick({isTrusted:true});valid=true;await button.onclick({isTrusted:true});
-  await submit.onclick({isTrusted:true});assert.equal(replies.at(-1).url,urls[1]);
+  await submit.onclick({isTrusted:true});assert.equal(replies.filter(m=>m.action==='enqueue').at(-1).url,urls[1]);
   console.log('Sentetik dinamik HTML5 oynatıcı, düğme, kalite seçimi ve kuyruğa gönderme geçti.');
 })().catch(e=>{console.error(e);process.exit(1)});
