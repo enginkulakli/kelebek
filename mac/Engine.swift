@@ -18,7 +18,7 @@ func logFailure(_ component:String,_ error:Error) {
     logDetail(component, "\(e.domain) (\(e.code)): \(e.localizedDescription)")
 }
 func logDetail(_ component:String,_ detail:String){
-    let sanitized=["404","403","410","DRM","unsupported","timeout","ffmpeg","format"].first{detail.lowercased().contains($0.lowercased())} ?? "işlem"
+    let sanitized=["404","403","401","410","DRM","unsupported","timeout","ffmpeg","format"].first{detail.lowercased().contains($0.lowercased())} ?? "işlem"
     let safeComponent=component.contains("/") ? URL(fileURLWithPath:component).lastPathComponent:component
     let log=support.appendingPathComponent("kelebek.log")
     let line="\(Date().ISO8601Format()) [\(safeComponent)] \(sanitized)\n"
@@ -69,6 +69,7 @@ func extractorFailure(_ detail:String)->Problem {
     if s.contains("drm protected") || s.contains("drm-protected"){return Problem("Video DRM ile korunuyor.", reason:"drm")}
     if s.contains("not a bot") || s.contains("not a robot"){return Problem("YouTube otomatik erişim doğrulaması istiyor.")}
     if s.contains("failed to load python") || s.contains("library load disallowed"){return Problem("macOS paket içindeki Python motorunu yükleyemedi. Ayrıntılar kelebek.log dosyasında.")}
+    if s.contains("http error 401") || s.contains("401: unauthorized"){return Problem("Medya sunucusu bu istek için kimlik doğrulaması istiyor (HTTP 401).", reason:"http401")}
     if s.contains("http error 404") || s.contains("404: not found"){return Problem("Medya sunucusu kaynağı bulamadı (HTTP 404).", reason:"http404")}
     if s.contains("410: gone") || s.contains("http error 410"){return Problem("Medya bağlantısının süresi dolmuş. Sayfayı yenileyip tekrar deneyin.", reason:"http410")}
     if s.contains("sign in") || s.contains("login") || s.contains("cookies") || s.contains("private video") || s.contains("403"){return Problem("Site erişimi reddetti veya oturum istiyor. Kelebek tarayıcı çerezlerini otomatik kullanmaz.")}
@@ -79,30 +80,36 @@ func extractorFailure(_ detail:String)->Problem {
     if ["requested format is not available","no video formats","no formats found"].contains(where:s.contains){return Problem("Seçilen format kaynakta kullanılamıyor. Kaliteleri yeniden getirin.", reason:"format")}
     return Problem("Video çözümlenemedi veya artık erişilebilir değil. Ayrıntılar kelebek.log dosyasında.")
 }
+private final class ProcessDiagnostics: @unchecked Sendable {
+    var text = ""
+}
 func run(_ path:String,_ args:[String],extractor:Bool=false,trace:MediaTrace?=nil) throws -> Data {
     let p=Process(), pipe=Pipe()
     p.executableURL=URL(fileURLWithPath:path); p.arguments=args; p.standardOutput=pipe
-    let errorURL=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    guard fm.createFile(atPath:errorURL.path,contents:nil,attributes:[.posixPermissions:0o600]) else{throw Problem("İşlem günlüğü açılamadı.")}
-    defer{try? fm.removeItem(at:errorURL)}
-    let stderr=try FileHandle(forWritingTo:errorURL);defer{try? stderr.close()}
+    let errors=Pipe(), diagnostic=ProcessDiagnostics()
     if let trace=trace{trace.configure(p)}
-    p.standardError=stderr
+    p.standardError=errors
     let started=Date()
     do {try p.run()} catch {logFailure(path,error);throw Problem("Yardımcı işlem başlatılamadı: "+p.executableURL!.lastPathComponent)}
+    // Drain both pipes concurrently. Extractor stderr can include sensitive URLs.
+    let readErrors=DispatchWorkItem {
+        diagnostic.text=String(decoding:errors.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self)
+    }
+    DispatchQueue.global(qos:.utility).async(execute:readErrors)
     let data=pipe.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
+    readErrors.wait()
     trace?.add("yt-dlp",p.terminationStatus==0 ? "ok":"fail",["durationMs":Int(-started.timeIntervalSinceNow*1000),"exit":Int(p.terminationStatus)])
     if p.terminationStatus != 0 {
-        let detail=(try? String(contentsOf:errorURL,encoding:.utf8)) ?? ""
+        let detail=diagnostic.text
         logDetail(path,"Çıkış: \(p.terminationStatus), neden: \(p.terminationReason.rawValue)")
         if p.terminationReason == .uncaughtSignal {throw Problem("İndirme motoru sistem tarafından sonlandırıldı.")}
         if extractor{throw extractorFailure(detail)}
         if !detail.isEmpty{logDetail(URL(fileURLWithPath:path).lastPathComponent,detail)}
         throw Problem("Kaynağa erişilemedi. Ağ veya kaynak yanıtını kontrol edin.")
     }
-    if extractor,let warnings=try? String(contentsOf:errorURL,encoding:.utf8),!warnings.isEmpty {
-        logDetail("yt-dlp",warnings)
+    if extractor,!diagnostic.text.isEmpty {
+        logDetail("yt-dlp",diagnostic.text)
     }
     return data
 }
