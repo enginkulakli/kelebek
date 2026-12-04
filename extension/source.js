@@ -156,6 +156,7 @@ function observeMedia(api, safariDiagnostics=false){
        !/\.(ts|m4s|cmfv|cmfa|js|css|png|jpe?g|gif|webp|svg|woff2?|ico)$/i.test(url.pathname)){
       const header=d.requestHeaders.find(h=>h.name.toLowerCase()==='referer')?.value;
       const ref=parseHttpUrl(header);
+      const userAgent=d.requestHeaders.find(h=>h.name.toLowerCase()==='user-agent')?.value;
       const credentials=d.requestHeaders.some(h=>/^(cookie|authorization)$/i.test(h.name));
       let decision='ready', value;
       if(header==null)decision='headerNotVisible';
@@ -167,7 +168,7 @@ function observeMedia(api, safariDiagnostics=false){
         decision=credentials?'credentialedRequest':'ready';
         value=(ref.search || ref.hash)?ref.origin+ref.pathname:header;
       }
-      contexts.set(d.requestId,{id,url:d.url,hasReferer:header!=null,decision,value,at:Date.now()});
+      contexts.set(d.requestId,{id,url:d.url,hasReferer:header!=null,userAgent,decision,value,at:Date.now()});
       if(contexts.size>256)contexts.delete(contexts.keys().next().value);
     }
     if(!watching.has(id))return;
@@ -182,7 +183,7 @@ function observeMedia(api, safariDiagnostics=false){
     const type=d.responseHeaders?.find(h=>h.name.toLowerCase()==='content-type')?.value || '';
     const kind=mediaKind(d.url,type);
     const observed=contexts.get(d.requestId);contexts.delete(d.requestId);
-    if(observed?.id===id && observed.url===d.url && d.statusCode>=200 && d.statusCode<300 && kind==='HLS'){
+    if(observed?.id===id && observed.url===d.url && d.statusCode>=200 && d.statusCode<300 && ['HLS','MP4','WebM'].includes(kind)){
       const prior=usable.get(id)||[];usable.delete(id);usable.set(id,[observed,...prior.filter(x=>x.url!==d.url)].slice(0,8));
       if(usable.size>64)usable.delete(usable.keys().next().value);
     }
@@ -218,8 +219,7 @@ function observeMedia(api, safariDiagnostics=false){
   };
   sources.refererDecision=(sender,url)=>{
     const match=sources(sender).find(candidate=>candidate.url===url);
-    if(!match)return {decision:mediaKind(url) && mediaKind(url)!=='HLS'?'notHLS':'noMatchingFrameRequest'};
-    if(mediaKind(url,match.type)!=='HLS')return {decision:'notHLS'};
+    if(!match || !['HLS','MP4','WebM'].includes(mediaKind(url,match.type)))return {decision:'noMatchingFrameRequest'};
     const fallback=()=>{
       const frame=parseHttpUrl(sender.url || match.documentUrl);
       const target=parseHttpUrl(url);
@@ -228,10 +228,10 @@ function observeMedia(api, safariDiagnostics=false){
     };
     const entry=usable.get(key(sender.tab.id,sender.frameId))?.find(x=>x.url===url);
     if(!entry)return {decision:'headersNotObserved',value:safariDiagnostics?fallback():undefined};
-    const {hasReferer,decision,value}=entry;
+    const {hasReferer,userAgent,decision,value}=entry;
     if(Date.now()-entry.at>=1800000)return {hasReferer,decision:'observationExpired'};
-    if(decision==='headerNotVisible' && safariDiagnostics)return {hasReferer,decision,value:fallback()};
-    return {hasReferer,decision,value};
+    if(decision==='headerNotVisible' && safariDiagnostics)return {hasReferer,userAgent,decision,value:fallback()};
+    return {hasReferer,userAgent,decision,value};
   };
   sources.referer=(sender,url)=>sources.refererDecision(sender,url).value;
   sources.watch=(sender,on)=>{

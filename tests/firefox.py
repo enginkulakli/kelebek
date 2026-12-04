@@ -84,7 +84,8 @@ with tempfile.TemporaryDirectory() as folder:
                 time.sleep(.2)
             assert file.read_bytes().startswith(bytes.fromhex("1a45dfa3"))
             subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-v","error","-i",str(file),"-map","0:v","-f","null","-"],check=True)
-            wait.until(lambda d: d.execute_script("return getComputedStyle(arguments[0]).display",layer)=="none")
+            completed = "Tamamlandı" if os.name == "nt" else "Tamamlananlar"
+            wait.until(lambda _: completed in shadow.find_element(By.CSS_SELECTOR,"[role=status]").text)
             driver.get("http://127.0.0.1:"+str(server.server_port)+"/container")
             for frame_path in ("/wrapper","/embedded"):
                 driver.execute_script("let frame=document.createElement('iframe');frame.width=640;frame.height=420;frame.src=arguments[0];document.body.append(frame)",frame_path)

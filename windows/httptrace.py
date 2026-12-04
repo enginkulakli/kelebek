@@ -68,7 +68,7 @@ def referer_for(source, value):
     return Policy()
 
 
-def install_urllib_trace(trace, referer=lambda _: None):
+def install_urllib_trace(trace, referer=lambda _: None, source="", user_agent=""):
     from yt_dlp.networking._urllib import HTTPHandler
 
     original = HTTPHandler.do_open
@@ -95,11 +95,21 @@ def install_urllib_trace(trace, referer=lambda _: None):
         added = bool(value and not request.has_header('Referer'))
         if added:
             request.add_unredirected_header('Referer', value)
+        # Apply the observed UA to the exact media URL. Redirects get their own headers.
+        previous_ua = request.unredirected_hdrs.get('User-agent')
+        scoped_ua = bool(user_agent and url == source)
+        if scoped_ua:
+            request.add_unredirected_header('User-agent', user_agent)
         try:
             response = original(handler, connection, request, **options)
         finally:
             if added:
                 request.unredirected_hdrs.pop('Referer', None)
+            if scoped_ua:
+                if previous_ua is None:
+                    request.unredirected_hdrs.pop('User-agent', None)
+                else:
+                    request.unredirected_hdrs['User-agent'] = previous_ua
         observe = getattr(referer, 'observe_response', None)
         if observe is not None:
             observe(url, response.status, response.headers)
@@ -129,7 +139,7 @@ def install_urllib_trace(trace, referer=lambda _: None):
     HTTPHandler.do_open = observed
 
 
-def install_requests_trace(trace, referer=lambda _: None):
+def install_requests_trace(trace, referer=lambda _: None, source="", user_agent=""):
     from urllib.parse import urljoin
 
     try:
@@ -163,12 +173,21 @@ def install_requests_trace(trace, referer=lambda _: None):
         added = bool(value and 'Referer' not in prepared.headers)
         if added:
             prepared.headers['Referer'] = value
+        previous_ua = prepared.headers.get('User-Agent')
+        scoped_ua = bool(user_agent and prepared.url == source)
+        if scoped_ua:
+            prepared.headers['User-Agent'] = user_agent
         try:
             response = original_send(adapter, prepared, *args, **kwargs)
         finally:
             active.reset(token)
             if added:
                 prepared.headers.pop("Referer", None)
+            if scoped_ua:
+                if previous_ua is None:
+                    prepared.headers.pop('User-Agent', None)
+                else:
+                    prepared.headers['User-Agent'] = previous_ua
         observe = getattr(referer, 'observe_response', None)
         if observe is not None:
             observe(prepared.url, response.status_code, response.headers)

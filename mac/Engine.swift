@@ -71,8 +71,9 @@ func extractorFailure(_ detail:String)->Problem {
     if s.contains("failed to load python") || s.contains("library load disallowed"){return Problem("macOS paket içindeki Python motorunu yükleyemedi. Ayrıntılar kelebek.log dosyasında.")}
     if s.contains("http error 401") || s.contains("401: unauthorized"){return Problem("Medya sunucusu bu istek için kimlik doğrulaması istiyor (HTTP 401).", reason:"http401")}
     if s.contains("http error 404") || s.contains("404: not found"){return Problem("Medya sunucusu kaynağı bulamadı (HTTP 404).", reason:"http404")}
+    if s.contains("403: forbidden") || s.contains("http error 403"){return Problem("Medya sunucusu isteği reddetti (HTTP 403).",reason:"http403")}
     if s.contains("410: gone") || s.contains("http error 410"){return Problem("Medya bağlantısının süresi dolmuş. Sayfayı yenileyip tekrar deneyin.", reason:"http410")}
-    if s.contains("sign in") || s.contains("login") || s.contains("cookies") || s.contains("private video") || s.contains("403"){return Problem("Site erişimi reddetti veya oturum istiyor. Kelebek tarayıcı çerezlerini otomatik kullanmaz.")}
+    if s.contains("sign in") || s.contains("login") || s.contains("cookies") || s.contains("private video"){return Problem("Site erişimi reddetti veya oturum istiyor. Kelebek tarayıcı çerezlerini otomatik kullanmaz.")}
     if s.contains("javascript runtime") || s.contains("challenge solving"){return Problem("YouTube çözümlemesi için JavaScript doğrulaması tamamlanamadı.")}
     if s.contains("timed out") || s.contains("network") || s.contains("connection") || s.contains("resolve host"){return Problem("Ağ bağlantısı kurulamadı veya süre doldu.", reason:"network")}
     if s.contains("unsupported url"){return Problem("Video bağlantısı bu çıkarıcı tarafından desteklenmiyor.", reason:"unsupported")}
@@ -88,14 +89,32 @@ final class SafariRequestContext: NSObject {
         return cache
     }()
     let source:URL
-    let referer:URL
+    let referer:URL?
+    let userAgent:String?
     private let expires=Date().addingTimeInterval(30*60)
 
-    init?(source:URL, value:String?) {
-        guard let value, value==value.trimmingCharacters(in:.whitespacesAndNewlines),
-              !value.contains(where:{$0.isNewline}), let raw=try? checked(value),
-              let ref=Self.scopedReferer(raw, for:source) else{return nil}
-        self.source=source;self.referer=ref
+    init?(source:URL, value:String?, userAgent:String?=nil) {
+        var ref:URL?
+        if let value, value.utf8.count<=4096, value==value.trimmingCharacters(in:.whitespacesAndNewlines),
+           !value.contains(where:{$0.isNewline}), let raw=try? checked(value) {
+            ref=Self.scopedReferer(raw, for:source)
+        }
+        let ua=userAgent.flatMap { value in
+            !value.isEmpty && value.utf8.count<=512 && value.utf8.allSatisfy{(32...126).contains($0)} ? value : nil
+        }
+        guard ref != nil || ua != nil else{return nil}
+        self.source=source;self.referer=ref;self.userAgent=ua
+    }
+    func directHeaders(for url:URL) -> [String:String] {
+        guard source==url, expires>Date() else{return [:]}
+        var result=[String:String]()
+        if let userAgent{result["User-Agent"]=userAgent}
+        // curl follows redirects. Limit the forwarded Referer to the public origin.
+        if let referer, var origin=URLComponents(url:referer,resolvingAgainstBaseURL:false) {
+            origin.path="/"
+            if let value=origin.string{result["Referer"]=value}
+        }
+        return result
     }
     private static func scopedReferer(_ ref:URL, for source:URL)->URL? {
         guard var parts=URLComponents(url:ref, resolvingAgainstBaseURL:false),
@@ -111,7 +130,8 @@ final class SafariRequestContext: NSObject {
     func configure(_ process:Process, for url:URL) {
         guard url==source, expires>Date() else{return}
         var env=process.environment ?? ProcessInfo.processInfo.environment
-        env["KELEBEK_HLS_SOURCE"]=source.absoluteString;env["KELEBEK_HLS_REFERER"]=referer.absoluteString
+        env["KELEBEK_HLS_SOURCE"]=source.absoluteString;env["KELEBEK_HLS_REFERER"]=referer?.absoluteString
+        env["KELEBEK_MEDIA_USER_AGENT"]=userAgent
         process.environment=env
     }
 }
@@ -205,7 +225,7 @@ private func probeSource(_ u:URL,_ trace:MediaTrace?,_ context:SafariRequestCont
     let merger=ffmpeg()
     var formats=[Format]()
     var heights=Set<Int>()
-    let labels=[4320:" (8K)",2160:" (4K)",1440:" (2K)",1080:" (Full HD)",720:" (HD)",480:"",360:"",240:""]
+    let labels=[4320:" (8K)",2160:" (4K)",1440:" (2K)",1080:" (Full HD)",720:" (HD)"]
     for row in rows.reversed() {
         guard var id=row["format_id"] as? String,validID(id),row["vcodec"] as? String != "none" else{continue}
         if row["acodec"] as? String=="none",let audio=audio {
@@ -213,8 +233,8 @@ private func probeSource(_ u:URL,_ trace:MediaTrace?,_ context:SafariRequestCont
             id+="+"+audio
         }
         if formats.isEmpty {formats.append(Format(id:id,label:"Otomatik (En iyi kalite)"))}
-        if let h=row["height"] as? Int,let suffix=labels[h],heights.insert(h).inserted {
-            formats.append(Format(id:id,label:"\(h)p"+suffix))
+        if let h=row["height"] as? Int,h>0,heights.insert(h).inserted {
+            formats.append(Format(id:id,label:"\(h)p"+(labels[h] ?? "")))
         }
     }
     if rows.isEmpty && (item["formats"] as? [[String:Any]])?.contains(where:{($0["has_drm"] as? Bool)==true})==true{throw Problem("Video DRM ile korunuyor.", reason:"drm")}
@@ -381,22 +401,24 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
     }
     let output:URL
     if direct(u) {
+        let requestHeaders=SafariRequestContext.jobs.object(forKey:job.id as NSUUID)?.directHeaders(for:u) ?? [:]
+        let headerArgs=requestHeaders.sorted{$0.key<$1.key}.flatMap{["-H",$0.key+": "+$0.value]}
         let tmp=work.appendingPathComponent("veri"), headFile=work.appendingPathComponent("yanit")
         let meta=work.appendingPathComponent("dogrulama")
         let prior=(try? String(contentsOf:meta,encoding:.utf8)) ?? validator(headers((try? String(contentsOf:headFile,encoding:.isoLatin1)) ?? ""))
-        let h=try? run("/usr/bin/curl",["-fsIL","--max-time","8","--proto","=http,https","--proto-redir","=http,https","--",u.absoluteString])
+        let h=requestHeaders.isEmpty ? try? run("/usr/bin/curl",["-q","-fsIL","--max-time","8","--proto","=http,https","--proto-redir","=http,https","--",u.absoluteString]) : nil
         let current=headers(String(decoding:h ?? Data(),as:UTF8.self))
         let total=current["content-length"].flatMap(Double.init)
         let existing=(try? tmp.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0
         let p=Process(),pipe=Pipe()
         p.executableURL=URL(fileURLWithPath:"/usr/bin/curl")
-        var args=["-fsSL","--proto","=http,https","--proto-redir","=http,https","--connect-timeout","15","--speed-time","30","--speed-limit","1","-D",headFile.path,"-o",tmp.path,"-w","%{content_type}"]
+        var args=["-q","-fsSL","--proto","=http,https","--proto-redir","=http,https","--connect-timeout","15","--speed-time","30","--speed-limit","1","-D",headFile.path,"-o",tmp.path,"-w","%{content_type}"]
         if existing>0 {
             guard let prior=prior,validator(current)==nil || validator(current)==prior else{throw Problem("Kaynak önceki veriyi doğrulamadı. Kısmi dosya korundu. Yeniden Başlat seçeneğini kullanın.")}
             try prior.write(to:meta,atomically:true,encoding:.utf8)
             args += ["-C","-","-H","If-Range: "+prior]
         }
-        p.arguments=args+["--",u.absoluteString];p.standardOutput=pipe
+        p.arguments=args+headerArgs+["--",u.absoluteString];p.standardOutput=pipe
         let errFile=fm.temporaryDirectory.appendingPathComponent("curl-"+UUID().uuidString)
         guard fm.createFile(atPath:errFile.path,contents:nil,attributes:[.posixPermissions:0o600]) else{throw Problem("İşlem günlüğü oluşturulamadı.")}
         defer{try? fm.removeItem(at:errFile)}
@@ -412,10 +434,15 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
             Thread.sleep(forTimeInterval:0.12)
         }
         p.waitUntilExit();try control.check()
-        if let trace=trace,let headers=try? String(contentsOf:headFile,encoding:.isoLatin1){
+        var httpStatus:Int?
+        if let headers=try? String(contentsOf:headFile,encoding:.isoLatin1){
             for line in headers.components(separatedBy:.newlines) where line.hasPrefix("HTTP/"){
                 if let code=line.split(separator:" ").dropFirst().first.flatMap({Int($0)}){
-                    trace.add((300..<400).contains(code) ? "redirect":"http",code>=400 ? "fail":"seen",["http":code])
+                    httpStatus=code
+                    trace?.add((300..<400).contains(code) ? "redirect":"http",code>=400 ? "fail":"seen",
+                               ["http":code,"observer":"engineTransport","requestVerb":"GET",
+                                "hasReferer":requestHeaders["Referer"] != nil,"hasUserAgent":true,
+                                "hasOrigin":false,"hasCookie":false])
                 }
             }
         }
@@ -426,7 +453,11 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
             if !fm.fileExists(atPath:tmp.path){try? cleanWork(work)}
             switch p.terminationStatus {
             case 5,6,7,18,28,52,55,56: throw Problem("Ağ aktarımı kesildi veya bağlantı kurulamadı.")
-            case 22: throw Problem("Sunucu medya isteğini reddetti. Güncel bağlantıyı kontrol edin.")
+            case 22:
+                if let code=httpStatus {
+                    throw Problem("Sunucu medya isteğini reddetti (HTTP \(code)).",reason:"http\(code)")
+                }
+                throw Problem("Sunucu medya isteğini reddetti.")
             case 23: throw Problem("Dosya yazılamadı. İndirme klasörünü ve boş alanı kontrol edin.")
             case 0: throw Problem("Kaynak video yerine boş dosya, metin veya giriş sayfası gönderdi.")
             default: throw Problem("Aktarım işlemi başarısız oldu (kod \(p.terminationStatus)).")

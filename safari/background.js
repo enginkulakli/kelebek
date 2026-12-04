@@ -12,11 +12,11 @@ browser.runtime.onMessage.addListener((message,sender)=>{
     const context=candidate?(sources.refererDecision?.(sender,message.url) || {decision:'headersNotObserved'}):{};
     const events=(message.events||[]).map(e=>({...e,frame:sender.frameId}));
     if(candidate && message.traceSession){
-      events.unshift({stage:'referer',result:'seen',observer:'browser',url:message.url,hasReferer:context.hasReferer,
+      events.unshift({stage:'referer',result:'seen',observer:'browser',url:message.url,hasReferer:context.hasReferer,hasUserAgent:Boolean(context.userAgent),
         refererDecision:context.decision,componentCommit:typeof KELEBEK_SAFARI_COMMIT==='string'?KELEBEK_SAFARI_COMMIT:undefined,
         componentVersion:browser.runtime.getManifest?.().version});
     }
-    try{const result=await browser.runtime.sendNativeMessage('tr.kelebek.indir',{key:pairKey,request:{...message,referer:context.value,events}})
+    try{const result=await browser.runtime.sendNativeMessage('tr.kelebek.indir',{key:pairKey,request:{...message,referer:context.value,userAgent:context.userAgent,events}})
       if(message.action==='trace-state'){sources.watch?.(sender,result?.enabled);void recoverBridge(browser,result,msg=>browser.runtime.sendNativeMessage('tr.kelebek.indir',{key:pairKey,request:msg})).catch(()=>{});return {...result,http:sources.http?.(sender)||[]};}
       return result}
     catch{void rememberBridge(browser,message,"connection").catch(()=>{});return {stage:'Masaüstüne aktarım',error:'Kelebek’e ulaşılamadı. Uygulamayı açıp eşleştirmeyi kontrol edin.'}}

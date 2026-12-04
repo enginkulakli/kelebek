@@ -21,7 +21,8 @@ if __name__ == "__main__":
 
         source = os.environ.pop("KELEBEK_HLS_SOURCE", "")
         value = os.environ.pop("KELEBEK_HLS_REFERER", "")
-        scoped = bool(value and source and sys.argv[-1:] == [source])
+        user_agent = os.environ.pop("KELEBEK_MEDIA_USER_AGENT", "")
+        scoped = bool(source and sys.argv[-1:] == [source] and (value or user_agent))
         if trace is not None:
             from keltrace import safe_record
             safe_record(trace,dict(stage="referer",result="seen",observer="engine",url=trace.url,
@@ -30,8 +31,8 @@ if __name__ == "__main__":
         if trace is not None or scoped:
             from httptrace import install_requests_trace, install_urllib_trace, logical_request, referer_for
             referer = referer_for(source, value) if scoped else lambda _: None
-            install_urllib_trace(trace, referer)
-            install_requests_trace(trace, referer)
+            install_urllib_trace(trace, referer, source if scoped else "", user_agent)
+            install_requests_trace(trace, referer, source if scoped else "", user_agent)
             original = yt_dlp.YoutubeDL.urlopen
 
             def observed(self, req):
