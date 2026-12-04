@@ -33,3 +33,16 @@ assert.equal(observe({tab:{id:4},frameId:7,url:'https://embed.example/old#player
 assert.equal(ctx.probeReason({error:'Başlık bilgisi alınamadı.'}),'unknown');
 assert.equal(ctx.probeReason({formats:[]}), 'format');
 assert.equal(ctx.probeReason({reason:'unsupported',error:'Çözümlenemedi.'}), 'unsupported');
+let before,after;
+const channel=ctx.observeMedia({webRequest:{
+  onBeforeSendHeaders:{addListener(fn){before=fn}},
+  onHeadersReceived:{addListener(fn){after=fn}}
+}});
+channel.watch(frame,true);
+const req={...manifestResponse,requestId:'fixture',method:'GET'};
+before({...req,requestHeaders:[{name:'Referer',value:'PRIVATE'},{name:'Cookie',value:'PRIVATE'}]});
+after(req);
+const fact=channel.http(frame)[0];
+assert.equal(fact.http,200);assert.equal(fact.requestVerb,'GET');assert.equal(fact.hasReferer,true);
+assert.equal(fact.hasOrigin,false);assert(!JSON.stringify(fact).includes('PRIVATE'));
+channel.watch(frame,false);assert.equal(channel.http(frame).length,0);

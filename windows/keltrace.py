@@ -22,7 +22,7 @@ REASONS = "http404 http403 http410 http401 network drm unsupported format pairin
 LABELS = dict(discovery="Kaynak keşfi", selection="Kaynak seçimi", bridge="Masaüstü bağlantısı",
               queue="Kuyruk", probe="Kaynak çözümleme", download="İndirme", manifest="Manifest",
               segment="Medya parçası", redirect="Yönlendirme", ffmpeg="FFmpeg", http="HTTP")
-ENUMS = dict(stage=STAGES, result=RESULTS, method=METHODS, reason=REASONS,
+ENUMS = dict(observer=["browser","engine"],stage=STAGES, result=RESULTS, method=METHODS, reason=REASONS,
              browser=["Safari","Chrome","Edge","Firefox","Desktop"], media=["HLS","DASH","MP4","WebM","unknown"],
              requestStage=["entryManifest","childPlaylist","segment"], requestVerb=["GET","HEAD","POST"],player=["HTML5","blob"], extractor=["Youtube","Generic","HTML5MediaEmbed","Vimeo","TikTok","Twitter","Instagram","Facebook","other"])
 RESULT_LABELS=dict(seen="gözlendi",duplicate="tekrar görüldü",excluded="elendi",selected="seçildi",sent="gönderildi",accepted="kabul edildi",start="başladı",ok="başarılı",fail="hata",paused="duraklatıldı")
@@ -142,6 +142,22 @@ def report(root,op,target,media=None):
         return f"{e['time']} · {LABELS.get(e['stage'],e['stage'])} · {RESULT_LABELS[e['result']]} · kaynak {e.get('source','—')} · {e.get('reason','')} {e.get('http','')}"
     errors=[describe(e) for e in rows if e['result']=='fail' or e.get('http',0)>=400]
     summary=f"İşlem {op}\n{len(rows)} olay kaydedildi.\nSon gözlem: {describe(rows[-1])}\n"+'\n'.join(errors)
+    browser={}
+    for e in rows:
+        if e.get('observer')=='browser' and e.get('source') and 200<=e.get('http',0)<300:
+            previous=browser.get((e['session'],e['source']),{})
+            if not previous or e.get('requestVerb') or not previous.get('requestVerb'):
+                browser[e['session'],e['source']]=e
+    def context(e):
+        return ' · '.join([e.get('requestVerb','yöntem bilinmiyor'),str(e.get('http','?'))]+[
+            label+' '+('gözlenmedi' if key not in e else 'var' if e[key] else 'görünen başlıklarda yok')
+            for key,label in [('hasReferer','Referer'),('hasOrigin','Origin'),('hasUserAgent','UA')]])
+    summary+='\n\nTarayıcı ve motor karşılaştırması (motor başlıkları ağ adaptöründen önce gözlenir)\n'
+    for e in rows:
+        if e.get('observer')!='engine':continue
+        source=e.get('source'); b=browser.get((e['session'],source))
+        summary+=f"Aday {e.get('candidate','?')} · istek {source} · {e.get('requestStage',e['stage'])} · son adres {e.get('finalSource','ayrı adres gözlenmedi')}\n"
+        summary+=('Aynı URL · tarayıcı '+context(b) if b else 'Bu istek için tarayıcıda başarılı eşleşme gözlenmedi')+' · motor '+context(e)+'\n'
     files={'summary.txt':summary,'events.jsonl':'\n'.join(json.dumps(e,ensure_ascii=False) for e in rows)+'\n',
         'errors.txt':'\n'.join(errors) or 'Hata kaydedilmedi.', 'environment.json':json.dumps(env,ensure_ascii=False,indent=2),
         'README.txt':'Saatler UTC. Kaynak, sayfa ve üst sayfa kimlikleri yalnızca aynı kayıt oturumu içinde karşılaştırılabilir. HTTP 404 tek başına bağlantının süresinin dolduğunu kanıtlamaz. finalSource, ağ katmanının döndürdüğü anonim son adrestir. HTTP yönlendirme kodları yalnızca gözlendiğinde yazılır. Başlık alanları, yt-dlp ağ adaptöründen önceki istekteki isimleri gösterir. Başlık değerleri kaydedilmez. Raporu paylaşmadan önce içeriğini inceleyebilirsiniz.'}
@@ -204,7 +220,7 @@ def observe_request(original,trace,request):
     url=getattr(request,'url',request if isinstance(request,str) else '')
     path=urlsplit(url).path.lower()
     stage='manifest' if path.endswith(('.m3u8','.mpd')) else 'segment' if path.endswith(('.m4s','.ts','.cmfv','.cmfa')) else 'http'
-    fields=dict(url=url,candidateUrl=trace.url)
+    fields=dict(observer="engine",url=url,candidateUrl=trace.url)
     if stage=='manifest' and trace.url:
         if url==trace.url:fields['requestStage']='entryManifest'
         elif urlsplit(trace.url).path.lower().endswith('.m3u8') and path.endswith('.m3u8'):fields['requestStage']='childPlaylist'
@@ -246,6 +262,6 @@ def observe_request(original,trace,request):
     for hop in (getattr(response,'history',None) or [])[:8]:
         code=getattr(hop,'status',None) or getattr(hop,'status_code',None)
         if type(code) is int and 300<=code<400:
-            try:record(trace.root,trace.op,[dict(stage='redirect',result='seen',http=code,url=getattr(hop,'url',url),candidateUrl=trace.url)])
+            try:record(trace.root,trace.op,[dict(observer='engine',stage='redirect',result='seen',http=code,url=getattr(hop,'url',url),candidateUrl=trace.url)])
             except (OSError,ValueError,sqlite3.Error):pass
     return response

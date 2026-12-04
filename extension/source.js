@@ -145,22 +145,42 @@ function frameResources() {
 function observeMedia(api){
   const frames=new Map(), watching=new Set(), responses=new Map();
   const key=(tab,frame)=>tab+':'+frame;
+  const pending=new Map();
+  // Read only these names, never copy header values into the trace.
+  try { api.webRequest?.onBeforeSendHeaders?.addListener(d=>{
+    const id=key(d.tabId,d.frameId);
+    if(!watching.has(id) || !d.requestHeaders)return;
+    const names=new Set(d.requestHeaders.map(h=>h.name.toLowerCase()));
+    pending.set(d.requestId,{id,hasReferer:names.has('referer'),hasOrigin:names.has('origin'),hasUserAgent:names.has('user-agent')});
+    if(pending.size>256)pending.delete(pending.keys().next().value);
+  },{urls:['http://*/*','https://*/*']},['requestHeaders']); } catch { /* Some Safari versions expose responses only. */ }
   api.webRequest?.onHeadersReceived.addListener(d=>{
     const id=key(d.tabId,d.frameId);
     if (d.type==='main_frame' || d.type==='sub_frame'){frames.delete(id);responses.delete(id);watching.delete(id);}
+    const saved=pending.get(d.requestId);pending.delete(d.requestId);
+    const context=watching.has(id)?{observer:'browser',requestVerb:d.method}: {};
+    if(saved?.id===id && watching.has(id)){
+      for(const k of ['hasReferer','hasOrigin','hasUserAgent'])context[k]=saved[k];
+    }
     const type=d.responseHeaders?.find(h=>h.name.toLowerCase()==='content-type')?.value || '';
     const kind=mediaKind(d.url,type);
     const segment=/\.(ts|m4s|cmfv|cmfa)$/i.test(parseHttpUrl(d.url)?.pathname || '');
-    if(watching.has(id) && (segment || kind || d.type==='media') && d.statusCode>=300){
-      const stage=d.statusCode<400?'redirect':segment?'segment':['HLS','DASH'].includes(kind)?'manifest':'http';
-      responses.set(id,[...(responses.get(id)||[]),{stage,result:d.statusCode<400?'seen':'fail',url:d.url,http:d.statusCode,media:kind || 'unknown',at:Date.now()/1000}].slice(-24));
+    if(watching.has(id) && (segment || kind || d.type==='media') && d.statusCode>=200){
+      const stage=d.statusCode>=300 && d.statusCode<400?'redirect':segment?'segment':['HLS','DASH'].includes(kind)?'manifest':'http';
+      responses.set(id,[...(responses.get(id)||[]),{...context,stage,result:d.statusCode<400?'seen':'fail',url:d.url,http:d.statusCode,media:kind || 'unknown',at:Date.now()/1000}].slice(-24));
     }
     if (d.tabId<0 || d.statusCode<200 || d.statusCode>=300 || !kind) return;
     const group=kind==='HLS' || kind==='DASH'?'manifests':'files';
     const frame=frames.get(id) || {manifests:[],files:[]};
-    frame[group]=[{url:d.url,type,at:Date.now()/1000,method:"network",http:d.statusCode,documentUrl:d.documentUrl,doc:d.documentId,parent:d.parentFrameId},...frame[group].filter(x=>x.url!==d.url)].slice(0,8);
+    frame[group]=[{...context,url:d.url,type,at:Date.now()/1000,method:"network",http:d.statusCode,documentUrl:d.documentUrl,doc:d.documentId,parent:d.parentFrameId},...frame[group].filter(x=>x.url!==d.url)].slice(0,8);
     frames.set(id,frame);
   },{urls:['http://*/*','https://*/*']},['responseHeaders']);
+  api.webRequest?.onBeforeRedirect?.addListener(d=>{
+    const id=key(d.tabId,d.frameId);
+    if(!watching.has(id))return;
+    const hit=(responses.get(id)||[]).slice().reverse().find(e=>e.stage==='redirect' && e.url===d.url && e.http===d.statusCode && !e.finalUrl);
+    if(hit && parseHttpUrl(d.redirectUrl))hit.finalUrl=d.redirectUrl;
+  },{urls:['http://*/*','https://*/*']});
   api.tabs?.onRemoved?.addListener(tab=>{
     for(const cache of [frames,watching,responses]) for(const id of cache.keys()) if(id.startsWith(tab+':')) cache.delete(id);
   });
