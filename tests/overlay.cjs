@@ -47,7 +47,7 @@ for(const f of ['source','content'])vm.runInContext(fs.readFileSync('extension/'
   let valid=false;
   ctx.chrome.runtime.sendMessage=async m=>{
     replies.push(m);
-    if(m.action==='status')return {status:'Tamamlananlar'};
+    if(m.action==='status')return {status:'Tamamlandı'};
     if(m.action==='sources')return urls.map(url=>({url,at:observedAt}));
     if(m.action==='probe')return valid && m.url===urls[1]?{formats:[{id:'best',label:'Otomatik'}]}:
       {reason:urls.includes(m.url)?'http404':'unsupported',error:'Kaynak elendi.'};

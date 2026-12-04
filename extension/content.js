@@ -229,7 +229,7 @@
           missed=0;
           if(['Hata','Yarım Kaldı'].includes(state.status)){failure(state.detail || 'İndirme başarısız oldu.');return;}
           note.textContent=[state.status,state.detail].filter(Boolean).join(' · ');
-          if(['Tamamlananlar','Duraklatıldı'].includes(state.status))return;
+          if(['Tamamlananlar','Tamamlandı','Duraklatıldı'].includes(state.status))return;
         }
       } catch {stage='Masaüstüne aktarım';failure('Kelebek bağlantısı kesildi.');} finally {send.disabled=false;}
     };
