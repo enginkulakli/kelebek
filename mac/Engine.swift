@@ -92,13 +92,21 @@ final class SafariRequestContext: NSObject {
     private let expires=Date().addingTimeInterval(30*60)
 
     init?(source:URL, value:String?) {
-        guard source.pathExtension.lowercased()=="m3u8", let value, value==value.trimmingCharacters(in:.whitespacesAndNewlines),
-              !value.contains(where:{$0.isNewline}), let ref=try? checked(value), ref.query==nil, ref.fragment==nil,
-              let scheme=source.scheme?.lowercased(), scheme==ref.scheme?.lowercased(),
-              source.host?.lowercased()==ref.host?.lowercased() else{return nil}
-        let standard=scheme=="https" ? 443:80
-        guard (source.port ?? standard)==(ref.port ?? standard) else{return nil}
+        guard let value, value==value.trimmingCharacters(in:.whitespacesAndNewlines),
+              !value.contains(where:{$0.isNewline}), let raw=try? checked(value),
+              let ref=Self.scopedReferer(raw, for:source) else{return nil}
         self.source=source;self.referer=ref
+    }
+    private static func scopedReferer(_ ref:URL, for source:URL)->URL? {
+        guard var parts=URLComponents(url:ref, resolvingAgainstBaseURL:false),
+              let srcParts=URLComponents(url:source, resolvingAgainstBaseURL:false),
+              let refScheme=parts.scheme?.lowercased(), let srcScheme=srcParts.scheme?.lowercased(),
+              let refHost=parts.host?.lowercased(), let srcHost=srcParts.host?.lowercased() else{return nil}
+        let refPort=parts.port ?? (refScheme=="https" ? 443 : 80)
+        let srcPort=srcParts.port ?? (srcScheme=="https" ? 443 : 80)
+        parts.user=nil;parts.password=nil;parts.query=nil;parts.fragment=nil
+        if !(refScheme==srcScheme && refHost==srcHost && refPort==srcPort) { parts.path="/" }
+        return parts.url
     }
     func configure(_ process:Process, for url:URL) {
         guard url==source, expires>Date() else{return}

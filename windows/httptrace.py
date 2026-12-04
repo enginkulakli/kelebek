@@ -1,6 +1,6 @@
 """Observe headers assembled by yt-dlp's urllib HTTP connection, without logging values."""
 from contextvars import ContextVar
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from keltrace import request_stage, safe_record
 
@@ -12,16 +12,60 @@ def referer_for(source, value):
     def origin(raw):
         try:
             parts = urlsplit(raw)
-            if parts.scheme in ('http', 'https') and parts.hostname and parts.username is None:
-                return parts.scheme, parts.hostname, parts.port or (443 if parts.scheme == 'https' else 80)
+            if parts.scheme in ('http', 'https') and parts.hostname and parts.username is None and parts.password is None:
+                return parts.scheme.lower(), parts.hostname.lower(), parts.port or (443 if parts.scheme.lower() == 'https' else 80)
         except ValueError:
             pass
         return None
 
-    allowed = origin(source)
-    if not allowed or origin(value) != allowed or any(c in value for c in '\r\n'):
+    source_origin = origin(source)
+    ref_origin = origin(value)
+    if not source_origin or not ref_origin or any(c in value for c in '\r\n'):
         return lambda _: None
-    return lambda url: value if origin(url) == allowed else None
+
+    ref_parts = urlsplit(value)
+    same_origin_ref = urlunsplit((ref_parts.scheme.lower(), ref_parts.netloc, ref_parts.path or '/', '', ''))
+    cross_origin_ref = f'{ref_parts.scheme.lower()}://{ref_parts.netloc}/'
+    allowed_urls = {source}
+    hls_verified = urlsplit(source).path.lower().endswith('.m3u8')
+
+    class Policy:
+        def __call__(self, url):
+            target_origin = origin(url)
+            if not target_origin:
+                return None
+            logical_url = logical_request.get()
+            in_scope = (
+                url in allowed_urls
+                or logical_url in allowed_urls
+                or target_origin == source_origin
+                or (hls_verified and (logical_url is not None or request_stage(url, source)[0] in ('manifest', 'segment')))
+            )
+            if not in_scope:
+                return None
+            return same_origin_ref if target_origin == ref_origin else cross_origin_ref
+
+        def observe_response(self, url, status, headers):
+            nonlocal hls_verified
+            logical_url = logical_request.get()
+            tracked = url in allowed_urls or logical_url in allowed_urls
+            if status in (301, 302, 303, 307, 308) and (tracked or hls_verified):
+                location = headers.get('Location') if headers else None
+                if location:
+                    try:
+                        target = urljoin(url, location)
+                        if origin(target) and len(allowed_urls) < 64:
+                            allowed_urls.add(target)
+                    except ValueError:
+                        pass
+            elif 200 <= status < 300 and tracked:
+                ctype = (headers.get('Content-Type') if headers else '') or ''
+                mime = ctype.split(';', 1)[0].strip().lower()
+                path = urlsplit(url).path.lower()
+                if path.endswith('.m3u8') or 'mpegurl' in mime or mime in ('', 'application/octet-stream', 'text/plain'):
+                    hls_verified = True
+
+    return Policy()
 
 
 def install_urllib_trace(trace, referer=lambda _: None):
@@ -56,6 +100,9 @@ def install_urllib_trace(trace, referer=lambda _: None):
         finally:
             if added:
                 request.unredirected_hdrs.pop('Referer', None)
+        observe = getattr(referer, 'observe_response', None)
+        if observe is not None:
+            observe(url, response.status, response.headers)
         if trace is None:
             return response
         status = response.status
@@ -69,7 +116,6 @@ def install_urllib_trace(trace, referer=lambda _: None):
         fields['refererDecision'] = 'applied' if added else 'existingHeader' if fields.get('hasReferer') else 'outsideScopeOrNotConfigured'
         location = response.headers.get('Location')
         if status in (301, 302, 303, 307, 308) and location:
-            from urllib.parse import urljoin
             fields['stage'] = 'redirect'
             try:
                 target = urljoin(url, location)
@@ -123,6 +169,9 @@ def install_requests_trace(trace, referer=lambda _: None):
             active.reset(token)
             if added:
                 prepared.headers.pop("Referer", None)
+        observe = getattr(referer, 'observe_response', None)
+        if observe is not None:
+            observe(prepared.url, response.status_code, response.headers)
         if trace is None:
             return response
 

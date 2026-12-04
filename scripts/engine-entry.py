@@ -21,23 +21,25 @@ if __name__ == "__main__":
 
         source = os.environ.pop("KELEBEK_HLS_SOURCE", "")
         value = os.environ.pop("KELEBEK_HLS_REFERER", "")
+        scoped = bool(value and source and sys.argv[-1:] == [source])
         if trace is not None:
             from keltrace import safe_record
             safe_record(trace,dict(stage="referer",result="seen",observer="engine",url=trace.url,
-                                   hasReferer=bool(value),refererDecision="configured" if value and source and sys.argv[-1:]==[source]
+                                   hasReferer=bool(value),refererDecision="configured" if scoped
                                    else "sourceMismatch" if value else "notReceived"))
-        if trace is not None or (source and value and sys.argv[-1:]==[source]):
+        if trace is not None or scoped:
             from httptrace import install_requests_trace, install_urllib_trace, logical_request, referer_for
-            referer = referer_for(source, value) if source and value and sys.argv[-1:]==[source] else lambda _: None
+            referer = referer_for(source, value) if scoped else lambda _: None
             install_urllib_trace(trace, referer)
             install_requests_trace(trace, referer)
-        if trace is not None:
             original = yt_dlp.YoutubeDL.urlopen
 
             def observed(self, req):
                 token = logical_request.set(getattr(req, "url", req if isinstance(req, str) else None))
                 try:
-                    return observe_request(lambda value: original(self, value), trace, req)
+                    if trace is not None:
+                        return observe_request(lambda value: original(self, value), trace, req)
+                    return original(self, req)
                 finally:
                     logical_request.reset(token)
 

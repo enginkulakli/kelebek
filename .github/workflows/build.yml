@@ -30,6 +30,11 @@ jobs:
       - run: swiftc -swift-version 5 -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/settings_history.swift -o build/settings-history && build/settings-history
       - run: python -m pip install imageio-ffmpeg==0.6.0
       - run: python tests/streams.py
+      - run: python3 tests/referer-policy.py
+      - run: PATH="$PWD/build/media:$PATH" build/runtime-env/bin/python tests/hls-request-path.py
+      - run: |
+          swiftc -swift-version 5 -target arm64-apple-macos13 -module-cache-path build/cache -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/safari-referer.swift -o build/safari-referer
+          python3 tests/safari-referer.py
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
