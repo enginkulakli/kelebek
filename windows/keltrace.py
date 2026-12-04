@@ -24,7 +24,7 @@ LABELS = dict(discovery="Kaynak keşfi", selection="Kaynak seçimi", bridge="Mas
               segment="Medya parçası", redirect="Yönlendirme", ffmpeg="FFmpeg", http="HTTP")
 ENUMS = dict(stage=STAGES, result=RESULTS, method=METHODS, reason=REASONS,
              browser=["Safari","Chrome","Edge","Firefox","Desktop"], media=["HLS","DASH","MP4","WebM","unknown"],
-             requestStage=["entryManifest","childPlaylist","segment"],player=["HTML5","blob"], extractor=["Youtube","Generic","HTML5MediaEmbed","Vimeo","TikTok","Twitter","Instagram","Facebook","other"])
+             requestStage=["entryManifest","childPlaylist","segment"], requestVerb=["GET","HEAD","POST"],player=["HTML5","blob"], extractor=["Youtube","Generic","HTML5MediaEmbed","Vimeo","TikTok","Twitter","Instagram","Facebook","other"])
 RESULT_LABELS=dict(seen="gözlendi",duplicate="tekrar görüldü",excluded="elendi",selected="seçildi",sent="gönderildi",accepted="kabul edildi",start="başladı",ok="başarılı",fail="hata",paused="duraklatıldı")
 LIMIT=4000
 TTL=7*86400
@@ -49,8 +49,10 @@ def clean(event):
     for k in ('count','frame','parent','playerId','durationMs','afterPlayMs','http','exit'):
         v=event.get(k)
         if type(v) is int and -1<=v<=2147483647:out[k]=v
-    for k in ('source','candidate','page','parentPage'):
+    for k in ('source','candidate','finalSource','page','parentPage'):
         if re.fullmatch('[0-9a-f]{20}',str(event.get(k,''))):out[k]=event[k]
+    for k in ('hasReferer','hasOrigin','hasUserAgent'):
+        if type(event.get(k)) is bool:out[k]=event[k]
     for k in ('browserVersion',):
         if re.fullmatch(r'[0-9]{1,4}(?:\.[0-9]{1,5}){0,3}',str(event.get(k,''))):out[k]=event[k]
     return out if 'stage' in out and 'result' in out else {}
@@ -83,7 +85,7 @@ def record(root,operation,events):
     for item in events[:96]:
         ev=clean(item)
         if not ev:continue
-        for raw,name in [('candidateUrl','candidate'),('url','source'),('pageUrl','page'),('parentUrl','parentPage')]:
+        for raw,name in [('candidateUrl','candidate'),('finalUrl','finalSource'),('url','source'),('pageUrl','page'),('parentUrl','parentPage')]:
             value=item.get(raw)
             if isinstance(value,str) and value:
                 ev[name]=hmac.new(bytes.fromhex(key),value.encode(),hashlib.sha256).hexdigest()[:20]
@@ -142,7 +144,7 @@ def report(root,op,target,media=None):
     summary=f"İşlem {op}\n{len(rows)} olay kaydedildi.\nSon gözlem: {describe(rows[-1])}\n"+'\n'.join(errors)
     files={'summary.txt':summary,'events.jsonl':'\n'.join(json.dumps(e,ensure_ascii=False) for e in rows)+'\n',
         'errors.txt':'\n'.join(errors) or 'Hata kaydedilmedi.', 'environment.json':json.dumps(env,ensure_ascii=False,indent=2),
-        'README.txt':'Saatler UTC. Kaynak, sayfa ve üst sayfa kimlikleri yalnızca aynı kayıt oturumu içinde karşılaştırılabilir. HTTP 404 tek başına bağlantının süresinin dolduğunu kanıtlamaz. Gözlenemeyen alt aşamalar tahmin edilmez. Raporu paylaşmadan önce içeriğini inceleyebilirsiniz.'}
+        'README.txt':'Saatler UTC. Kaynak, sayfa ve üst sayfa kimlikleri yalnızca aynı kayıt oturumu içinde karşılaştırılabilir. HTTP 404 tek başına bağlantının süresinin dolduğunu kanıtlamaz. finalSource, ağ katmanının döndürdüğü anonim son adrestir. HTTP yönlendirme kodları yalnızca gözlendiğinde yazılır. Başlık alanları, yt-dlp ağ adaptöründen önceki istekteki isimleri gösterir. Başlık değerleri kaydedilmez. Raporu paylaşmadan önce içeriğini inceleyebilirsiniz.'}
     target=Path(target)
     with tempfile.NamedTemporaryFile(dir=target.parent,delete=False) as f:tmp=Path(f.name)
     try:
@@ -207,11 +209,26 @@ def observe_request(original,trace,request):
         if url==trace.url:fields['requestStage']='entryManifest'
         elif urlsplit(trace.url).path.lower().endswith('.m3u8') and path.endswith('.m3u8'):fields['requestStage']='childPlaylist'
     elif stage=='segment':fields['requestStage']='segment'
+    headers=getattr(request,'headers',None)
+    if headers is not None:
+        names={key.lower() for key in headers}
+        fields.update(requestVerb=getattr(request,'method',None),hasOrigin='origin' in names,hasReferer='referer' in names)
+        # yt-dlp may add a default UA inside urlopen; only assert presence.
+        if 'user-agent' in names:fields['hasUserAgent']=True
+    elif isinstance(request,str):
+        fields['requestVerb']='GET'
+
+    def outcome(response):
+        final_url=getattr(response,'url',None)
+        if final_url and final_url!=url:
+            return dict(fields,finalUrl=final_url)
+        return fields
+
     start=time.monotonic()
     try:response=original(request)
     except Exception as e:
         code=getattr(e,'status',None) or getattr(e,'code',None)
-        ev=dict(stage=stage,result='fail',**fields,reason=reason(e),durationMs=int(1000*(time.monotonic()-start)))
+        ev=dict(stage=stage,result='fail',**outcome(getattr(e,'response',e)),reason=reason(e),durationMs=int(1000*(time.monotonic()-start)))
         if isinstance(code,int):
             ev['http']=int(code)
             if code in (401,403,404,410):ev['reason']='http'+str(int(code))
@@ -222,13 +239,13 @@ def observe_request(original,trace,request):
         if stage=='segment':trace.segment_seen=True
         code=getattr(response,'status',None)
         if isinstance(code,int) and 200<=code<300:
-            try:record(trace.root,trace.op,[dict(stage=stage,result='ok',http=int(code),**fields)])
+            try:record(trace.root,trace.op,[dict(stage=stage,result='ok',http=int(code),**outcome(response))])
             except (OSError,ValueError,sqlite3.Error):pass
     # Some adapters expose the original redirect responses. Never infer a 302
     # merely from a changed final URL.
     for hop in (getattr(response,'history',None) or [])[:8]:
         code=getattr(hop,'status',None) or getattr(hop,'status_code',None)
         if type(code) is int and 300<=code<400:
-            try:record(trace.root,trace.op,[dict(stage='redirect',result='seen',http=code,url=getattr(hop,'url',url))])
+            try:record(trace.root,trace.op,[dict(stage='redirect',result='seen',http=code,url=getattr(hop,'url',url),candidateUrl=trace.url)])
             except (OSError,ValueError,sqlite3.Error):pass
     return response
