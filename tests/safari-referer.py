@@ -15,13 +15,13 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     dest = root / 'out'
     dest.mkdir()
-    subprocess.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'color=s=320x240:d=2',
+    subprocess.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'color=s=480x270:d=2',
                     '-c:v', 'libx264', '-f', 'hls', str(root/'child.m3u8')], check=True)
     subprocess.run([ffmpeg, '-v', 'error', '-i', str(root/'child.m3u8'), '-c', 'copy',
                     str(root/'movie.mp4')], check=True)
     media_requests = []
     ua = 'Kelebek Safari fixture'
-    master = b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=250000\nchild.m3u8\n'
+    master = b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=250000,RESOLUTION=480x270\nchild.m3u8\n'
     observed = []
     unrelated = []
 

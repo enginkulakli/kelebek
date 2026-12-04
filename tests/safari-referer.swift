@@ -14,8 +14,11 @@ import Foundation
         var context:[String:Any]=["url":url,"jobId":op.uuidString,"referer":ref]
         if CommandLine.arguments.count>4 {context["userAgent"]=CommandLine.arguments[4]}
         let result=try handle(context.merging(["action":"probe"]){_,value in value},wake:false)
-        guard let format=(result["formats"] as? [[String:String]])?.first?["id"] else{
+        guard let formats=result["formats"] as? [[String:String]],let format=formats.first?["id"] else{
             throw Problem("Manifest çözümlemesi başarısız.")
+        }
+        if url.hasSuffix("/entry.m3u8"), !formats.contains(where:{$0["label"]=="270p"}) {
+            throw Problem("Manifestteki 270p seçeneği bulunamadı.")
         }
         UserDefaults.standard.set(folder,forKey:"folder")
         let store=Store(root:support,integrate:false)

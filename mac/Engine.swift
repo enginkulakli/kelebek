@@ -225,7 +225,7 @@ private func probeSource(_ u:URL,_ trace:MediaTrace?,_ context:SafariRequestCont
     let merger=ffmpeg()
     var formats=[Format]()
     var heights=Set<Int>()
-    let labels=[4320:" (8K)",2160:" (4K)",1440:" (2K)",1080:" (Full HD)",720:" (HD)",480:"",360:"",240:""]
+    let labels=[4320:" (8K)",2160:" (4K)",1440:" (2K)",1080:" (Full HD)",720:" (HD)"]
     for row in rows.reversed() {
         guard var id=row["format_id"] as? String,validID(id),row["vcodec"] as? String != "none" else{continue}
         if row["acodec"] as? String=="none",let audio=audio {
@@ -233,8 +233,8 @@ private func probeSource(_ u:URL,_ trace:MediaTrace?,_ context:SafariRequestCont
             id+="+"+audio
         }
         if formats.isEmpty {formats.append(Format(id:id,label:"Otomatik (En iyi kalite)"))}
-        if let h=row["height"] as? Int,let suffix=labels[h],heights.insert(h).inserted {
-            formats.append(Format(id:id,label:"\(h)p"+suffix))
+        if let h=row["height"] as? Int,h>0,heights.insert(h).inserted {
+            formats.append(Format(id:id,label:"\(h)p"+(labels[h] ?? "")))
         }
     }
     if rows.isEmpty && (item["formats"] as? [[String:Any]])?.contains(where:{($0["has_drm"] as? Bool)==true})==true{throw Problem("Video DRM ile korunuyor.", reason:"drm")}
