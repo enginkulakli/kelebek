@@ -17,6 +17,7 @@ jobs:
           python-version: "3.12"
       - run: node tests/extension.cjs
       - run: node tests/overlay.cjs
+      - run: node tests/script-diagnostics.cjs
       - uses: ./.github/actions/media-runtime
       - run: scripts/package-mac.sh
       - run: python3 scripts/firefox.py
@@ -117,6 +118,7 @@ jobs:
       - run: python -m compileall -q windows
       - run: node tests/extension.cjs
       - run: node tests/overlay.cjs
+      - run: node tests/script-diagnostics.cjs
       - run: python scripts/sound.py build/media/kelebek.wav
       - run: pyinstaller --noconfirm --onedir --name Kelebek --collect-all yt_dlp --collect-all yt_dlp_ejs --copy-metadata yt-dlp --add-data "extension;extension" --add-data "extension-id.txt;." --add-data "LICENSE;." --add-data "windows/version.txt;." --add-data "build/media;media" windows/kelebek.py
       - run: python tests/diagnostics.py
@@ -225,6 +227,7 @@ jobs:
       - run: python -m pip install imageio-ffmpeg==0.6.0 selenium==4.35.0
       - run: python tests/firefox.py
   firefox-sign:
+    if: github.ref_name != 'experiment/devtools-script-diagnostics'
     uses: ./.github/workflows/firefox-sign.yml
     secrets:
       AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}

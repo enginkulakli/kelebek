@@ -87,3 +87,15 @@ Dağıtıcı, Mozilla geliştirici hesabından aldığı JWT kimliğini GitHub A
 | Windows x64 | c262f9b ara sürümü paketlendi. Son uygulama commit’inde Windows çalıştırıcısı atanmadı. Yeniden denemede ve Windows 2025 yapılandırmasıyla başlatılan çalışmada nihai EXE üretilemedi. |
 
 [Mac ve uzantı paketleri](https://github.com/enginkulakli/kelebek/actions/runs/46771169024/attempts/1) · [Windows ara derlemesi](https://github.com/enginkulakli/kelebek/actions/runs/46769870489/artifacts/15553705465) · [Son derleme girişimi](https://github.com/enginkulakli/kelebek/actions/runs/46801567473)
+
+### Geliştirici aracı tanılaması (deneysel)
+
+Kelebek araç çubuğunu açın ve **Bu siteyi incele** düğmesine basın.
+Kontrol yalnızca o anda etkin sekmenin ana belgesindeki Resource Timing
+kayıtlarını bir kez okur. Bir tercih kaydetmez ve sonuç panel kapanınca silinir.
+Yalnızca jsDelivr üzerindeki belirli `disable-devtool` paket yollarını gösterir.
+Sonuçta sorgu dizesi ve URL parçası bulunmaz. İstekler ve oynatma olduğu gibi devam eder.
+
+Aday betik kaydı, oynatıcının neden durduğunu kanıtlamaz. Alt çerçeveler, satır içi
+ve paketlenmiş betikler, diğer CDN’ler veya Resource Timing arabelleğinden çıkmış
+kayıtlar bu denemenin kapsamı dışındadır. HTTP 403/404 ve DRM ayrı konulardır.
