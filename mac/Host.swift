@@ -45,10 +45,18 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
         return ["jobId":id.uuidString,"status":job.status,"progress":job.fraction,"detail":job.detail]
     }
     let u=try checked(m["url"] as? String ?? "")
-    let context=wake ? nil:SafariRequestContext(source:u,value:m["referer"] as? String)
+    let value=m["referer"] as? String
+    let context=wake ? nil:SafariRequestContext(source:u,value:value)
+    var events=m["events"] as? [[String:Any]] ?? []
+    if !wake {
+        events.insert(["stage":"referer","result":"seen","observer":"nativeBridge","url":u.absoluteString,
+                       "hasReferer":value != nil,"refererDecision":context != nil ? "accepted" : value == nil ? "notReceived":"rejected",
+                       "componentCommit":Bundle.main.object(forInfoDictionaryKey:"KelebekGitCommit") as? String ?? "",
+                       "componentVersion":packageVersion],at:0)
+    }
     switch m["action"] as? String {
     case "probe":
-        let info=try probe(u,operation:m["jobId"] as? String,events:m["events"] as? [[String:Any]] ?? [],context:context)
+        let info=try probe(u,operation:m["jobId"] as? String,events:events,context:context)
         if !info.sources.isEmpty{return ["sources":info.sources]}
         return ["title":info.title,"formats":info.formats.map{["id":$0.id,"label":$0.label]}]
     case "enqueue":
@@ -58,7 +66,7 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
         job.autoContainer=true
         if let raw=m["jobId"] as? String,let id=UUID(uuidString:raw){job.id=id}
         let trace=MediaTrace(job.id.uuidString,u.absoluteString)
-        trace?.events=m["events"] as? [[String:Any]] ?? []
+        trace?.events=events
         trace?.add("queue","sent")
         var accepted=false
         defer{trace?.finish("queue",accepted ? nil:Problem("Kuyruk onayı alınamadı."))}

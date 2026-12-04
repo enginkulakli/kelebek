@@ -66,6 +66,7 @@ def install_urllib_trace(trace, referer=lambda _: None):
         for key, name in [('hasReferer', 'referer'), ('hasOrigin', 'origin'),
                           ('hasUserAgent', 'user-agent'), ('hasCookie', 'cookie')]:
             fields[key] = name in names
+        fields['refererDecision'] = 'applied' if added else 'existingHeader' if fields.get('hasReferer') else 'outsideScopeOrNotConfigured'
         location = response.headers.get('Location')
         if status in (301, 302, 303, 307, 308) and location:
             from urllib.parse import urljoin
@@ -135,6 +136,7 @@ def install_requests_trace(trace, referer=lambda _: None):
             for key, name in [('hasReferer', 'referer'), ('hasOrigin', 'origin'),
                               ('hasUserAgent', 'user-agent'), ('hasCookie', 'cookie')]:
                 fields[key] = name in names
+        fields['refererDecision'] = 'applied' if added else 'existingHeader' if fields.get('hasReferer') else 'outsideScopeOrNotConfigured'
         location = response.headers.get('Location')
         if status in (301, 302, 303, 307, 308) and location:
             fields['stage'] = 'redirect'

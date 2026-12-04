@@ -154,11 +154,14 @@ function observeMedia(api, safariDiagnostics=false){
       const url=parseHttpUrl(d.url);
       const value=d.requestHeaders.find(h=>h.name.toLowerCase()==='referer')?.value;
       const ref=parseHttpUrl(value);
-      if(ref && ref.origin===url.origin && !ref.username && !ref.password && !ref.search && !ref.hash &&
-         !d.requestHeaders.some(h=>/^(cookie|authorization)$/i.test(h.name))){
-        contexts.set(d.requestId,{id,url:d.url,value,at:Date.now()});
-        if(contexts.size>64)contexts.delete(contexts.keys().next().value);
-      }
+      let decision='ready';
+      if(value==null)decision='headerNotVisible';
+      else if(!ref || ref.username || ref.password || ref.search || ref.hash)decision='unsafeReferer';
+      else if(ref.origin!==url.origin)decision='crossOrigin';
+      else if(d.requestHeaders.some(h=>/^(cookie|authorization)$/i.test(h.name)))decision='credentialedRequest';
+      contexts.set(d.requestId,{id,url:d.url,hasReferer:value!=null,decision,
+        value:decision==='ready'?value:undefined,at:Date.now()});
+      if(contexts.size>64)contexts.delete(contexts.keys().next().value);
     }
     if(!watching.has(id))return;
     const names=new Set(d.requestHeaders.map(h=>h.name.toLowerCase()));
@@ -206,10 +209,16 @@ function observeMedia(api, safariDiagnostics=false){
     const frame=frames.get(key(sender.tab.id,sender.frameId));
     return frame?[...frame.manifests,...frame.files].filter(x=>(!x.doc || !sender.documentId || x.doc===sender.documentId) && (!x.documentUrl || !sender.url || x.documentUrl.split('#')[0]===sender.url.split('#')[0])):[];
   };
-  sources.referer=(sender,url)=>{
-    if(!sources(sender).some(candidate=>candidate.url===url))return undefined;
-    return usable.get(key(sender.tab.id,sender.frameId))?.find(x=>x.url===url && Date.now()-x.at<120000)?.value;
+  sources.refererDecision=(sender,url)=>{
+    if(mediaKind(url)!=='HLS')return {decision:'notHLS'};
+    if(!sources(sender).some(candidate=>candidate.url===url))return {decision:'noMatchingFrameRequest'};
+    const entry=usable.get(key(sender.tab.id,sender.frameId))?.find(x=>x.url===url);
+    if(!entry)return {decision:'headersNotObserved'};
+    const {hasReferer,decision,value}=entry;
+    if(Date.now()-entry.at>=120000)return {hasReferer,decision:'observationExpired'};
+    return {hasReferer,decision,value};
   };
+  sources.referer=(sender,url)=>sources.refererDecision(sender,url).value;
   sources.watch=(sender,on)=>{
     const id=key(sender.tab.id,sender.frameId);
     if(on)watching.add(id);else{watching.delete(id);responses.delete(id);}

@@ -15,14 +15,14 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-STAGES = "discovery selection bridge queue probe download manifest segment redirect ffmpeg yt-dlp http".split()
+STAGES = "referer discovery selection bridge queue probe download manifest segment redirect ffmpeg yt-dlp http".split()
 RESULTS = "seen duplicate excluded selected sent accepted start ok fail paused".split()
 METHODS = "html timing network extractor page direct auto user manifest frame blob HTML5 segment".split()
 REASONS = "http404 http403 http410 http401 network drm unsupported format pairing connection no-source no-ack process multiple unknown".split()
 LABELS = dict(discovery="Kaynak keşfi", selection="Kaynak seçimi", bridge="Masaüstü bağlantısı",
               queue="Kuyruk", probe="Kaynak çözümleme", download="İndirme", manifest="Manifest",
               segment="Medya parçası", redirect="Yönlendirme", ffmpeg="FFmpeg", http="HTTP")
-ENUMS = dict(observer=["browser","engine","engineTransport"],stage=STAGES, result=RESULTS, method=METHODS, reason=REASONS,
+ENUMS = dict(observer=["browser","nativeBridge","engine","engineTransport"],stage=STAGES, refererDecision=["ready","headerNotVisible","unsafeReferer","crossOrigin","credentialedRequest","notHLS","noMatchingFrameRequest","headersNotObserved","observationExpired","accepted","notReceived","rejected","configured","sourceMismatch","applied","existingHeader","outsideScopeOrNotConfigured"], result=RESULTS, method=METHODS, reason=REASONS,
              browser=["Safari","Chrome","Edge","Firefox","Desktop"], media=["HLS","DASH","MP4","WebM","unknown"],
              requestStage=["entryManifest","childPlaylist","segment"], requestVerb=["GET","HEAD","POST"],player=["HTML5","blob"], extractor=["Youtube","Generic","HTML5MediaEmbed","Vimeo","TikTok","Twitter","Instagram","Facebook","other"])
 RESULT_LABELS=dict(seen="gözlendi",duplicate="tekrar görüldü",excluded="elendi",selected="seçildi",sent="gönderildi",accepted="kabul edildi",start="başladı",ok="başarılı",fail="hata",paused="duraklatıldı")
@@ -53,7 +53,8 @@ def clean(event):
         if re.fullmatch('[0-9a-f]{20}',str(event.get(k,''))):out[k]=event[k]
     for k in ('hasReferer','hasOrigin','hasUserAgent','hasCookie'):
         if type(event.get(k)) is bool:out[k]=event[k]
-    for k in ('browserVersion',):
+    if re.fullmatch(r'[0-9a-f]{40}',str(event.get('componentCommit',''))):out['componentCommit']=event['componentCommit']
+    for k in ('browserVersion','componentVersion'):
         if re.fullmatch(r'[0-9]{1,4}(?:\.[0-9]{1,5}){0,3}',str(event.get(k,''))):out[k]=event[k]
     return out if 'stage' in out and 'result' in out else {}
 
@@ -142,6 +143,11 @@ def report(root,op,target,media=None):
         return f"{e['time']} · {LABELS.get(e['stage'],e['stage'])} · {RESULT_LABELS[e['result']]} · kaynak {e.get('source','—')} · {e.get('reason','')} {e.get('http','')}"
     errors=[describe(e) for e in rows if e['result']=='fail' or e.get('http',0)>=400]
     summary=f"İşlem {op}\n{len(rows)} olay kaydedildi.\nSon gözlem: {describe(rows[-1])}\n"+'\n'.join(errors)
+    summary+='\n\nReferer aktarım kararları\n'
+    for e in rows:
+        if 'refererDecision' not in e:continue
+        header='var' if e.get('hasReferer') is True else 'yok' if e.get('hasReferer') is False else 'gözlenmedi'
+        summary+=f"{e.get('observer','?')} · {e.get('source','?')} · {header} · {e['refererDecision']} · sürüm {e.get('componentVersion','—')} · commit {e.get('componentCommit','—')}\n"
     browser={}
     for e in rows:
         if e.get('observer')=='browser' and e.get('source') and 200<=e.get('http',0):

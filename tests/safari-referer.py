@@ -1,4 +1,5 @@
 """Authorized HLS fixture through the desktop Safari message handler and queue."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -56,6 +57,14 @@ with tempfile.TemporaryDirectory() as tmp:
         referer = origin + '/fixture-private-ref'
         url = origin + '/entry.m3u8'
         env = dict(os.environ, HOME=tmp, CFFIXED_USER_HOME=tmp, NO_PROXY='127.0.0.1', no_proxy='127.0.0.1')
+        trace_root = root/'Library/Application Support/Kelebek/Tanilama'
+        worker = 'build/root/Kelebek.app/Contents/Resources/yt-dlp/yt-dlp'
+        def control(**request):
+            result = subprocess.check_output([worker, '--kelebek-diagnostics'], env=env,
+                                             input=json.dumps(dict(root=str(trace_root), **request)).encode())
+            return json.loads(result)
+
+        control(action='toggle', on=True)
         result = subprocess.run(['build/safari-referer', url, referer, dest], env=env, timeout=50, capture_output=True)
         assert result.returncode == 0, 'Yerel Safari köprü/kuyruk testi başarısız.'
         assert observed[0] == ('entry.m3u8', False)
@@ -63,7 +72,12 @@ with tempfile.TemporaryDirectory() as tmp:
         subprocess.run([ffmpeg, '-v', 'error', '-i', next(dest.glob('*.mkv')), '-f', 'null', '-'], check=True)
         assert b'fixture-private-ref' not in (root/'Library/Application Support/Kelebek/indirilenler.json').read_bytes()
         redirect = origin + '/redirect.m3u8'
-        worker = 'build/root/Kelebek.app/Contents/Resources/yt-dlp/yt-dlp'
+        attempts = control(action='list')
+        rows = [row for entry in attempts for row in control(action='view', op=entry['id'])]
+        for observer, decision in [('nativeBridge', 'notReceived'), ('nativeBridge', 'accepted'),
+                                   ('engine', 'configured'), ('engineTransport', 'applied')]:
+            assert any(r.get('observer') == observer and r.get('refererDecision') == decision for r in rows)
+        assert 'fixture-private-ref' not in json.dumps(rows)
         result = subprocess.run([worker, '--ignore-config', '--dump-single-json', '--', redirect],
                                 env=dict(env, KELEBEK_HLS_SOURCE=redirect, KELEBEK_HLS_REFERER=referer),
                                 capture_output=True, timeout=20)

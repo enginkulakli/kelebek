@@ -30,6 +30,8 @@ jobs:
       - name: Paket içeriğini doğrula
         run: |
           lipo build/root/Kelebek.app/Contents/MacOS/Kelebek -verify_arch arm64
+          test "$(plutil -extract KelebekGitCommit raw build/root/Kelebek.app/Contents/Info.plist)" = "$GITHUB_SHA"
+          grep -Fq "$GITHUB_SHA" build/root/Kelebek.app/Contents/PlugIns/KelebekSafari.appex/Contents/Resources/background.js
           pkgutil --payload-files build/Kelebek-0.3.5-macOS-arm64.pkg > build/pkg-files.txt
           grep -F 'PlugIns/KelebekSafari.appex/Contents/MacOS/KelebekSafari' build/pkg-files.txt
           cp build/Kelebek-0.3.5-macOS-arm64.pkg build/Kelebek-HLS-Safari-ARM64.pkg

@@ -12,6 +12,7 @@ for name in ["source.js","icon.png","LICENSE"]:
     shutil.copyfile(Path("extension")/name,res/name)
 for name in ["background.js","pair.js"]:
     shutil.copyfile(Path("safari")/name,res/name)
+(res/"background.js").write_text("const KELEBEK_SAFARI_COMMIT = "+json.dumps(os.environ.get("KELEBEK_GIT_COMMIT",""))+";\n"+(res/"background.js").read_text())
 content=Path("extension/content.js").read_text().replace("chrome.","browser.")
 (res/"content.js").write_text(content)
 (res/"settings.js").write_text(Path("extension/settings.js").read_text().replace("chrome.","browser."))

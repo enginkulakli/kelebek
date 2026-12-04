@@ -2,7 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 app=build/root/Kelebek.app/Contents
-export KELEBEK_MAC_VERSION=0.3.5 KELEBEK_MAC_BUILD=9
+export KELEBEK_MAC_VERSION=0.3.5 KELEBEK_MAC_BUILD=10
+export KELEBEK_GIT_COMMIT="$(git rev-parse HEAD)"
 export KELEBEK_SIGN_ID="${KELEBEK_SIGN_ID:--}"
 if [[ -n ${KELEBEK_NOTARY_PROFILE:-} && ( $KELEBEK_SIGN_ID != 'Developer ID Application:'* || ${KELEBEK_INSTALLER_ID:-} != 'Developer ID Installer:'* ) ]]; then
     echo 'Noter onayı için Developer ID Application ve Developer ID Installer kimlikleri gerekli.' >&2
@@ -22,6 +23,7 @@ cat > "$app/Info.plist" <<PLIST
 <key>CFBundleDevelopmentRegion</key><string>tr</string>
 <key>CFBundleIconFile</key><string>Kelebek.icns</string>
 <key>CFBundleShortVersionString</key><string>$KELEBEK_MAC_VERSION</string>
+<key>KelebekGitCommit</key><string>$KELEBEK_GIT_COMMIT</string>
 <key>CFBundleVersion</key><string>$KELEBEK_MAC_BUILD</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>

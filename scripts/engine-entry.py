@@ -21,6 +21,11 @@ if __name__ == "__main__":
 
         source = os.environ.pop("KELEBEK_HLS_SOURCE", "")
         value = os.environ.pop("KELEBEK_HLS_REFERER", "")
+        if trace is not None:
+            from keltrace import safe_record
+            safe_record(trace,dict(stage="referer",result="seen",observer="engine",url=trace.url,
+                                   hasReferer=bool(value),refererDecision="configured" if value and source and sys.argv[-1:]==[source]
+                                   else "sourceMismatch" if value else "notReceived"))
         if trace is not None or (source and value and sys.argv[-1:]==[source]):
             from httptrace import install_requests_trace, install_urllib_trace, logical_request, referer_for
             referer = referer_for(source, value) if source and value and sys.argv[-1:]==[source] else lambda _: None
