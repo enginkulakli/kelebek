@@ -1,0 +1,45 @@
+name: HLS tanılama test paketleri
+
+on:
+  push:
+    branches: [fix/v0.3.6-hls-root-cause]
+    paths: [.github/workflows/hls-test-packages.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    name: macOS ARM64 PKG ve Firefox XPI
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: b67f274
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: ./.github/actions/media-runtime
+      - run: scripts/package-mac.sh
+      - run: python3 scripts/firefox.py
+      - name: Paket içeriğini doğrula
+        run: |
+          lipo -verify_arch arm64 build/root/Kelebek.app/Contents/MacOS/Kelebek
+          pkgutil --payload-files build/Kelebek-0.3.5-macOS-arm64.pkg > build/pkg-files.txt
+          grep -F 'PlugIns/KelebekSafari.appex/Contents/MacOS/KelebekSafari' build/pkg-files.txt
+          python3 -m zipfile -t build/Kelebek-Firefox-0.3.5.xpi
+          cp build/Kelebek-0.3.5-macOS-arm64.pkg build/Kelebek-HLS-b67f274-arm64.pkg
+          cp build/Kelebek-Firefox-0.3.5.xpi build/Kelebek-HLS-b67f274-Firefox.xpi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kelebek-HLS-b67f274-macOS-ARM64
+          path: build/Kelebek-HLS-b67f274-arm64.pkg
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kelebek-HLS-b67f274-Firefox-unsigned
+          path: build/Kelebek-HLS-b67f274-Firefox.xpi
+          if-no-files-found: error
