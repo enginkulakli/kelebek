@@ -80,14 +80,42 @@ func extractorFailure(_ detail:String)->Problem {
     if ["requested format is not available","no video formats","no formats found"].contains(where:s.contains){return Problem("Seçilen format kaynakta kullanılamıyor. Kaliteleri yeniden getirin.", reason:"format")}
     return Problem("Video çözümlenemedi veya artık erişilebilir değil. Ayrıntılar kelebek.log dosyasında.")
 }
+// Volatile only: old jobs and the saved queue never contain header values.
+final class SafariRequestContext: NSObject {
+    static let jobs: NSCache<NSUUID, SafariRequestContext> = {
+        let cache=NSCache<NSUUID, SafariRequestContext>()
+        cache.countLimit=64
+        return cache
+    }()
+    let source:URL
+    let referer:URL
+    private let expires=Date().addingTimeInterval(30*60)
+
+    init?(source:URL, value:String?) {
+        guard source.pathExtension.lowercased()=="m3u8", let value, value==value.trimmingCharacters(in:.whitespacesAndNewlines),
+              !value.contains(where:{$0.isNewline}), let ref=try? checked(value), ref.query==nil, ref.fragment==nil,
+              let scheme=source.scheme?.lowercased(), scheme==ref.scheme?.lowercased(),
+              source.host?.lowercased()==ref.host?.lowercased() else{return nil}
+        let standard=scheme=="https" ? 443:80
+        guard (source.port ?? standard)==(ref.port ?? standard) else{return nil}
+        self.source=source;self.referer=ref
+    }
+    func configure(_ process:Process, for url:URL) {
+        guard url==source, expires>Date() else{return}
+        var env=process.environment ?? ProcessInfo.processInfo.environment
+        env["KELEBEK_HLS_SOURCE"]=source.absoluteString;env["KELEBEK_HLS_REFERER"]=referer.absoluteString
+        process.environment=env
+    }
+}
 private final class ProcessDiagnostics: @unchecked Sendable {
     var text = ""
 }
-func run(_ path:String,_ args:[String],extractor:Bool=false,trace:MediaTrace?=nil) throws -> Data {
+func run(_ path:String,_ args:[String],extractor:Bool=false,trace:MediaTrace?=nil,context:SafariRequestContext?=nil) throws -> Data {
     let p=Process(), pipe=Pipe()
     p.executableURL=URL(fileURLWithPath:path); p.arguments=args; p.standardOutput=pipe
     let errors=Pipe(), diagnostic=ProcessDiagnostics()
     if let trace=trace{trace.configure(p)}
+    if let context{context.configure(p,for:context.source)}
     p.standardError=errors
     let started=Date()
     do {try p.run()} catch {logFailure(path,error);throw Problem("Yardımcı işlem başlatılamadı: "+p.executableURL!.lastPathComponent)}
@@ -135,17 +163,17 @@ let common=["--ignore-config","--no-cache-dir","--no-playlist","--socket-timeout
 func direct(_ u:URL)->Bool {["mp4","webm"].contains(u.pathExtension.lowercased())}
 func validID(_ s:String)->Bool {s.range(of:#"\A[A-Za-z0-9_.-]{1,100}(\+[A-Za-z0-9_.-]{1,100})?\z"#,options:.regularExpression) != nil}
 struct Info {let title:String;let formats:[Format];let thumbnail:String?;var sources:[String]=[]}
-func probe(_ u:URL,operation:String?=nil,events:[[String:Any]] = [])throws ->Info {
+func probe(_ u:URL,operation:String?=nil,events:[[String:Any]] = [],context:SafariRequestContext?=nil)throws ->Info {
     let trace=MediaTrace(operation,u.absoluteString)
     trace?.events=Array(events.prefix(72));trace?.add("probe","start")
-    do {let result=try probeSource(u,trace);trace?.finish("probe");return result}
+    do {let result=try probeSource(u,trace,context);trace?.finish("probe");return result}
     catch {trace?.finish("probe",error);throw error}
 }
-private func probeSource(_ u:URL,_ trace:MediaTrace?)throws ->Info {
+private func probeSource(_ u:URL,_ trace:MediaTrace?,_ context:SafariRequestContext?)throws ->Info {
     if direct(u){return Info(title:u.deletingPathExtension().lastPathComponent,formats:[Format(id:"best",label:"Otomatik (En iyi kalite)")],thumbnail:nil)}
     trace?.add("yt-dlp","start")
     let data:Data
-    do {data=try run(try engine(),common+["--dump-single-json","--",u.absoluteString],extractor:true,trace:trace)}
+    do {data=try run(try engine(),common+["--dump-single-json","--",u.absoluteString],extractor:true,trace:trace,context:context)}
     catch {trace?.add("yt-dlp","fail");throw error}
     guard let item=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw Problem("Çıkarıcı geçerli video bilgisi döndürmedi.")}
     trace?.add("yt-dlp","ok",["extractor":item["extractor_key"] as? String ?? "other"])
@@ -284,11 +312,11 @@ private func validator(_ h:[String:String])->String? {
     if let e=h["etag"],e.hasPrefix("\""){return e}
     return h["last-modified"]
 }
-private func checkExtractorResume(_ work:URL, _ url:URL, _ format:String)throws {
+private func checkExtractorResume(_ work:URL, _ url:URL, _ format:String,_ context:SafariRequestContext?)throws {
     let files=try fm.contentsOfDirectory(at:work,includingPropertiesForKeys:nil)
     let partials=files.filter{$0.pathExtension=="part"}
     guard !partials.isEmpty,!files.contains(where:{$0.pathExtension=="ytdl"}) else{return}
-    let data=try run(try engine(),common+["-J","-f",format,"--",url.absoluteString])
+    let data=try run(try engine(),common+["-J","-f",format,"--",url.absoluteString],context:context)
     guard let info=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw Problem("Kaynak doğrulanamadı.")}
     let formats=info["requested_formats"] as? [[String:Any]] ?? [info]
     for part in partials {
@@ -398,13 +426,15 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
         }
         output=try publish(tmp,u.pathExtension.lowercased())
     } else {
-        try checkExtractorResume(work,u,job.format)
+        let context=SafariRequestContext.jobs.object(forKey:job.id as NSUUID)
+        try checkExtractorResume(work,u,job.format,context?.source==u ? context:nil)
         try control.check()
         let p=Process(),pipe=Pipe()
         p.executableURL=URL(fileURLWithPath:try engine())
         let started=Date();trace?.add("yt-dlp","start")
         let args=common+["-f",job.format,"--newline","--no-color","--progress","--progress-template","download:K|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s","--concurrent-fragments","4","--print","after_move:KELEBEK_PATH:%(filepath)s","-P",work.path,"-o","video.%(ext)s"]
         trace?.configure(p)
+        context?.configure(p,for:u)
         p.arguments=args+["--",u.absoluteString];p.standardOutput=pipe;p.standardError=pipe;p.standardInput=lease.file;try control.start(p)
         var buffer=Data()
         var diagnostic=""

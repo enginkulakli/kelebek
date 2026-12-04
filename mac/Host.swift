@@ -45,9 +45,10 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
         return ["jobId":id.uuidString,"status":job.status,"progress":job.fraction,"detail":job.detail]
     }
     let u=try checked(m["url"] as? String ?? "")
+    let context=wake ? nil:SafariRequestContext(source:u,value:m["referer"] as? String)
     switch m["action"] as? String {
     case "probe":
-        let info=try probe(u,operation:m["jobId"] as? String,events:m["events"] as? [[String:Any]] ?? [])
+        let info=try probe(u,operation:m["jobId"] as? String,events:m["events"] as? [[String:Any]] ?? [],context:context)
         if !info.sources.isEmpty{return ["sources":info.sources]}
         return ["title":info.title,"formats":info.formats.map{["id":$0.id,"label":$0.label]}]
     case "enqueue":
@@ -65,6 +66,7 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
         job.requestDeadline=Date().addingTimeInterval(7)
         try mkdir(inbox)
         let file=inbox.appendingPathComponent(job.id.uuidString+".json")
+        if let context{SafariRequestContext.jobs.setObject(context,forKey:job.id as NSUUID)}
         try JSONEncoder().encode(job).write(to:file,options:.atomic)
         if wake{_=try run("/usr/bin/open",["-g",Bundle.main.bundleURL.path])}
         for _ in 0..<70 {

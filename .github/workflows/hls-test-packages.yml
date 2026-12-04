@@ -24,6 +24,9 @@ jobs:
       - uses: ./.github/actions/media-runtime
       - run: scripts/package-mac.sh
       - run: python3 tests/packaged-trace.py
+      - run: python3 -m pip install imageio-ffmpeg==0.6.0
+      - run: swiftc -swift-version 5 -target arm64-apple-macos13 -module-cache-path build/cache -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/safari-referer.swift -o build/safari-referer
+      - run: python3 tests/safari-referer.py
       - name: Paket içeriğini doğrula
         run: |
           lipo build/root/Kelebek.app/Contents/MacOS/Kelebek -verify_arch arm64

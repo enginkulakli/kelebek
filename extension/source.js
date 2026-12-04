@@ -145,11 +145,22 @@ function frameResources() {
 function observeMedia(api, safariDiagnostics=false){
   const frames=new Map(), watching=new Set(), responses=new Map();
   const key=(tab,frame)=>tab+':'+frame;
-  const pending=new Map();
+  const pending=new Map(), contexts=new Map(), usable=new Map();
   // Read only these names, never copy header values into the trace.
   try { api.webRequest?.onBeforeSendHeaders?.addListener(d=>{
     const id=key(d.tabId,d.frameId);
-    if(!watching.has(id) || !d.requestHeaders)return;
+    if(!d.requestHeaders)return;
+    if(safariDiagnostics && d.tabId>=0 && d.method==='GET' && mediaKind(d.url)==='HLS'){
+      const url=parseHttpUrl(d.url);
+      const value=d.requestHeaders.find(h=>h.name.toLowerCase()==='referer')?.value;
+      const ref=parseHttpUrl(value);
+      if(ref && ref.origin===url.origin && !ref.username && !ref.password && !ref.search && !ref.hash &&
+         !d.requestHeaders.some(h=>/^(cookie|authorization)$/i.test(h.name))){
+        contexts.set(d.requestId,{id,url:d.url,value,at:Date.now()});
+        if(contexts.size>64)contexts.delete(contexts.keys().next().value);
+      }
+    }
+    if(!watching.has(id))return;
     const names=new Set(d.requestHeaders.map(h=>h.name.toLowerCase()));
     pending.set(d.requestId,{id,hasReferer:names.has('referer'),hasOrigin:names.has('origin'),hasUserAgent:names.has('user-agent')});
     if(safariDiagnostics)pending.get(d.requestId).hasCookie=names.has('cookie');
@@ -157,7 +168,12 @@ function observeMedia(api, safariDiagnostics=false){
   },{urls:['http://*/*','https://*/*']},['requestHeaders']); } catch { /* Some Safari versions expose responses only. */ }
   api.webRequest?.onHeadersReceived.addListener(d=>{
     const id=key(d.tabId,d.frameId);
-    if (d.type==='main_frame' || d.type==='sub_frame'){frames.delete(id);responses.delete(id);watching.delete(id);}
+    if (d.type==='main_frame' || d.type==='sub_frame'){frames.delete(id);responses.delete(id);watching.delete(id);usable.delete(id);}
+    const observed=contexts.get(d.requestId);contexts.delete(d.requestId);
+    if(observed?.id===id && observed.url===d.url && d.statusCode>=200 && d.statusCode<300){
+      const prior=usable.get(id)||[];usable.delete(id);usable.set(id,[observed,...prior.filter(x=>x.url!==d.url)].slice(0,4));
+      if(usable.size>64)usable.delete(usable.keys().next().value);
+    }
     const saved=pending.get(d.requestId);pending.delete(d.requestId);
     const context=watching.has(id)?{observer:'browser',requestVerb:d.method}: {};
     if(saved?.id===id && watching.has(id)){
@@ -184,11 +200,15 @@ function observeMedia(api, safariDiagnostics=false){
     if(hit && parseHttpUrl(d.redirectUrl))hit.finalUrl=d.redirectUrl;
   },{urls:['http://*/*','https://*/*']});
   api.tabs?.onRemoved?.addListener(tab=>{
-    for(const cache of [frames,watching,responses]) for(const id of cache.keys()) if(id.startsWith(tab+':')) cache.delete(id);
+    for(const cache of [frames,watching,responses,usable]) for(const id of cache.keys()) if(id.startsWith(tab+':')) cache.delete(id);
   });
   const sources=sender=>{
     const frame=frames.get(key(sender.tab.id,sender.frameId));
     return frame?[...frame.manifests,...frame.files].filter(x=>(!x.doc || !sender.documentId || x.doc===sender.documentId) && (!x.documentUrl || !sender.url || x.documentUrl.split('#')[0]===sender.url.split('#')[0])):[];
+  };
+  sources.referer=(sender,url)=>{
+    if(!sources(sender).some(candidate=>candidate.url===url))return undefined;
+    return usable.get(key(sender.tab.id,sender.frameId))?.find(x=>x.url===url && Date.now()-x.at<120000)?.value;
   };
   sources.watch=(sender,on)=>{
     const id=key(sender.tab.id,sender.frameId);

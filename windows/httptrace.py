@@ -8,7 +8,23 @@ from keltrace import request_stage, safe_record
 logical_request = ContextVar("kelebek_logical_request", default=None)
 
 
-def install_urllib_trace(trace):
+def referer_for(source, value):
+    def origin(raw):
+        try:
+            parts = urlsplit(raw)
+            if parts.scheme in ('http', 'https') and parts.hostname and parts.username is None:
+                return parts.scheme, parts.hostname, parts.port or (443 if parts.scheme == 'https' else 80)
+        except ValueError:
+            pass
+        return None
+
+    allowed = origin(source)
+    if not allowed or origin(value) != allowed or any(c in value for c in '\r\n'):
+        return lambda _: None
+    return lambda url: value if origin(url) == allowed else None
+
+
+def install_urllib_trace(trace, referer=lambda _: None):
     from yt_dlp.networking._urllib import HTTPHandler
 
     original = HTTPHandler.do_open
@@ -31,7 +47,17 @@ def install_urllib_trace(trace):
             conn.putheader = header
             return conn
 
-        response = original(handler, connection, request, **options)
+        value = referer(url)
+        added = bool(value and not request.has_header('Referer'))
+        if added:
+            request.add_unredirected_header('Referer', value)
+        try:
+            response = original(handler, connection, request, **options)
+        finally:
+            if added:
+                request.unredirected_hdrs.pop('Referer', None)
+        if trace is None:
+            return response
         status = response.status
         stage, detail = request_stage(logical_request.get() or url, trace.url)
         fields = dict(observer='engineTransport', url=url, candidateUrl=trace.url,
@@ -56,7 +82,7 @@ def install_urllib_trace(trace):
     HTTPHandler.do_open = observed
 
 
-def install_requests_trace(trace):
+def install_requests_trace(trace, referer=lambda _: None):
     from urllib.parse import urljoin
 
     try:
@@ -85,11 +111,19 @@ def install_requests_trace(trace):
 
     def send(adapter, prepared, *args, **kwargs):
         names = set()
-        token = active.set(names)
+        token = active.set(names if trace is not None else None)
+        value = referer(prepared.url)
+        added = bool(value and 'Referer' not in prepared.headers)
+        if added:
+            prepared.headers['Referer'] = value
         try:
             response = original_send(adapter, prepared, *args, **kwargs)
         finally:
             active.reset(token)
+            if added:
+                prepared.headers.pop("Referer", None)
+        if trace is None:
+            return response
 
         # If the connection did not expose its headers, preserve the unknown state.
         status = response.status_code

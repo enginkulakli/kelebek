@@ -46,3 +46,16 @@ const fact=channel.http(frame)[0];
 assert.equal(fact.http,200);assert.equal(fact.requestVerb,'GET');assert.equal(fact.hasReferer,true);
 assert.equal(fact.hasOrigin,false);assert(!JSON.stringify(fact).includes('PRIVATE'));
 channel.watch(frame,false);assert.equal(channel.http(frame).length,0);
+let captureRequest,captureResponse;
+const safari=ctx.observeMedia({webRequest:{
+  onBeforeSendHeaders:{addListener(fn){captureRequest=fn}},
+  onHeadersReceived:{addListener(fn){captureResponse=fn}}
+}},true);
+const media={url:'https://embed.example/entry.m3u8',tabId:4,frameId:2,documentId:'fixture',
+  documentUrl:'https://embed.example/watch',requestId:'ref',method:'GET',statusCode:200,responseHeaders:[]};
+const sender={tab:{id:4},frameId:2,documentId:'fixture',url:media.documentUrl};
+captureRequest({...media,requestHeaders:[{name:'Referer',value:media.documentUrl}]});
+captureResponse(media);
+assert.equal(safari.referer(sender,media.url),media.documentUrl);
+assert.equal(safari.referer({...sender,frameId:3},media.url),undefined);
+assert(!JSON.stringify(safari(sender)).includes('"referer"'));
