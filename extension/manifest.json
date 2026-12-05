@@ -16,6 +16,7 @@
   "background": {
     "service_worker": "background.js"
   },
+  "action": {"default_popup": "settings.html"},
   "options_ui": {
     "page": "settings.html",
     "open_in_tab": false
@@ -24,6 +25,11 @@
     "128": "icon.png"
   },
   "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["script-diagnostics.js"],
+      "run_at": "document_start"
+    },
     {
       "matches": [
         "http://*/*",
