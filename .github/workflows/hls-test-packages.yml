@@ -42,3 +42,6 @@ jobs:
           name: Kelebek-Safari-Browser-HLS-ARM64
           path: build/Kelebek-Safari-Browser-HLS-ARM64.pkg
           if-no-files-found: error
+      - run: python3 -m pip install playwright==1.55.0
+      - run: python3 -m playwright install webkit
+      - run: KELEBEK_WEBKIT=1 python3 tests/browser-context.py

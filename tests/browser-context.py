@@ -87,7 +87,33 @@ with tempfile.TemporaryDirectory() as directory:
             js = [os.environ.get('KELEBEK_NODE','node')]
             if js[0].endswith('deno'):
                 js += ['run','-A']
-            subprocess.run([*js,'tests/browser-context.cjs',f'http://127.0.0.1:{server.server_port}'],timeout=90,check=True)
+            origin=f'http://127.0.0.1:{server.server_port}'
+            if os.environ.get('KELEBEK_WEBKIT')=='1':
+                from playwright.sync_api import sync_playwright
+                with sync_playwright() as pw:
+                    browser=pw.webkit.launch()
+                    page=browser.new_page()
+                    (root/'frame.html').write_text('<iframe src="/player.html"></iframe>')
+                    (root/'player.html').write_text('<!doctype html><title>İzinli HLS oynatıcı çerçevesi</title>')
+                    page.goto(origin+'/frame.html')
+                    frame=page.frame(url=origin+'/player.html')
+                    frame.evaluate('''() => {
+                        window.browser={runtime:{sendMessage:async m=>
+                            (await fetch('/bridge',{method:'POST',body:JSON.stringify(m)})).json()}};
+                        window.assert=(ok)=>{if(!ok)throw Error('fixture assertion')};
+                        assert.equal=(a,b)=>assert(a===b);
+                        assert.deepEqual=(a,b)=>assert(JSON.stringify(a)===JSON.stringify(b));
+                        assert.rejects=async (promise,pattern)=>{try{await promise}catch(e){
+                            if(pattern && !pattern.test(e.message))throw e;return;
+                        }throw Error('fixture rejection expected')};
+                    }''')
+                    frame.add_script_tag(path='safari/browser-download.js')
+                    frame.evaluate('window.media=browserMedia')
+                    print(frame.evaluate(Path('tests/browser-context-case.js').read_text()))
+                    print('Playwright WebKit iframe · Native Messaging API yerine test adaptörü kullanıldı.')
+                    browser.close()
+            else:
+                subprocess.run([*js,'tests/browser-context.cjs',origin],timeout=90,check=True)
             state = root/'Library/Application Support/Kelebek'
             deadline = time.monotonic()+30
             while time.monotonic()<deadline and len(list(dest.glob('*.mkv')))<3:
