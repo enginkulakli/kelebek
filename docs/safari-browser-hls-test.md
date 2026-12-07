@@ -10,18 +10,20 @@ Deney, Safari oynatıcı çerçevesinin kendi origin'inde, çerezsiz normal HTTP
 | Aynı master, 240p fMP4 | Manifest, init ve segment HTTP 200, yaklaşık 4,04 s, 640×240, H.264/AAC, 282.704 bayt | FFmpeg tam çözümleme başarılı |
 | 320p fMP4 ve ayrı ses | Master ve alt listeler HTTP 200, init ve segment aralıkları HTTP 206, yaklaşık 4,04 s, 640×320, H.264/AAC, 371.789 bayt | FFmpeg tam çözümleme başarılı |
 
-Kaynaklar yerel HTTP sunucusu için FFmpeg ile üretilmiştir. Node/Deno doğrulamasında üç çıktı ve iptal denemesi yaklaşık bir saniyede tamamlandı. Bu toplu süre ağ hızını veya Safari performansını temsil etmez. Test çözünürlük, ses/görüntü varlığı, süre ve FFmpeg tam çözümlemesini doğrular. Algısal A/V senkronu, SHA-256 kaynak karşılaştırması, uzun dosya hızı, RAM ve CPU ölçülmedi. Çerçeve testi Playwright WebKit'te test adaptörüyle çalıştırılır. Kurulu Safari uzantısıyla elle doğrulama ayrıca gerekir.
+Kaynaklar yerel HTTP sunucusu için FFmpeg ile üretilmiştir. Node/Deno doğrulamasında üç çıktı ve iptal denemesi yaklaşık bir saniyede tamamlandı. Bu toplu süre ağ hızını veya Safari performansını temsil etmez. Test çözünürlük, ses/görüntü varlığı, süre ve FFmpeg tam çözümlemesini doğrular. Algısal A/V senkronu, SHA-256 kaynak karşılaştırması, uzun dosya hızı, RAM ve CPU ölçülmedi. Gerçek Safari 27.2’de yerel iframe içinde MPEG-TS oynatma 4 saniyenin sonuna ulaştı. Aynı Safari sayfasındaki tarayıcı edinim betiği üç MKV üretti ve dosyalar tekrar FFmpeg ile tam çözüldü. Tarayıcının Native Messaging çağrısı yerine loopback test adaptörü kullanıldı. Adaptör gerçek, şifreli Kelebek köprüsünü ve masaüstü kuyruğunu çalıştırdı. Kurulu Safari uzantısıyla elle doğrulama ayrıca gerekir.
 
 | Senaryo | Durum |
 |---|---|
-| Yerel dosya edinimi ve iki çözünürlük | Üç kontrollü çıktı üretildi. Kurulu Safari uzantısıyla doğrulanmadı. |
+| Yerel dosya edinimi ve iki çözünürlük | Üç kontrollü çıktı Safari 27.2 ve Node/Deno testlerinde üretildi. Kurulu Safari uzantısıyla doğrulanmadı. |
 | Safari 200 ve masaüstü 404 | Hedef siteye ilişkin üç bağlamlı karşılaştırma tamamlanmadı. İlk ayrışan istek ve sebebi belirsiz. |
-| Gömülü iframe ve video eşleştirme | WebKit testinde istekler iframe içinde yapılır. Gerçek Safari oynatıcısının otomatik algılama ve eşleştirmesi ayrıca test edilmeli. |
+| Gömülü iframe ve video eşleştirme | Gerçek Safari’de iframe oynatımı ve aynı çerçeveden veri edinimi geçti. Uzantının otomatik algılama ve eşleştirmesi ayrıca test edilmeli. |
 | MP4, YouTube, Finder, bildirim ve geçmiş | Bu deneyde gerçek Safari regresyon koşusu yapılmadı. Deney kapalıyken mevcut yol seçilir. |
 | İptal | Yerel testte ilk veri bloğundan sonra iptal ve geçici klasör temizliği doğrulandı. |
 | Ağ kesintisi, disk dolması, uygulama/sekme kapanması | Gerçek test tamamlanmadı. 408, 502, 503 ve 504 için veri aktarımı başlamadan bir yeniden deneme var. Yarım tarayıcı aktarımı devam ettirilemez. |
 | Uzun video ve kaynak tüketimi | Test edilmedi. Tarayıcı bloğu 64 KiB, masaüstü sınırı oturum başına 8 GiB. |
 | Mac kurulumu | Actions, ARM64 mimarisini, Safari uzantısını ve commit bilgilerini denetler. Kullanıcının profilinde temiz kurulum ve etkinleştirme ayrıca test edilmeli. |
+
+Yerel Safari testi için paketle birlikte test araçlarını derle ve `KELEBEK_SAFARI_UI=1 python3 tests/browser-context.py` komutunun verdiği localhost sayfasında **Safari HLS testini başlat** düğmesine bas. Bu test uygulamanın kurulu kullanıcı profilini kullanmaz.
 
 ## Mac üzerinde test
 

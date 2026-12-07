@@ -45,6 +45,9 @@ with tempfile.TemporaryDirectory() as directory:
         result = subprocess.run(['build/browser-client'], input=data, capture_output=True, timeout=20, check=True)
         return json.loads(result.stdout)
 
+    safari_done = threading.Event()
+    safari_result = []
+
     class Local(SimpleHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -67,7 +70,12 @@ with tempfile.TemporaryDirectory() as directory:
 
         def do_POST(self):
             message = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-            reply = json.dumps(native(message)).encode()
+            if self.path=='/safari-result':
+                safari_result.append(message.get('ok') is True)
+                safari_done.set()
+                reply=b'{}'
+            else:
+                reply = json.dumps(native(message)).encode()
             self.send_response(200)
             self.send_header('Content-Type','application/json')
             self.send_header('Content-Length', str(len(reply)))
@@ -88,7 +96,39 @@ with tempfile.TemporaryDirectory() as directory:
             if js[0].endswith('deno'):
                 js += ['run','-A']
             origin=f'http://127.0.0.1:{server.server_port}'
-            if os.environ.get('KELEBEK_WEBKIT')=='1':
+            if os.environ.get('KELEBEK_SAFARI_UI')=='1':
+                (root/'frame.html').write_text('<iframe src="/player.html" width="720" height="560" title="Safari HLS testi"></iframe>')
+                (root/'player.html').write_text('''<!doctype html><meta charset="utf-8">
+                    <title>Kelebek Safari testi</title><video width="640" height="360" controls
+                       src="/360/entry.m3u8" muted playsinline></video>
+                    <button id="run">Safari HLS testini başlat</button><p id="status">Hazır</p>
+                    <script src="/browser-download.js"></script><script src="/fixture.js"></script>''')
+                (root/'browser-download.js').write_text(Path('safari/browser-download.js').read_text())
+                case=Path('tests/browser-context-case.js').read_text()
+                (root/'fixture.js').write_text('''const media=browserMedia;
+                  const browser={runtime:{sendMessage:async m=>
+                    (await fetch('/bridge',{method:'POST',body:JSON.stringify(m)})).json()}};
+                  function assert(ok){if(!ok)throw Error('fixture assertion');}
+                  assert.equal=(a,b)=>assert(a===b);
+                  assert.rejects=async (p,pattern)=>{try{await p}catch(e){
+                    if(pattern && !pattern.test(e.message))throw e;return;
+                  }throw Error('fixture rejection expected');};
+                  const status=document.querySelector('#status');
+                  document.querySelector('#run').onclick=async ()=>{
+                    document.querySelector('#run').disabled=true;status.textContent='Çalışıyor';
+                    let ok=false;
+                    try {
+                      const video=document.querySelector('video');
+                      await Promise.race([video.play(),new Promise((_,reject)=>setTimeout(()=>reject(Error('Oynatma zaman aşımı')),10000))]);
+                      await ('''+case+''')();
+                      ok=true;status.textContent='Safari testi geçti';
+                    } catch(error){status.textContent='Safari testi başarısız: '+error.message;}
+                    await fetch('/safari-result',{method:'POST',body:JSON.stringify({ok})});
+                  };''')
+                print(origin+'/frame.html',flush=True)
+                assert safari_done.wait(150) and safari_result==[True], 'Safari arayüz testi tamamlanmadı.'
+                print('Gerçek Safari tarayıcısı, iframe ve oynatma; uzantı API’si için test adaptörü.',flush=True)
+            elif os.environ.get('KELEBEK_WEBKIT')=='1':
                 from playwright.sync_api import sync_playwright
                 with sync_playwright() as pw:
                     browser=pw.webkit.launch()
