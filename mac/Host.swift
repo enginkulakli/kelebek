@@ -27,6 +27,10 @@ func exact(_ n:Int)->Data? {
     return d
 }
 func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
+    if !wake,let action=m["action"] as? String,action.hasPrefix("browser-hls-"),
+       let raw=m["jobId"] as? String,let id=UUID(uuidString:raw){
+        return try BrowserTransfers.shared.handle(action,id,m)
+    }
     if m["action"] as? String=="trace-state"{guard let bytes=try? Data(contentsOf:traceRoot.appendingPathComponent("session")) else{return ["enabled":false]}
         return ["enabled":true,"session":SHA256.hash(data:bytes).prefix(10).map{String(format:"%02x",$0)}.joined()]}
     if m["action"] as? String=="trace-open",traceEnabled(),let raw=m["jobId"] as? String,let op=UUID(uuidString:raw){
@@ -95,4 +99,76 @@ func nativeHost() {
     guard let data=try? JSONSerialization.data(withJSONObject:r) else{return}
     var size=UInt32(data.count).littleEndian
     FileHandle.standardOutput.write(Data(bytes:&size,count:4));FileHandle.standardOutput.write(data)
+}
+
+// Safari sends bounded chunks over the existing authenticated channel.
+// Uncommitted transfers expire even if the browser disappears.
+private final class BrowserTransfers: @unchecked Sendable {
+    static let shared=BrowserTransfers()
+    private struct Transfer {
+        let tracks:[String]
+        var next=0, lastTrack=0
+        var bytes=[Int](repeating:0,count:2)
+        var updated=Date()
+    }
+    private let lock=NSLock()
+    private var transfers=[UUID:Transfer]()
+    private var reaper:DispatchSourceTimer?
+    private init(){
+        let timer=DispatchSource.makeTimerSource(queue:.global(qos:.utility))
+        timer.schedule(deadline:.now()+30,repeating:30)
+        timer.setEventHandler { [weak self] in self?.expire() }
+        timer.resume()
+        reaper=timer
+    }
+    private func expire(){
+        lock.lock();defer{lock.unlock()}
+        for id in transfers.keys.filter({ Date().timeIntervalSince(transfers[$0]!.updated)>90 }){
+            transfers.removeValue(forKey:id)
+            try? fm.removeItem(at:browserTransferFolder(id))
+        }
+    }
+    func handle(_ action:String,_ id:UUID,_ message:[String:Any]) throws -> [String:Any] {
+        lock.lock();defer{lock.unlock()}
+        let folder=browserTransferFolder(id)
+        let invalid=Problem("Safari aktarımı eksik veya sırası geçersiz.")
+        switch action {
+        case "browser-hls-begin":
+            guard transfers.count<2,transfers[id]==nil,!fm.fileExists(atPath:folder.path),
+                  let tracks=message["tracks"] as? [String],(1...2).contains(tracks.count),
+                  tracks.allSatisfy({["mp4","ts"].contains($0)}) else{throw invalid}
+            do {
+                try mkdir(folder)
+                for (track,ext) in tracks.enumerated() {
+                    guard fm.createFile(atPath:folder.appendingPathComponent("\(track)."+ext).path,contents:nil,
+                                        attributes:[.posixPermissions:0o600]) else{throw invalid}
+                }
+            } catch {try? fm.removeItem(at:folder);throw error}
+            transfers[id]=Transfer(tracks:tracks)
+        case "browser-hls-chunk":
+            guard var transfer=transfers[id],let track=message["track"] as? Int,transfer.tracks.indices.contains(track),
+                  track>=transfer.lastTrack, message["index"] as? Int==transfer.next,
+                  let encoded=message["data"] as? String, encoded.utf8.count<=87400,
+                  let data=Data(base64Encoded:encoded), (1...65536).contains(data.count),
+                  transfer.bytes.reduce(0,+)+data.count<=8*1024*1024*1024 else{throw invalid}
+            let file=try FileHandle(forWritingTo:folder.appendingPathComponent("\(track)."+transfer.tracks[track]))
+            defer{try? file.close()}
+            try file.seekToEnd()
+            try file.write(contentsOf:data)
+            transfer.bytes[track]+=data.count;transfer.next+=1;transfer.lastTrack=track;transfer.updated=Date()
+            transfers[id]=transfer
+        case "browser-hls-abort":
+            if transfers.removeValue(forKey:id) != nil {try? fm.removeItem(at:folder)}
+        case "browser-hls-commit":
+            guard let transfer=transfers[id],message["index"] as? Int==transfer.next,
+                  transfer.tracks.indices.allSatisfy({transfer.bytes[$0]>0}) else{throw invalid}
+            var job=Job(id:id,url:"",format:"browser-hls",quality:"Safari HLS",title:"Safari videosu")
+            job.browserTracks=transfer.tracks
+            try mkdir(inbox)
+            try JSONEncoder().encode(job).write(to:inbox.appendingPathComponent(id.uuidString+".json"),options:.atomic)
+            transfers.removeValue(forKey:id)
+        default:throw invalid
+        }
+        return ["ok":true,"jobId":id.uuidString]
+    }
 }

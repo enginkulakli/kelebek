@@ -4,7 +4,7 @@ try {sources=observeMedia(browser,true);} catch { /* Resource Timing remains ava
 browser.runtime.onMessage.addListener((message,sender)=>{
   if(!sender.tab || !parseHttpUrl(sender.url || sender.tab.url)) return;
   if(message.action==='sources')return Promise.resolve(sources(sender));
-  if(!['trace-state','trace','trace-open'].includes(message.action))
+  if(!message.action?.startsWith('browser-hls-') && !['trace-state','trace','trace-open'].includes(message.action))
   if(message.action==='status' ? typeof message.jobId!=='string' : (!['probe','enqueue'].includes(message.action) || !parseHttpUrl(message.url))) return;
   return browser.storage.local.get('pairKey').then(async ({pairKey})=>{
     if(!pairKey){void rememberBridge(browser,message,"pairing").catch(()=>{});return {stage:'Masaüstüne aktarım',error:'Safari araç çubuğundaki Kelebek simgesinden uygulamayı eşleştirin.'};}

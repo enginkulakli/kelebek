@@ -33,7 +33,7 @@
   let playerCounter=0;
   const players = new Map();
   const protectedVideos = new WeakSet();
-  let prefs = {small:true, decorative:true, ads:true,diagnostics:false};
+  let prefs = {small:true, decorative:true, ads:true,diagnostics:false,browserHLS:false};
   chrome.storage.local.get(prefs).then(p => { prefs=p; layout(); });
   chrome.storage.onChanged.addListener(changes => {
     for (const key of Object.keys(prefs)) if (changes[key]) prefs[key]=changes[key].newValue;
@@ -47,9 +47,9 @@
     const shadow=root.attachShadow({mode:'closed'});
     shadow.innerHTML='<style>:host{color-scheme:light}section{font:13px system-ui;color:#192a2b;text-align:right}button,select{font:600 13px system-ui;pointer-events:auto;cursor:pointer;padding:7px 11px;border:0;border-radius:9px}button{background:#163d38;color:white}button:disabled{opacity:.65}aside{pointer-events:auto;max-width:260px;background:white;padding:9px;border-radius:10px;margin-top:4px;box-shadow:0 3px 18px #0003}select{max-width:100%}p{margin:4px}</style><section><button type="button">🦋 Videoyu İndir</button> <button type="button" aria-label="İndirme çubuğunu kapat">×</button><aside hidden><p role="status"></p><select class="source" aria-label="Video kaynağı" hidden></select><select aria-label="Kalite ve format" hidden></select> <button type="button" hidden>İndir</button><button type="button" hidden>Bu işlem için tanılama raporu oluştur</button></aside></section>';
     const [open,close,send,report]=shadow.querySelectorAll('button');
-    close.onclick=e=>{if(e.isTrusted){e.stopPropagation();dismiss();}};
+    close.onclick=e=>{if(e.isTrusted){e.stopPropagation();browserTransfer?.abort();dismiss();}};
     const panel=shadow.querySelector('aside'), note=shadow.querySelector('p'), select=shadow.querySelector('select:not(.source)'), sourceMenu=shadow.querySelector('.source');
-    let target, title, jobId, sequence=0;
+    let target, title, jobId, sequence=0, browserChoices, browserTransfer;
     const playerId=++playerCounter;
     const played=Date.now();
     // Arm the frame observer at playback, before the user opens the download menu.
@@ -84,7 +84,7 @@
       const kinds=[...new Set(detected.map(x=>mediaKind(x.url,x.type)).filter(Boolean))];
       note.textContent+=' · '+[browser,player,stage,new Set(detected.map(x=>x.url)).size+' kaynak',kinds.join(', ') || 'biçim bilinmiyor'].join(' · ');
     }
-    const reset=()=>{sequence++;panel.hidden=true; target=null; jobId=null;};
+    const reset=()=>{browserTransfer?.abort();sequence++;panel.hidden=true; target=null; jobId=null;};
     let sourceEpoch=0;
     // A blob player fetches the next manifest before assigning video.src. Its
     // first loadstart can arrive after play and must preserve those requests.
@@ -102,7 +102,7 @@
       const current=++sequence;
       if (panel.hidden) return;
       sourceMenu.hidden=select.hidden=send.hidden=true;if(report)report.hidden=true;
-      target=null;jobId=null;
+      target=null;jobId=null;browserChoices=null;browserTransfer?.abort();
       note.textContent='Kaliteler aranıyor…';
       stage='Kaynak keşfi';detected=[];
       op=crypto.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const n=crypto.getRandomValues(new Uint8Array(1))[0]&15;return (c==='x'?n:8|(n&3)).toString(16)});
@@ -132,6 +132,30 @@
             mark('discovery',seen.has(x.url)?'duplicate':'seen',{url:x.url,method:x.method || 'html',parent:x.parent,media:mediaKind(x.url,x.type)||'unknown',observer:'browser',requestVerb:x.requestVerb,hasReferer:x.hasReferer,hasOrigin:x.hasOrigin,hasUserAgent:x.hasUserAgent,http:x.http,afterPlayMs:Math.round((x.at || Date.now()/1000)*1000-played)});
             if(!candidates.has(x.url))mark('selection','excluded',{url:x.url,method:'manifest'});
             seen.add(x.url);
+          }
+        }
+        if(prefs.browserHLS && typeof browserMedia!=='undefined'){
+          const urls=[...candidates].filter(url=>browserMedia.sameOrigin(url) &&
+            (mediaKind(url)==='HLS' || sources.some(x=>x.url===url && mediaKind(url,x.type)==='HLS')));
+          if(urls.length){
+            async function pick(url){
+              const controller=new AbortController();browserTransfer=controller;
+              note.textContent='Safari HLS listesi okunuyor…';
+              select.hidden=send.hidden=true;
+              try{
+                const choices=await browserMedia.formats(url,controller.signal);
+                if(current!==sequence || controller.signal.aborted)return;
+                target=url;browserChoices=choices;
+                select.replaceChildren(...choices.map((choice,i)=>new Option(choice.height?choice.height+'p':'Özgün kalite',String(i))));
+                note.textContent='Deneysel Safari indirmesi · Yalnızca indirme izni olan içerikler';
+                select.hidden=send.hidden=false;
+              }catch(error){if(current===sequence && !controller.signal.aborted)failure(error.message);}
+            }
+            if(urls.length===1){await pick(urls[0]);return;}
+            sourceMenu.replaceChildren(new Option('HLS kaynağı seçin',''),...urls.map((url,i)=>new Option('HLS kaynağı '+(i+1),String(i))));
+            sourceMenu.hidden=false;note.textContent='Deneysel Safari indirmesi için kaynak seçin.';
+            sourceMenu.onchange=()=>{browserTransfer?.abort();target=null;send.hidden=true;if(sourceMenu.value!=='')void pick(urls[Number(sourceMenu.value)]);};
+            return;
           }
         }
         function show(url,result,method='auto'){
@@ -200,6 +224,19 @@
     send.onclick=async e=>{
       if (!e.isTrusted || !target || blocked()) return;
       send.disabled=true;stage='Kuyruğa kabul';
+      if(browserChoices){
+        const controller=new AbortController();browserTransfer=controller;
+        sourceMenu.disabled=select.disabled=true;
+        try {
+          await browserMedia.transfer(op,browserChoices[Number(select.value)],controller.signal,(done,total,bytes)=>{
+            note.textContent=`Safari aktarımı: ${done}/${total} segment · ${(bytes/1048576).toFixed(1)} MB`;
+          });
+          note.textContent='Safari aktarımı tamamlandı. Dosya Kelebek kuyruğunda hazırlanıyor.';
+          send.hidden=true;
+        }catch(error){failure(controller.signal.aborted?'Safari aktarımı iptal edildi.':error.message);}
+        finally{send.disabled=sourceMenu.disabled=select.disabled=false;}
+        return;
+      }
       const sendingPage=route();
       jobId=jobId||op;mark('queue','sent',{url:target});
       const submitted=jobId;

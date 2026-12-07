@@ -1,0 +1,142 @@
+// Safari-only, opt-in VOD acquisition. Requests stay in the player origin.
+const browserMedia = (() => {
+  const origin = location.origin;
+  const fail = message => { throw Error(message); };
+  function link(value, base) {
+    const url = new URL(value, base);
+    if (url.origin !== origin || !/^https?:$/.test(url.protocol) || url.username || url.password)
+      fail('Bu kaynak oynatıcıyla aynı origin üzerinde değil.');
+    return url.href;
+  }
+  async function request(url, signal, range) {
+    const options={signal,credentials:'omit',redirect:'error',
+      headers:range ? {Range:`bytes=${range.start}-${range.end}`} : undefined};
+    let response=await fetch(url,options);
+    if([408,502,503,504].includes(response.status)){
+      await response.body?.cancel();
+      await new Promise(resolve=>setTimeout(resolve,300));
+      response=await fetch(url,options);
+    }
+    if (response.status !== (range ? 206 : 200)) {
+      await response.body?.cancel();
+      fail('Medya isteği başarısız (HTTP '+response.status+').');
+    }
+    const actual=range && response.headers.get('Content-Range')?.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
+    if (range && (!actual || Number(actual[1])!==range.start || Number(actual[2])!==range.end ||
+                  Number(actual[3])<=range.end)) {
+      await response.body?.cancel();
+      fail('Sunucu istenen bayt aralığını doğrulamadı.');
+    }
+    return response;
+  }
+  async function playlist(url, signal) {
+    const response = await request(url,signal);
+    const reader=response.body.getReader(), decoder=new TextDecoder();
+    let size=0, text='';
+    try {
+      while(true) {
+        const {done,value}=await reader.read();
+        if(done)break;
+        size+=value.length;
+        if(size>1024*1024)fail('Playlist boyutu sınırı aşıldı.');
+        text+=decoder.decode(value,{stream:true});
+      }
+    } finally {await reader.cancel().catch(()=>{});}
+    const lines=(text+decoder.decode()).split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+    if(lines[0]!=='#EXTM3U')fail('Geçerli bir HLS manifesti alınamadı.');
+    if(lines.some(x=>/^#EXT-X-(?:SESSION-KEY|KEY)(?=[:$])/i.test(x) && !/^#EXT-X-KEY:METHOD=NONE$/i.test(x)))
+      fail('Şifreli HLS bu deneyde desteklenmiyor.');
+    return lines;
+  }
+  const attrs = line => Object.fromEntries([...line.matchAll(/([A-Z0-9-]+)=("[^"]*"|[^,]+)/g)]
+    .map(([,key,val])=>[key,val.replace(/^"|"$/g,'')]));
+  async function formats(raw, signal) {
+    const url=link(raw,location.href), lines=await playlist(url,signal), choices=[];
+    for(let i=0;i<lines.length;i++){
+      if(!lines[i].startsWith('#EXT-X-STREAM-INF:'))continue;
+      const a=attrs(lines[i]);
+      if(!lines[i+1] || lines[i+1].startsWith('#'))fail('HLS varyantı eksik.');
+      const audio=lines.filter(x=>x.startsWith('#EXT-X-MEDIA:')).map(attrs)
+        .filter(x=>x.TYPE==='AUDIO' && x['GROUP-ID']===a.AUDIO);
+      const track=audio.find(x=>x.DEFAULT==='YES') || audio[0];
+      const part=a.RESOLUTION?.match(/x(\d+)$/);
+      choices.push({video:link(lines[i+1],url), audio:track?.URI?link(track.URI,url):null,
+                    height:Number(part?.[1]||0), bandwidth:Number(a.BANDWIDTH)||0});
+    }
+    choices.sort((a,b)=>b.height-a.height || b.bandwidth-a.bandwidth);
+    const unique=choices.filter((x,i)=>!choices.slice(0,i).some(y=>x.height && x.height===y.height));
+    return unique.length?unique:[{video:url}];
+  }
+  function byteRange(text, previous, url) {
+    if(!text)return null;
+    const match=text.match(/^(\d+)(?:@(\d+))?$/);
+    if(!match || (!match[2] && previous?.url!==url))fail('Belirsiz HLS bayt aralığı.');
+    const size=Number(match[1]), start=match[2]?Number(match[2]):previous.end+1, end=start+size-1;
+    if(size<=0 || !Number.isSafeInteger(end))fail('Geçersiz HLS bayt aralığı.');
+    return {start,end,url};
+  }
+  async function plan(url,signal) {
+    const lines=await playlist(url,signal);
+    if(!lines.includes('#EXT-X-ENDLIST') || lines.some(x=>/^#EXT-X-(?:DISCONTINUITY(?=[:$])|GAP|PART:|I-FRAMES-ONLY)/.test(x)))
+      fail('Yalnızca sonlu ve kesintisiz HLS listeleri destekleniyor.');
+    const parts=[];let init=null, pendingDuration=false, rangeText=null, previous=null;
+    for(const line of lines){
+      if(line.startsWith('#EXT-X-MAP:')){
+        const a=attrs(line), original=link(a.URI,url);
+        const range=byteRange(a.BYTERANGE,null,original);
+        if(init || parts.length)fail('Değişen HLS başlangıç segmenti desteklenmiyor.');
+        init={url:original,range}; parts.push(init);
+      }else if(line.startsWith('#EXTINF:'))pendingDuration=true;
+      else if(line.startsWith('#EXT-X-BYTERANGE:'))rangeText=line.slice('#EXT-X-BYTERANGE:'.length);
+      else if(!line.startsWith('#')){
+        if(!pendingDuration)fail('Medya segmentinin süresi eksik.');
+        const target=link(line,url), range=byteRange(rangeText,previous,target);
+        parts.push({url:target,range});pendingDuration=false;rangeText=null;previous=range;
+      }
+    }
+    if(pendingDuration || parts.length<=(init?1:0) || parts.length>10000 ||
+       new Set(parts.map(p=>JSON.stringify(p))).size!==parts.length)fail('HLS segment listesi eksik veya tekrarlı.');
+    return {parts, extension:init?'mp4':'ts'};
+  }
+  async function transfer(jobId, choice, signal, progress) {
+    const tracks=await Promise.all([choice.video,choice.audio].filter(Boolean).map(url=>plan(url,signal)));
+    const total=tracks.reduce((n,t)=>n+t.parts.length,0);
+    let complete=0, index=0, bytes=0;
+    const relay=async (action,fields={})=>{
+      const result=await browser.runtime.sendMessage({action:'browser-hls-'+action,jobId,...fields});
+      if(!result?.ok)fail(result?.error || 'Kelebek aktarımı onaylamadı.');
+      return result;
+    };
+    await relay('begin',{tracks:tracks.map(t=>t.extension)});
+    const cancel=()=>{void relay('abort').catch(()=>{});};
+    signal.addEventListener('abort',cancel,{once:true});
+    try {
+      for(const [track,{parts}] of tracks.entries()){
+        for(const part of parts){
+          const response=await request(part.url,signal,part.range), reader=response.body.getReader();
+          let size=0;
+          try {
+            while(true){
+              const {done,value}=await reader.read();
+              if(done)break;
+              for(let offset=0;offset<value.length;offset+=65536){
+                const data=value.subarray(offset,offset+65536);
+                if(signal.aborted)fail('İndirme iptal edildi.');
+                await relay('chunk',{track,index:index++,data:btoa(String.fromCharCode(...data))});
+                size+=data.length;bytes+=data.length;
+                progress(complete,total,bytes);
+              }
+            }
+          }finally{await reader.cancel().catch(()=>{});}
+          const length=part.range?part.range.end-part.range.start+1:Number(response.headers.get('Content-Length'));
+          if(!size || (length>0 && length!==size))fail('Eksik medya segmenti alındı.');
+          progress(++complete,total,bytes);
+        }
+      }
+      if(signal.aborted)fail('İndirme iptal edildi.');
+      return await relay('commit',{index});
+    } catch(error){cancel();throw error;}
+    finally{signal.removeEventListener('abort',cancel);}
+  }
+  return {formats,transfer,sameOrigin:url=>{try{return link(url,location.href)===url;}catch{return false;}}};
+})();

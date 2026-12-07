@@ -1,9 +1,8 @@
-name: HLS tanılama test paketleri
+name: Safari deneysel HLS paketi
 
 on:
   push:
-    branches: [fix/v0.3.6-hls-root-cause]
-    paths: [.github/workflows/hls-test-packages.yml]
+    branches: [experiment/browser-context-download]
   workflow_dispatch:
 
 permissions:
@@ -13,13 +12,10 @@ jobs:
   packages:
     name: macOS ARM64 PKG
     runs-on: macos-26
-    env:
-      KELEBEK_SOURCE_COMMIT: 673624ae3f42a63d27448983ff5a978d75a59cca
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.KELEBEK_SOURCE_COMMIT }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -30,16 +26,19 @@ jobs:
       - run: python3 -m pip install imageio-ffmpeg==0.6.0
       - run: swiftc -swift-version 5 -target arm64-apple-macos13 -module-cache-path build/cache -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/safari-referer.swift -o build/safari-referer
       - run: python3 tests/safari-referer.py
+      - run: swiftc -swift-version 5 -target arm64-apple-macos13 -module-cache-path build/cache -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/browser-host.swift -o build/browser-host
+      - run: swiftc -swift-version 5 -target arm64-apple-macos13 -module-cache-path build/cache -parse-as-library safari/{Channel,Handler}.swift tests/safari-client.swift -o build/browser-client
+      - run: python3 tests/browser-context.py
       - name: Paket içeriğini doğrula
         run: |
           lipo build/root/Kelebek.app/Contents/MacOS/Kelebek -verify_arch arm64
-          test "$(plutil -extract KelebekGitCommit raw build/root/Kelebek.app/Contents/Info.plist)" = "$KELEBEK_SOURCE_COMMIT"
-          grep -Fq "$KELEBEK_SOURCE_COMMIT" build/root/Kelebek.app/Contents/PlugIns/KelebekSafari.appex/Contents/Resources/background.js
+          test "$(plutil -extract KelebekGitCommit raw build/root/Kelebek.app/Contents/Info.plist)" = "$GITHUB_SHA"
+          grep -Fq "$GITHUB_SHA" build/root/Kelebek.app/Contents/PlugIns/KelebekSafari.appex/Contents/Resources/background.js
           pkgutil --payload-files build/Kelebek-0.3.5-macOS-arm64.pkg > build/pkg-files.txt
           grep -F 'PlugIns/KelebekSafari.appex/Contents/MacOS/KelebekSafari' build/pkg-files.txt
-          cp build/Kelebek-0.3.5-macOS-arm64.pkg build/Kelebek-HLS-673624a-ARM64.pkg
+          cp build/Kelebek-0.3.5-macOS-arm64.pkg build/Kelebek-Safari-Browser-HLS-ARM64.pkg
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-HLS-673624a-ARM64
-          path: build/Kelebek-HLS-673624a-ARM64.pkg
+          name: Kelebek-Safari-Browser-HLS-ARM64
+          path: build/Kelebek-Safari-Browser-HLS-ARM64.pkg
           if-no-files-found: error

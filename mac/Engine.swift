@@ -57,6 +57,33 @@ struct Job: Codable, Identifiable {
     var autoContainer:Bool?
     var completedAt:Date?
     var requestDeadline:Date?
+    var browserTracks:[String]?
+}
+func browserTransferFolder(_ id:UUID)->URL {
+    support.appendingPathComponent("SafariAktarim",isDirectory:true).appendingPathComponent(id.uuidString,isDirectory:true)
+}
+private func publishBrowserTransfer(_ job:Job,_ tracks:[String],_ folder:URL,_ control:TransferControl)throws -> SavedFile {
+    let staging=browserTransferFolder(job.id)
+    defer{try? fm.removeItem(at:staging)}
+    guard (1...2).contains(tracks.count),tracks.allSatisfy({["mp4","ts"].contains($0)}),let tool=ffmpeg() else {
+        throw Problem("Safari aktarımı veya FFmpeg kullanılamıyor.")
+    }
+    try mkdir(folder)
+    guard let work=try partialDirectory(job,folder,create:true) else{throw Problem("Çalışma klasörü açılamadı.")}
+    defer{try? cleanWork(work)}
+    for ext in ["mkv","mp4"] {
+        try control.check()
+        let output=work.appendingPathComponent("video.kelebek."+ext), process=Process()
+        let inputs=tracks.enumerated().flatMap{["-protocol_whitelist","file","-i",staging.appendingPathComponent("\($0.offset)."+$0.element).path]}
+        process.executableURL=URL(fileURLWithPath:tool)
+        process.arguments=["-v","error","-xerror","-nostdin","-y"]+inputs+["-map","0:v:0","-map",tracks.count==2 ? "1:a:0":"0:a:0?","-c","copy",output.path]
+        process.standardError=FileHandle.nullDevice
+        try control.start(process);process.waitUntilExit();try control.check()
+        if process.terminationStatus==0 {
+            return try SavedFile(place(output,folder,filename(job.title),ext))
+        }
+    }
+    throw Problem("Safari aktarımı oynatılabilir dosyaya dönüştürülemedi.")
 }
 func checked(_ s:String) throws -> URL {
     guard s.utf8.count <= 16384, let u=URL(string:s), ["http","https"].contains(u.scheme?.lowercased() ?? ""), u.host != nil, u.user == nil, u.password == nil else { throw Problem("Geçerli bir HTTP veya HTTPS bağlantısı girin.") }
@@ -343,6 +370,7 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
     catch {trace?.finish("download",error);throw error}
 }
 private func performDownload(_ job:Job,folder:URL,control:TransferControl=TransferControl(),trace:MediaTrace?,progress:@escaping(Double,String)->Void)throws -> SavedFile {
+    if let tracks=job.browserTracks {return try publishBrowserTransfer(job,tracks,folder,control)}
     let u=try checked(job.url)
     guard validID(job.format) else{throw Problem("Kalite seçimi geçersiz.")}
     try mkdir(folder)
