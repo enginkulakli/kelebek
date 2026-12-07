@@ -18,7 +18,7 @@ from pathlib import Path
 STAGES = "referer discovery selection bridge queue probe download manifest segment redirect ffmpeg yt-dlp http".split()
 RESULTS = "seen duplicate excluded selected sent accepted start ok fail paused".split()
 METHODS = "html timing network extractor page direct auto user manifest frame blob HTML5 segment".split()
-REASONS = "http404 http403 http410 http401 network drm unsupported format pairing connection no-source no-ack process multiple unknown http range partial cancelled cross-origin".split()
+REASONS = "http404 http403 http410 http401 network drm unsupported format pairing connection no-source no-ack process multiple unknown http range partial cancelled cross-origin cors-or-network cors-not-verified".split()
 LABELS = dict(discovery="Kaynak keşfi", selection="Kaynak seçimi", bridge="Masaüstü bağlantısı",
               queue="Kuyruk", probe="Kaynak çözümleme", download="İndirme", manifest="Manifest",
               segment="Medya parçası", redirect="Yönlendirme", ffmpeg="FFmpeg", http="HTTP")

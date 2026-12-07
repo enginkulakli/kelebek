@@ -53,6 +53,12 @@ with tempfile.TemporaryDirectory() as directory:
         def log_message(self, *_):
             pass
 
+        def end_headers(self):
+            if self.server is cdn and not self.path.startswith('/denied'):
+                self.send_header('Access-Control-Allow-Origin',origin)
+                self.send_header('Access-Control-Expose-Headers','Content-Range')
+            super().end_headers()
+
         def do_GET(self):
             if 'Range' not in self.headers:
                 return super().do_GET()
@@ -90,7 +96,16 @@ with tempfile.TemporaryDirectory() as directory:
             time.sleep(.2)
         else:
             raise AssertionError('Yalıtılmış köprü başlamadı.')
-        with ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Local,directory=directory)) as server:
+        handler=functools.partial(Local,directory=directory)
+        with ThreadingHTTPServer(('127.0.0.1',0),handler) as server, ThreadingHTTPServer(('127.0.0.1',0),handler) as cdn:
+            origin=f'http://127.0.0.1:{server.server_port}'
+            cross_origin=f'http://127.0.0.1:{cdn.server_port}'
+            for name, prefix in [('cors',''),('cors-denied','denied/')]:
+                (root/(name+'.m3u8')).write_text('#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="AAC",DEFAULT=YES,URI="'
+                    +cross_origin+'/'+prefix+'sound/entry.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=250000,RESOLUTION=640x320,AUDIO="audio"\npicture/entry.m3u8\n')
+            (root/'denied').mkdir()
+            (root/'denied'/'sound').symlink_to(root/'sound',target_is_directory=True)
+            threading.Thread(target=cdn.serve_forever,daemon=True).start()
             threading.Thread(target=server.serve_forever, daemon=True).start()
             begin = time.monotonic()
             js = [os.environ.get('KELEBEK_NODE','node')]
@@ -106,7 +121,7 @@ with tempfile.TemporaryDirectory() as directory:
                     <script src="/browser-download.js"></script><script src="/fixture.js"></script>''')
                 (root/'browser-download.js').write_text(Path('safari/browser-download.js').read_text())
                 case=Path('tests/browser-context-case.js').read_text()
-                (root/'fixture.js').write_text('''const media=browserMedia;
+                (root/'fixture.js').write_text('''const media=browserMedia; window.verifyCrossOrigin=true;
                   const browser={runtime:{sendMessage:async m=>
                     (await fetch('/bridge',{method:'POST',body:JSON.stringify(m)})).json()}};
                   function assert(ok){if(!ok)throw Error('fixture assertion');}
@@ -149,7 +164,7 @@ with tempfile.TemporaryDirectory() as directory:
                         }throw Error('fixture rejection expected')};
                     }''')
                     frame.add_script_tag(path='safari/browser-download.js')
-                    frame.evaluate('window.media=browserMedia')
+                    frame.evaluate('window.media=browserMedia; window.verifyCrossOrigin=true')
                     print(frame.evaluate(Path('tests/browser-context-case.js').read_text()))
                     print('Playwright WebKit iframe · Native Messaging API yerine test adaptörü kullanıldı.')
                     browser.close()
@@ -157,7 +172,8 @@ with tempfile.TemporaryDirectory() as directory:
                 subprocess.run([*js,'tests/browser-context.cjs',origin],timeout=90,check=True)
             state = root/'Library/Application Support/Kelebek'
             deadline = time.monotonic()+30
-            while time.monotonic()<deadline and len(list(dest.glob('*.mkv')))<3:
+            expected=4 if any(os.environ.get(k)=='1' for k in ('KELEBEK_WEBKIT','KELEBEK_SAFARI_UI')) else 3
+            while time.monotonic()<deadline and len(list(dest.glob('*.mkv')))<expected:
                 time.sleep(.2)
             for output in sorted(dest.glob('*.mkv')):
                 ffprobe = Path('build/root/Kelebek.app/Contents/Resources/media/ffprobe')
@@ -170,9 +186,10 @@ with tempfile.TemporaryDirectory() as directory:
                           'streams':[(s['codec_type'],s['codec_name'],s.get('width'),s.get('height')) for s in streams]}
                 print(json.dumps(report),flush=True)
                 subprocess.run([ffmpeg,'-v','error','-xerror','-i',output,'-map','0:v','-map','0:a','-f','null','-'],check=True)
-            assert len(list(dest.glob('*.mkv')))==3
+            assert len(list(dest.glob('*.mkv')))==expected
             assert not any((state/'SafariAktarim').iterdir())
             server.shutdown()
+            cdn.shutdown()
     finally:
         child.terminate()
         child.wait(timeout=10)

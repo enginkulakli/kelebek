@@ -1,4 +1,4 @@
-// Safari-only, opt-in VOD acquisition. Requests stay in the player origin.
+// Safari-only, opt-in VOD acquisition. Cross-origin media requires a browser-filtered CORS response.
 const browserMedia = (() => {
   const origin = location.origin;
   const fail = (message,reason,http) => { throw Object.assign(Error(message),{reason,http}); };
@@ -6,16 +6,34 @@ const browserMedia = (() => {
     try{return await action();}
     catch(error){throw Object.assign(error,{phase:error.phase || phase});}
   }
-  function link(value, base) {
+  function link(value, base, entry=false) {
     const url = new URL(value, base);
-    if (url.origin !== origin || !/^https?:$/.test(url.protocol) || url.username || url.password)
-      fail('Bu kaynak oynatıcıyla aynı origin üzerinde değil.','cross-origin');
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password)
+      fail('Medya adresi geçerli bir HTTP veya HTTPS kaynağı değil.','unsupported');
+    if(entry && url.origin!==origin)
+      fail('Ana manifest bu oynatıcıyla aynı origin üzerinde değil.','cross-origin');
+    if(new URL(base).protocol==='https:' && url.protocol!=='https:')
+      fail('Medya isteği güvenli bağlantıdan HTTP’ye geçemez.','unsupported');
     return url.href;
   }
   async function request(url, signal, range) {
-    const options={signal,credentials:'omit',redirect:'error',
+    const crossOrigin=new URL(url).origin!==origin;
+    const options={signal,mode:'cors',credentials:'omit',redirect:'error',referrerPolicy:'strict-origin-when-cross-origin',
       headers:range ? {Range:`bytes=${range.start}-${range.end}`} : undefined};
-    const fetchMedia=()=>fetch(url,options).catch(()=>fail(signal.aborted?'İndirme iptal edildi.':'Safari medya isteğini tamamlayamadı. Yönlendirme veya bağlantı hatası olabilir.',signal.aborted?'cancelled':'network'));
+    const fetchMedia=async()=>{
+      let response;
+      try{response=await fetch(url,options);}
+      catch{
+        if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
+        if(crossOrigin)fail('Safari bu origin’den okunabilir bir yanıt alamadı. CORS, yönlendirme veya ağ hatası olabilir.','cors-or-network');
+        fail('Safari medya isteğini tamamlayamadı. Yönlendirme veya bağlantı hatası olabilir.','network');
+      }
+      if(crossOrigin && response.type!=='cors'){
+        await response.body?.cancel();
+        fail('Bu origin için Safari CORS iznini doğrulamadı.','cors-not-verified');
+      }
+      return response;
+    };
     let response=await fetchMedia();
     if([408,502,503,504].includes(response.status)){
       await response.body?.cancel();
@@ -56,7 +74,7 @@ const browserMedia = (() => {
   const attrs = line => Object.fromEntries([...line.matchAll(/([A-Z0-9-]+)=("[^"]*"|[^,]+)/g)]
     .map(([,key,val])=>[key,val.replace(/^"|"$/g,'')]));
   async function formats(raw, signal) {
-    const url=link(raw,location.href), lines=await playlist(url,signal), choices=[];
+    const url=link(raw,location.href,true), lines=await playlist(url,signal), choices=[];
     for(let i=0;i<lines.length;i++){
       if(!lines[i].startsWith('#EXT-X-STREAM-INF:'))continue;
       const a=attrs(lines[i]);
@@ -144,5 +162,5 @@ const browserMedia = (() => {
     } catch(error){cancel();throw error;}
     finally{signal.removeEventListener('abort',cancel);}
   }
-  return {formats:(url,signal)=>during('qualityManifest',()=>formats(url,signal)),transfer,sameOrigin:url=>{try{return link(url,location.href)===url;}catch{return false;}}};
+  return {formats:(url,signal)=>during('qualityManifest',()=>formats(url,signal)),transfer,sameOrigin:url=>{try{return link(url,location.href,true)===url;}catch{return false;}}};
 })();

@@ -22,6 +22,16 @@
     {video:location.origin+'/missing.m3u8'},signal,()=>{}),'videoPlaylist',404);
   await expectFailure(()=>media.transfer('00000000-0000-4000-8000-000000000005',
     {video:location.origin+'/missing-segment.m3u8'},signal,()=>{}),'mediaSegment',404);
+  if(globalThis.verifyCrossOrigin){
+    const cors=await media.formats(location.origin+'/cors.m3u8',signal);
+    await media.transfer('00000000-0000-4000-8000-000000000006',cors[0],signal,()=>{});
+    const denied=await media.formats(location.origin+'/cors-denied.m3u8',signal);
+    let error;
+    try{await media.transfer('00000000-0000-4000-8000-000000000007',denied[0],signal,()=>{});}
+    catch(e){error=e;}
+    assert.equal(error?.phase,'audioPlaylist');
+    assert.equal(error?.reason,'cors-or-network');
+  }
   const cancel=new AbortController();
   let sent=false;
   await assert.rejects(media.transfer('00000000-0000-4000-8000-000000000002',choices[0],cancel.signal,
