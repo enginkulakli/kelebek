@@ -1,31 +1,36 @@
 // Safari-only, opt-in VOD acquisition. Requests stay in the player origin.
 const browserMedia = (() => {
   const origin = location.origin;
-  const fail = message => { throw Error(message); };
+  const fail = (message,reason,http) => { throw Object.assign(Error(message),{reason,http}); };
+  async function during(phase, action) {
+    try{return await action();}
+    catch(error){throw Object.assign(error,{phase:error.phase || phase});}
+  }
   function link(value, base) {
     const url = new URL(value, base);
     if (url.origin !== origin || !/^https?:$/.test(url.protocol) || url.username || url.password)
-      fail('Bu kaynak oynatıcıyla aynı origin üzerinde değil.');
+      fail('Bu kaynak oynatıcıyla aynı origin üzerinde değil.','cross-origin');
     return url.href;
   }
   async function request(url, signal, range) {
     const options={signal,credentials:'omit',redirect:'error',
       headers:range ? {Range:`bytes=${range.start}-${range.end}`} : undefined};
-    let response=await fetch(url,options);
+    const fetchMedia=()=>fetch(url,options).catch(()=>fail(signal.aborted?'İndirme iptal edildi.':'Safari medya isteğini tamamlayamadı. Yönlendirme veya bağlantı hatası olabilir.',signal.aborted?'cancelled':'network'));
+    let response=await fetchMedia();
     if([408,502,503,504].includes(response.status)){
       await response.body?.cancel();
       await new Promise(resolve=>setTimeout(resolve,300));
-      response=await fetch(url,options);
+      response=await fetchMedia();
     }
     if (response.status !== (range ? 206 : 200)) {
       await response.body?.cancel();
-      fail('Medya isteği başarısız (HTTP '+response.status+').');
+      fail('Medya isteği başarısız (HTTP '+response.status+').','http',response.status);
     }
     const actual=range && response.headers.get('Content-Range')?.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
     if (range && (!actual || Number(actual[1])!==range.start || Number(actual[2])!==range.end ||
                   Number(actual[3])<=range.end)) {
       await response.body?.cancel();
-      fail('Sunucu istenen bayt aralığını doğrulamadı.');
+      fail('Sunucu istenen bayt aralığını doğrulamadı.','range');
     }
     return response;
   }
@@ -45,7 +50,7 @@ const browserMedia = (() => {
     const lines=(text+decoder.decode()).split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
     if(lines[0]!=='#EXTM3U')fail('Geçerli bir HLS manifesti alınamadı.');
     if(lines.some(x=>/^#EXT-X-(?:SESSION-KEY|KEY)(?=[:$])/i.test(x) && !/^#EXT-X-KEY:METHOD=NONE$/i.test(x)))
-      fail('Şifreli HLS bu deneyde desteklenmiyor.');
+      fail('Şifreli HLS bu deneyde desteklenmiyor.','drm');
     return lines;
   }
   const attrs = line => Object.fromEntries([...line.matchAll(/([A-Z0-9-]+)=("[^"]*"|[^,]+)/g)]
@@ -78,7 +83,7 @@ const browserMedia = (() => {
   async function plan(url,signal) {
     const lines=await playlist(url,signal);
     if(!lines.includes('#EXT-X-ENDLIST') || lines.some(x=>/^#EXT-X-(?:DISCONTINUITY(?=[:$])|GAP|PART:|I-FRAMES-ONLY)/.test(x)))
-      fail('Yalnızca sonlu ve kesintisiz HLS listeleri destekleniyor.');
+      fail('Yalnızca sonlu ve kesintisiz HLS listeleri destekleniyor.','unsupported');
     const parts=[];let init=null, pendingDuration=false, rangeText=null, previous=null;
     for(const line of lines){
       if(line.startsWith('#EXT-X-MAP:')){
@@ -99,25 +104,26 @@ const browserMedia = (() => {
     return {parts, extension:init?'mp4':'ts'};
   }
   async function transfer(jobId, choice, signal, progress) {
-    const tracks=await Promise.all([choice.video,choice.audio].filter(Boolean).map(url=>plan(url,signal)));
+    const tracks=await Promise.all([choice.video,choice.audio].filter(Boolean).map((url,i)=>during(i?'audioPlaylist':'videoPlaylist',()=>plan(url,signal))));
     const total=tracks.reduce((n,t)=>n+t.parts.length,0);
     let complete=0, index=0, bytes=0;
-    const relay=async (action,fields={})=>{
+    const relay=(action,fields={})=>during({begin:'nativeBegin',chunk:'nativeChunk',commit:'nativeCommit',abort:'nativeAbort'}[action],async()=>{
       const result=await browser.runtime.sendMessage({action:'browser-hls-'+action,jobId,...fields});
-      if(!result?.ok)fail(result?.error || 'Kelebek aktarımı onaylamadı.');
+      if(!result?.ok)fail(result?.error || 'Kelebek aktarımı onaylamadı.',result?.error?.includes('eşleştir')?'pairing':'no-ack');
       return result;
-    };
+    });
     await relay('begin',{tracks:tracks.map(t=>t.extension)});
     const cancel=()=>{void relay('abort').catch(()=>{});};
     signal.addEventListener('abort',cancel,{once:true});
     try {
-      for(const [track,{parts}] of tracks.entries()){
-        for(const part of parts){
-          const response=await request(part.url,signal,part.range), reader=response.body.getReader();
+      for(const [track,{parts,extension}] of tracks.entries()){
+        for(const [partIndex,part] of parts.entries()){
+          const phase=partIndex===0 && extension==='mp4'?'initSegment':'mediaSegment';
+          const response=await during(phase,()=>request(part.url,signal,part.range)), reader=response.body.getReader();
           let size=0;
           try {
             while(true){
-              const {done,value}=await reader.read();
+              const {done,value}=await during(phase,()=>reader.read());
               if(done)break;
               for(let offset=0;offset<value.length;offset+=65536){
                 const data=value.subarray(offset,offset+65536);
@@ -129,7 +135,7 @@ const browserMedia = (() => {
             }
           }finally{await reader.cancel().catch(()=>{});}
           const length=part.range?part.range.end-part.range.start+1:Number(response.headers.get('Content-Length'));
-          if(!size || (length>0 && length!==size))fail('Eksik medya segmenti alındı.');
+          if(!size || (length>0 && length!==size))throw Object.assign(Error('Eksik medya segmenti alındı.'),{phase,reason:'partial'});
           progress(++complete,total,bytes);
         }
       }
@@ -138,5 +144,5 @@ const browserMedia = (() => {
     } catch(error){cancel();throw error;}
     finally{signal.removeEventListener('abort',cancel);}
   }
-  return {formats,transfer,sameOrigin:url=>{try{return link(url,location.href)===url;}catch{return false;}}};
+  return {formats:(url,signal)=>during('qualityManifest',()=>formats(url,signal)),transfer,sameOrigin:url=>{try{return link(url,location.href)===url;}catch{return false;}}};
 })();

@@ -36,6 +36,7 @@ with tempfile.TemporaryDirectory() as directory:
                                      '#EXT-X-STREAM-INF:BANDWIDTH=250000,RESOLUTION=640x320,AUDIO="audio"\npicture/entry.m3u8\n')
     (root/'master.m3u8').write_text('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=640x360\n360/entry.m3u8\n'
                                    '#EXT-X-STREAM-INF:BANDWIDTH=200000,RESOLUTION=640x240\n240/entry.m3u8\n')
+    (root/'missing-segment.m3u8').write_text('#EXTM3U\n#EXTINF:1,\nmissing.ts\n#EXT-X-ENDLIST\n')
     (root/'encrypted.m3u8').write_text('#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="placeholder"\n')
     key = base64.b64encode(secrets.token_bytes(32)).decode()
     env = dict(os.environ, HOME=directory, CFFIXED_USER_HOME=directory)

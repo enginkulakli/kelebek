@@ -11,6 +11,17 @@
   assert.equal(separate[0].height,320);
   assert(separate[0].audio);
   await media.transfer('00000000-0000-4000-8000-000000000003',separate[0],signal,()=>{});
+  async function expectFailure(action,phase,http){
+    let failure;
+    try{await action();}catch(error){failure=error;}
+    assert.equal(failure?.phase,phase);
+    assert.equal(failure?.http,http);
+  }
+  await expectFailure(()=>media.formats(location.origin+'/missing.m3u8',signal),'qualityManifest',404);
+  await expectFailure(()=>media.transfer('00000000-0000-4000-8000-000000000004',
+    {video:location.origin+'/missing.m3u8'},signal,()=>{}),'videoPlaylist',404);
+  await expectFailure(()=>media.transfer('00000000-0000-4000-8000-000000000005',
+    {video:location.origin+'/missing-segment.m3u8'},signal,()=>{}),'mediaSegment',404);
   const cancel=new AbortController();
   let sent=false;
   await assert.rejects(media.transfer('00000000-0000-4000-8000-000000000002',choices[0],cancel.signal,

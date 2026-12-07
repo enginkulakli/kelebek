@@ -18,13 +18,13 @@ from pathlib import Path
 STAGES = "referer discovery selection bridge queue probe download manifest segment redirect ffmpeg yt-dlp http".split()
 RESULTS = "seen duplicate excluded selected sent accepted start ok fail paused".split()
 METHODS = "html timing network extractor page direct auto user manifest frame blob HTML5 segment".split()
-REASONS = "http404 http403 http410 http401 network drm unsupported format pairing connection no-source no-ack process multiple unknown".split()
+REASONS = "http404 http403 http410 http401 network drm unsupported format pairing connection no-source no-ack process multiple unknown http range partial cancelled cross-origin".split()
 LABELS = dict(discovery="Kaynak keşfi", selection="Kaynak seçimi", bridge="Masaüstü bağlantısı",
               queue="Kuyruk", probe="Kaynak çözümleme", download="İndirme", manifest="Manifest",
               segment="Medya parçası", redirect="Yönlendirme", ffmpeg="FFmpeg", http="HTTP")
-ENUMS = dict(observer=["browser","nativeBridge","engine","engineTransport"],stage=STAGES, refererDecision=["ready","headerNotVisible","unsafeReferer","crossOrigin","credentialedRequest","notHLS","noMatchingFrameRequest","headersNotObserved","observationExpired","accepted","notReceived","rejected","configured","sourceMismatch","applied","existingHeader","outsideScopeOrNotConfigured"], result=RESULTS, method=METHODS, reason=REASONS,
+ENUMS = dict(observer=["browser","browserAcquisition","nativeBridge","engine","engineTransport"],stage=STAGES, refererDecision=["ready","headerNotVisible","unsafeReferer","crossOrigin","credentialedRequest","notHLS","noMatchingFrameRequest","headersNotObserved","observationExpired","accepted","notReceived","rejected","configured","sourceMismatch","applied","existingHeader","outsideScopeOrNotConfigured"], result=RESULTS, method=METHODS, reason=REASONS,
              browser=["Safari","Chrome","Edge","Firefox","Desktop"], media=["HLS","DASH","MP4","WebM","unknown"],
-             requestStage=["entryManifest","childPlaylist","segment"], requestVerb=["GET","HEAD","POST"],player=["HTML5","blob"], extractor=["Youtube","Generic","HTML5MediaEmbed","Vimeo","TikTok","Twitter","Instagram","Facebook","other"])
+             requestStage=["entryManifest","childPlaylist","segment","qualityManifest","videoPlaylist","audioPlaylist","initSegment","mediaSegment","nativeBegin","nativeChunk","nativeCommit","nativeAbort"], requestVerb=["GET","HEAD","POST"],player=["HTML5","blob"], extractor=["Youtube","Generic","HTML5MediaEmbed","Vimeo","TikTok","Twitter","Instagram","Facebook","other"])
 RESULT_LABELS=dict(seen="gözlendi",duplicate="tekrar görüldü",excluded="elendi",selected="seçildi",sent="gönderildi",accepted="kabul edildi",start="başladı",ok="başarılı",fail="hata",paused="duraklatıldı")
 LIMIT=4000
 TTL=7*86400
@@ -46,7 +46,7 @@ def reason(error):
 def clean(event):
     if not isinstance(event,dict):return {}
     out={k:event[k] for k,allowed in ENUMS.items() if event.get(k) in allowed}
-    for k in ('count','frame','parent','playerId','durationMs','afterPlayMs','http','exit'):
+    for k in ('count','frame','parent','playerId','durationMs','afterPlayMs','http','exit','candidateIndex','height'):
         v=event.get(k)
         if type(v) is int and -1<=v<=2147483647:out[k]=v
     for k in ('source','candidate','finalSource','page','parentPage'):
@@ -140,7 +140,10 @@ def report(root,op,target,media=None):
             if m:env['ffmpeg']=m[1]
         except (OSError,ValueError,subprocess.SubprocessError,IndexError):pass
     def describe(e):
-        return f"{e['time']} · {LABELS.get(e['stage'],e['stage'])} · {RESULT_LABELS[e['result']]} · kaynak {e.get('source','—')} · {e.get('reason','')} {e.get('http','')}"
+        details=' · '+e['requestStage'] if e.get('requestStage') else ''
+        if e.get('candidateIndex'):details+=f" · HLS {e['candidateIndex']}"
+        if e.get('height'):details+=f" · {e['height']}p"
+        return f"{e['time']} · {LABELS.get(e['stage'],e['stage'])} · {RESULT_LABELS[e['result']]} · kaynak {e.get('source','—')} · {e.get('reason','')} {e.get('http','')}{details}"
     errors=[describe(e) for e in rows if e['result']=='fail' or e.get('http',0)>=400]
     summary=f"İşlem {op}\n{len(rows)} olay kaydedildi.\nSon gözlem: {describe(rows[-1])}\n"+'\n'.join(errors)
     summary+='\n\nReferer aktarım kararları\n'

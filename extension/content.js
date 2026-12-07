@@ -49,7 +49,7 @@
     const [open,close,send,report]=shadow.querySelectorAll('button');
     close.onclick=e=>{if(e.isTrusted){e.stopPropagation();browserTransfer?.abort();dismiss();}};
     const panel=shadow.querySelector('aside'), note=shadow.querySelector('p'), select=shadow.querySelector('select:not(.source)'), sourceMenu=shadow.querySelector('.source');
-    let target, title, jobId, sequence=0, browserChoices, browserTransfer;
+    let target, title, jobId, sequence=0, browserChoices, browserTransfer, browserCandidate;
     const playerId=++playerCounter;
     const played=Date.now();
     // Arm the frame observer at playback, before the user opens the download menu.
@@ -72,9 +72,9 @@
       const r=await chrome.runtime.sendMessage({action:'trace-open',jobId:op}).catch(()=>null);
       note.textContent=r?.ok?'ZIP konumunu Kelebek penceresinde seçin.':'Kelebek bağlantısı kurulamadı. Uygulamadaki son tanılama kayıtlarını kontrol edin.';
     };
-    function failure(message, reason){
+    function failure(message, reason, record=true){
       if(report)report.hidden=!logging;
-      mark(stage==='Kuyruğa kabul'?'queue':stage==='Masaüstüne aktarım'?'bridge':stage==='Kaynak keşfi'?'discovery':'probe','fail',
+      if(record)mark(stage==='Kuyruğa kabul'?'queue':stage==='Masaüstüne aktarım'?'bridge':stage==='Kaynak keşfi'?'discovery':'probe','fail',
         {reason:reason || (/eşleştir/i.test(message)?'pairing':stage==='Masaüstüne aktarım'?'connection':stage==='Kaynak keşfi'?'no-source':probeReason({error:message}))});
       flush();note.textContent=message;
       if(!prefs.diagnostics)return;
@@ -83,6 +83,17 @@
       const player=(topFrame?'Sayfa':'iframe')+' / '+(video.currentSrc.startsWith('blob:')?'blob':'HTML5');
       const kinds=[...new Set(detected.map(x=>mediaKind(x.url,x.type)).filter(Boolean))];
       note.textContent+=' · '+[browser,player,stage,new Set(detected.map(x=>x.url)).size+' kaynak',kinds.join(', ') || 'biçim bilinmiyor'].join(' · ');
+    }
+    function browserFailure(error,url,fields={}){
+      const phase=error.phase || 'mediaSegment';
+      const labels={qualityManifest:'Kalite listesi açılamadı',videoPlaylist:'Video alt listesi açılamadı',
+        audioPlaylist:'Ses alt listesi açılamadı',initSegment:'Başlangıç segmenti alınamadı',
+        mediaSegment:'Medya segmenti alınamadı',nativeBegin:'Kelebek aktarımı başlatılamadı',
+        nativeChunk:'Veri Kelebek’e aktarılamadı',nativeCommit:'İş Kelebek kuyruğuna alınamadı'};
+      const reason=error.reason || (phase.startsWith('native')?'connection':phase.endsWith('Segment')?'network':'format');
+      mark(phase.startsWith('native')?'bridge':phase.endsWith('Segment')?'segment':'manifest','fail',
+        {observer:'browserAcquisition',url,media:'HLS',requestStage:phase,reason,...fields,http:error.http});
+      failure((labels[phase] || 'Safari aktarımı')+' · '+error.message,reason,false);
     }
     const reset=()=>{browserTransfer?.abort();sequence++;panel.hidden=true; target=null; jobId=null;};
     let sourceEpoch=0;
@@ -138,8 +149,9 @@
           const urls=[...candidates].filter(url=>browserMedia.sameOrigin(url) &&
             (mediaKind(url)==='HLS' || sources.some(x=>x.url===url && mediaKind(url,x.type)==='HLS')));
           if(urls.length){
-            async function pick(url){
+            async function pick(url,index){
               const controller=new AbortController();browserTransfer=controller;
+              browserChoices=null;target=null;browserCandidate=index+1;
               note.textContent='Safari HLS listesi okunuyor…';
               select.hidden=send.hidden=true;
               try{
@@ -149,12 +161,12 @@
                 select.replaceChildren(...choices.map((choice,i)=>new Option(choice.height?choice.height+'p':'Özgün kalite',String(i))));
                 note.textContent='Deneysel Safari indirmesi · Yalnızca indirme izni olan içerikler';
                 select.hidden=send.hidden=false;
-              }catch(error){if(current===sequence && !controller.signal.aborted)failure(error.message);}
+              }catch(error){if(current===sequence && !controller.signal.aborted)browserFailure(error,url,{candidateIndex:index+1});}
             }
-            if(urls.length===1){await pick(urls[0]);return;}
+            if(urls.length===1){await pick(urls[0],0);return;}
             sourceMenu.replaceChildren(new Option('HLS kaynağı seçin',''),...urls.map((url,i)=>new Option('HLS kaynağı '+(i+1),String(i))));
             sourceMenu.hidden=false;note.textContent='Deneysel Safari indirmesi için kaynak seçin.';
-            sourceMenu.onchange=()=>{browserTransfer?.abort();target=null;send.hidden=true;if(sourceMenu.value!=='')void pick(urls[Number(sourceMenu.value)]);};
+            sourceMenu.onchange=()=>{browserTransfer?.abort();target=null;select.hidden=send.hidden=true;if(sourceMenu.value!=='')void pick(urls[Number(sourceMenu.value)],Number(sourceMenu.value));};
             return;
           }
         }
@@ -227,13 +239,17 @@
       if(browserChoices){
         const controller=new AbortController();browserTransfer=controller;
         sourceMenu.disabled=select.disabled=true;
+        const choice=browserChoices[Number(select.value)];
         try {
-          await browserMedia.transfer(op,browserChoices[Number(select.value)],controller.signal,(done,total,bytes)=>{
+          await browserMedia.transfer(op,choice,controller.signal,(done,total,bytes)=>{
             note.textContent=`Safari aktarımı: ${done}/${total} segment · ${(bytes/1048576).toFixed(1)} MB`;
           });
           note.textContent='Safari aktarımı tamamlandı. Dosya Kelebek kuyruğunda hazırlanıyor.';
           send.hidden=true;
-        }catch(error){failure(controller.signal.aborted?'Safari aktarımı iptal edildi.':error.message);}
+        }catch(error){
+          if(controller.signal.aborted)failure('Safari aktarımı iptal edildi.','cancelled',false);
+          else browserFailure(error,target,{candidateIndex:browserCandidate,height:choice?.height});
+        }
         finally{send.disabled=sourceMenu.disabled=select.disabled=false;}
         return;
       }
