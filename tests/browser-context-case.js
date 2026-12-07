@@ -1,7 +1,7 @@
 (async()=>{
   const signal=new AbortController().signal;
   const choices=await media.formats(location.origin+'/master.m3u8',signal);
-  assert.deepEqual(Array.from(choices,x=>x.height),[360,240]);
+  assert.equal(choices.map(x=>x.height).join(","),"360,240");
   assert.equal(media.sameOrigin('https://example.invalid/movie.m3u8'),false);
   await assert.rejects(media.formats(location.origin+'/encrypted.m3u8',signal),/Şifreli/);
   for(const [i,choice] of choices.entries()){
