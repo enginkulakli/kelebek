@@ -43,9 +43,15 @@ enum SafariChannel {
         guard let frame=try? pack(Envelope(id:id,time:Date(),json:json),key:key) else{done(failure("pack"));return}
         let conn=NWConnection(host:"127.0.0.1",port:port,using:.tcp)
         let queue=DispatchQueue(label:"tr.kelebek.safari.request")
+        let timeout=DispatchSource.makeTimerSource(queue:queue)
         var finished=false
         func finish(_ reply:[String:Any]){
-            guard !finished else{return};finished=true;conn.stateUpdateHandler=nil;conn.cancel();done(reply)
+            guard !finished else{return}
+            finished=true
+            timeout.cancel()
+            conn.stateUpdateHandler=nil
+            conn.cancel()
+            done(reply)
         }
         conn.stateUpdateHandler={ state in
             switch state {
@@ -69,7 +75,10 @@ enum SafariChannel {
             default: break
             }
         }
+        let isTransfer=(body["action"] as? String)?.hasPrefix("browser-hls-") == true
+        timeout.schedule(deadline:.now() + (isTransfer ? 15 : 270))
+        timeout.setEventHandler {finish(failure("timeout"))}
+        timeout.resume()
         conn.start(queue:queue)
-        queue.asyncAfter(deadline:.now()+270){finish(failure("timeout"))}
     }
 }

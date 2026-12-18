@@ -10,7 +10,7 @@ contents=Path(sys.argv[1])
 res=contents/"Resources"
 for name in ["source.js","icon.png","LICENSE"]:
     shutil.copyfile(Path("extension")/name,res/name)
-for name in ["background.js","pair.js","browser-download.js","browser-settings.js"]:
+for name in ["background.js","block-stream.js","pair.js","browser-download.js","browser-settings.js"]:
     shutil.copyfile(Path("safari")/name,res/name)
 (res/"background.js").write_text("const KELEBEK_SAFARI_COMMIT = "+json.dumps(os.environ.get("KELEBEK_GIT_COMMIT",""))+";\n"+(res/"background.js").read_text())
 content=Path("extension/content.js").read_text().replace("chrome.","browser.")
@@ -20,7 +20,7 @@ panel=Path("extension/settings.html").read_text().replace("<h2>Video filtreleri"
 (res/"panel.html").write_text(panel)
 m=dict(manifest_version=2,name="Kelebek",description="Oynatılan videoyu Kelebek ile indir.",version=version,
        icons={"128":"icon.png"}, permissions=["webRequest","nativeMessaging","storage","http://*/*","https://*/*"],
-       background={"scripts":["source.js","background.js"],"persistent":True},
+       background={"scripts":["source.js","block-stream.js","background.js"],"persistent":True},
        browser_action={"default_popup":"panel.html","default_icon":"icon.png","default_title":"Kelebek"},
        content_scripts=[dict(matches=["http://*/*","https://*/*"],all_frames=True,run_at="document_start",js=["source.js","browser-download.js","content.js"])])
 (res/"manifest.json").write_text(json.dumps(m,ensure_ascii=False))

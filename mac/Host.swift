@@ -109,6 +109,8 @@ private final class BrowserTransfers: @unchecked Sendable {
     static let shared=BrowserTransfers()
     private struct Transfer {
         let tracks:[String]
+        var stream:SafariBlockStream?
+        var lastDigest:SHA256.Digest?
         var next=0, lastTrack=0
         var bytes=[Int](repeating:0,count:2)
         var updated=Date()
@@ -136,7 +138,8 @@ private final class BrowserTransfers: @unchecked Sendable {
     // exists, cleanup belongs exclusively to the desktop job.
     private func discard(_ id:UUID)throws {
         cancelled[id]=Date()
-        guard transfers[id] != nil else{return}
+        guard let transfer=transfers[id] else{return}
+        transfer.stream?.stop()
         let folder=browserTransferFolder(id)
         if fm.fileExists(atPath:folder.path){try fm.removeItem(at:folder)}
         transfers.removeValue(forKey:id)
@@ -169,24 +172,48 @@ private final class BrowserTransfers: @unchecked Sendable {
                     }
                 }
             } catch {try? fm.removeItem(at:folder);throw error}
-            transfers[id]=Transfer(tracks:tracks)
+            var transfer=Transfer(tracks:tracks)
+            var reply:[String:Any]=["ok":true,"jobId":id.uuidString,"replaySafe":true]
+            if message["blockStream"] as? Bool == true,let stream=try? SafariBlockStream(job:id),
+               let descriptor=stream.start() {
+                transfer.stream=stream
+                reply["blockStream"]=descriptor
+            }
+            transfers[id]=transfer
+            return reply
         case "browser-hls-chunk":
             guard cancelled[id]==nil,var transfer=transfers[id] else{throw Problem("Safari aktarımı artık etkin değil.",reason:"missing-job")}
             guard let track=message["track"] as? Int,transfer.tracks.indices.contains(track),
-                  track>=transfer.lastTrack, message["index"] as? Int==transfer.next else{
+                  track>=transfer.lastTrack,let index=message["index"] as? Int,index>=0 else{
                 throw Problem("Safari blok sırası geçersiz.",reason:"out-of-order")
             }
-            guard let encoded=message["data"] as? String, encoded.utf8.count<=87400,
-                  let data=Data(base64Encoded:encoded), (1...65536).contains(data.count) else{
+            var payload=message["bytes"] as? Data
+            if let encoded=message["data"] as? String,encoded.utf8.count<=87400 {
+                payload=Data(base64Encoded:encoded)
+            }
+            guard let data=payload,(1...65536).contains(data.count) else{
                 throw Problem("Safari bloğu okunamadı.",reason:"invalid-block")
+            }
+            // Only the last unacknowledged block may be repeated, byte for byte.
+            let digest=SHA256.hash(data:data)
+            if index==transfer.next-1,track==transfer.lastTrack,digest==transfer.lastDigest {
+                return ["ok":true,"jobId":id.uuidString,"index":index]
+            }
+            guard index==transfer.next else{
+                throw Problem("Safari blok sırası geçersiz.",reason:"out-of-order")
             }
             guard transfer.bytes.reduce(0,+)+data.count<=8*1024*1024*1024 else{
                 throw Problem("Safari aktarımı 8 GiB sınırına ulaştı.",reason:"size-limit")
             }
             let file=try FileHandle(forWritingTo:folder.appendingPathComponent("\(track)."+transfer.tracks[track]))
             defer{try? file.close()}
-            try file.seekToEnd()
-            try file.write(contentsOf:data)
+            let offset=try file.seekToEnd()
+            guard offset==UInt64(transfer.bytes[track]) else{
+                throw Problem("Safari geçici dosyasının boyutu değişti.",reason:"storage")
+            }
+            do {try file.write(contentsOf:data)}
+            catch {try? file.truncate(atOffset:offset);throw error}
+            transfer.lastDigest=digest
             transfer.bytes[track]+=data.count;transfer.next+=1;transfer.lastTrack=track;transfer.updated=Date()
             transfers[id]=transfer
         case "browser-hls-abort":
@@ -206,6 +233,7 @@ private final class BrowserTransfers: @unchecked Sendable {
             job.browserTracks=transfer.tracks
             try mkdir(inbox)
             try JSONEncoder().encode(job).write(to:inbox.appendingPathComponent(id.uuidString+".json"),options:.atomic)
+            transfer.stream?.stop()
             transfers.removeValue(forKey:id)
         default:throw Problem("Geçersiz Safari aktarım işlemi.")
         }

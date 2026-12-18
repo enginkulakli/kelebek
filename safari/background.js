@@ -56,6 +56,8 @@ try {sources=observeMedia(browser,true);} catch { /* Resource Timing remains ava
 browser.runtime.onMessage.addListener((message,sender)=>{
   if(!sender.tab || !parseHttpUrl(sender.url || sender.tab.url)) return;
   if(message.action==='sources')return Promise.resolve(sources(sender));
+  if(message.action==='browser-hls-chunk' && transferBlocks.hasStream(message.jobId))
+    return transferBlocks(message,sendBlockFallback).catch(nativeFailure);
   if(!message.action?.startsWith('browser-hls-') && !['trace-state','trace','trace-open'].includes(message.action))
   if(message.action==='status' ? typeof message.jobId!=='string' : (!['probe','enqueue'].includes(message.action) || !parseHttpUrl(message.url))) return;
   return browser.storage.local.get('pairKey').then(async ({pairKey})=>{
@@ -70,12 +72,26 @@ browser.runtime.onMessage.addListener((message,sender)=>{
         refererDecision:context.decision,componentCommit:typeof KELEBEK_SAFARI_COMMIT==='string'?KELEBEK_SAFARI_COMMIT:undefined,
         componentVersion:browser.runtime.getManifest?.().version});
     }
-    try{const result=await browser.runtime.sendNativeMessage('tr.kelebek.indir',{key:pairKey,request:{...message,referer:context.value,events}})
+    const native=request=>browser.runtime.sendNativeMessage('tr.kelebek.indir',{key:pairKey,request});
+    try{
+      const result=message.action.startsWith('browser-hls-')
+        ? await transferBlocks(message,native)
+        : await native({...message,referer:context.value,events});
       if(message.action==='trace-state'){sources.watch?.(sender,result?.enabled);void recoverBridge(browser,result,msg=>browser.runtime.sendNativeMessage('tr.kelebek.indir',{key:pairKey,request:msg})).catch(()=>{});return {...result,http:sources.http?.(sender)||[]};}
       return result}
     catch{
       if(!events.some(e=>e.observer==='browserAcquisition'))void rememberBridge(browser,message,"connection").catch(()=>{});
-      return {stage:'Masaüstüne aktarım',reason:'native-message',error:'Safari yerel iletişimi kesildi. Kelebek’in açık olduğunu kontrol edin.'};
+      return nativeFailure();
     }
   });
 });
+
+function nativeFailure(){
+  return {stage:'Masaüstüne aktarım',reason:'native-message',error:'Safari yerel iletişimi kesildi. Kelebek’in açık olduğunu kontrol edin.'};
+}
+
+async function sendBlockFallback(request){
+  const {pairKey}=await browser.storage.local.get('pairKey');
+  if(!pairKey)return {reason:'pairing',error:'Kelebek ile eşleştirin.'};
+  return browser.runtime.sendNativeMessage('tr.kelebek.indir',{key:pairKey,request});
+}

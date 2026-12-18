@@ -107,6 +107,9 @@ with tempfile.TemporaryDirectory() as directory:
         assert transfer('begin', third, tracks=['ts'])['reason']=='busy'
         assert transfer('chunk', first, index=1, track=0, data='AQID')['reason']=='out-of-order'
         assert transfer('chunk', first, index=0, track=0, data='AQID')['ok']
+        assert transfer('chunk', first, index=0, track=0, data='AQID')['ok']
+        assert transfer('chunk', first, index=0, track=0, data='BAUG')['reason']=='out-of-order'
+        assert (root/'Library/Application Support/Kelebek/SafariAktarim'/first.upper()/'0.ts').read_bytes()==bytes([1,2,3])
         assert transfer('abort', first)['ok']
         assert transfer('abort', first)['ok']
         assert transfer('begin', first, tracks=['ts'])['reason']=='duplicate-job'
@@ -139,12 +142,18 @@ with tempfile.TemporaryDirectory() as directory:
                     <title>Kelebek Safari testi</title><video width="640" height="360" controls
                        src="/360/entry.m3u8" muted playsinline></video>
                     <button id="run">Safari HLS testini başlat</button><p id="status">Hazır</p>
+                    <script src="/block-stream.js"></script>
                     <script src="/browser-download.js"></script><script src="/fixture.js"></script>''')
+                (root/'block-stream.js').write_text(Path('safari/block-stream.js').read_text())
                 (root/'browser-download.js').write_text(Path('safari/browser-download.js').read_text())
                 case=Path('tests/browser-context-case.js').read_text()
                 (root/'fixture.js').write_text('''const media=browserMedia; window.verifyCrossOrigin=true;
-                  const browser={runtime:{sendMessage:async m=>
-                    (await fetch('/bridge',{method:'POST',body:JSON.stringify(m)})).json()}};
+                  let nativeChunks=0;
+                  const native=async m=>{
+                    if(m.action==='browser-hls-chunk')nativeChunks++;
+                    return (await fetch('/bridge',{method:'POST',body:JSON.stringify(m)})).json();
+                  };
+                  const browser={runtime:{sendMessage:m=>transferBlocks(m,native)}};
                   function assert(ok){if(!ok)throw Error('fixture assertion');}
                   assert.equal=(a,b)=>assert(a===b);
                   assert.rejects=async (p,pattern)=>{try{await p}catch(e){
@@ -158,6 +167,7 @@ with tempfile.TemporaryDirectory() as directory:
                       const video=document.querySelector('video');
                       await Promise.race([video.play(),new Promise((_,reject)=>setTimeout(()=>reject(Error('Oynatma zaman aşımı')),10000))]);
                       await ('''+case+''')();
+                      assert.equal(nativeChunks,0);
                       ok=true;status.textContent='Safari testi geçti';
                     } catch(error){status.textContent='Safari testi başarısız: '+error.message;}
                     await fetch('/safari-result',{method:'POST',body:JSON.stringify({ok})});
@@ -184,9 +194,19 @@ with tempfile.TemporaryDirectory() as directory:
                             if(pattern && !pattern.test(e.message))throw e;return;
                         }throw Error('fixture rejection expected')};
                     }''')
+                    frame.add_script_tag(path='safari/block-stream.js')
+                    frame.evaluate('''() => {
+                        const native=browser.runtime.sendMessage;
+                        window.nativeChunks=0;
+                        browser.runtime.sendMessage=m=>transferBlocks(m,request=>{
+                          if(request.action==='browser-hls-chunk')window.nativeChunks++;
+                          return native(request);
+                        });
+                    }''')
                     frame.add_script_tag(path='safari/browser-download.js')
                     frame.evaluate('window.media=browserMedia; window.verifyCrossOrigin=true')
                     print(frame.evaluate(Path('tests/browser-context-case.js').read_text()))
+                    assert frame.evaluate('window.nativeChunks')==0, 'WebKit veri kanalı açılamadı'
                     print('Playwright WebKit iframe · Native Messaging API yerine test adaptörü kullanıldı.')
                     browser.close()
             else:

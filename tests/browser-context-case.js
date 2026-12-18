@@ -1,5 +1,14 @@
 (async()=>{
   const signal=new AbortController().signal;
+  // Pass the observed native failure threshold through the real Swift writer.
+  const id='00000000-0000-4000-8000-000000000099';
+  const send=(action,fields={})=>browser.runtime.sendMessage({action:'browser-hls-'+action,jobId:id,...fields});
+  assert((await send('begin',{tracks:['ts']})).ok);
+  try {
+    const data=btoa('x'.repeat(65536));
+    for(let index=0;index<256;index++)assert((await send('chunk',{index,track:0,data})).ok);
+    assert.equal((await send('chunk',{index:255,track:0,data:'AQID'})).reason,'out-of-order');
+  } finally {await send('abort');}
   const choices=await media.formats(location.origin+'/master.m3u8',signal);
   assert.equal(choices.map(x=>x.height).join(","),"360,240");
   assert.equal(media.sameOrigin('https://example.invalid/movie.m3u8'),false);

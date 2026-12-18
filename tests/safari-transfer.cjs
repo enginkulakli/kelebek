@@ -23,11 +23,11 @@ const browser={
     sendNativeMessage:async(_,envelope)=>respond(envelope.request)
   }
 };
-const sandbox=vm.createContext({location,browser,URL,TextDecoder,TextEncoder,btoa,
-  setTimeout(fn){timer=fn;return 1;},
+const sandbox=vm.createContext({location,browser,URL,TextDecoder,TextEncoder,btoa,clearTimeout,
+  setTimeout(fn,ms){if(ms<=500)return setTimeout(fn,0);timer=fn;return 1;},
   fetch:async url=>new Response(url.endsWith('list')?'#EXTM3U\n#EXTINF:1,\npart.ts\n#EXT-X-ENDLIST':'data')
 });
-for(const file of ['extension/source.js','safari/background.js','safari/browser-download.js'])
+for(const file of ['extension/source.js','safari/block-stream.js','safari/background.js','safari/browser-download.js'])
   vm.runInContext(fs.readFileSync(file,'utf8'),sandbox);
 const media=vm.runInContext('browserMedia',sandbox);
 const recover=vm.runInContext('recoverTransfers',sandbox);
@@ -125,4 +125,21 @@ async function lifecycle(){
   assert.equal(aborts,1);
   console.log('SAFARI_ABORT_AND_COMMIT_RECOVERY_OK');
 }
-diagnostics().then(lifecycle).catch(error=>{console.error(error);process.exitCode=1;});
+async function lostBlockAck(){
+  const writes=new Map();
+  let attempts=0;
+  respond=m=>{
+    if(m.action==='browser-hls-begin')return {...ok(m),replaySafe:true};
+    if(m.action==='browser-hls-chunk'){
+      attempts++;
+      if(!writes.has(m.index)){writes.set(m.index,m.data);throw Error('ack lost');}
+      assert.equal(writes.get(m.index),m.data);
+    }
+    return ok(m);
+  };
+  await transfer(randomUUID());
+  assert.equal(writes.size,1);
+  assert.equal(attempts,2);
+  console.log('SAFARI_BLOCK_ACK_RECOVERED_ONCE');
+}
+diagnostics().then(lifecycle).then(lostBlockAck).catch(error=>{console.error(error);process.exitCode=1;});
