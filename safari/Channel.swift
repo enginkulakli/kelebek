@@ -31,10 +31,16 @@ enum SafariChannel {
         }
     }
     static func request(_ body:[String:Any],secret:String,done:@escaping([String:Any])->Void) {
-        let fail=["error":"Kelebek’i açın ve Safari eşleştirme kodunu kontrol edin."]
-        guard let data=Data(base64Encoded:secret),data.count==32,let json=try? JSONSerialization.data(withJSONObject:body) else {done(fail);return}
+        func failure(_ reason:String)->[String:Any] {
+            ["error":"Kelebek ile yerel bağlantı tamamlanamadı. Uygulamanın açık olduğunu kontrol edin.",
+             "reason":reason]
+        }
+        guard let data=Data(base64Encoded:secret),data.count==32 else {
+            done(["error":"Safari eşleştirme kodu geçersiz.","reason":"pairing"]);return
+        }
+        guard let json=try? JSONSerialization.data(withJSONObject:body) else {done(failure("encode"));return}
         let key=SymmetricKey(data:data),id=UUID()
-        guard let frame=try? pack(Envelope(id:id,time:Date(),json:json),key:key) else{done(fail);return}
+        guard let frame=try? pack(Envelope(id:id,time:Date(),json:json),key:key) else{done(failure("pack"));return}
         let conn=NWConnection(host:"127.0.0.1",port:port,using:.tcp)
         let queue=DispatchQueue(label:"tr.kelebek.safari.request")
         var finished=false
@@ -45,18 +51,25 @@ enum SafariChannel {
             switch state {
             case .ready:
                 conn.send(content:frame,completion:.contentProcessed{error in
-                    if error != nil {finish(fail);return}
+                    if error != nil {finish(failure("send"));return}
                     read(conn,key:key){result in
-                        guard let packet=try? result.get(),packet.id==id,
-                              let reply=(try? JSONSerialization.jsonObject(with:packet.json)) as? [String:Any] else {finish(fail);return}
+                        let packet:Envelope
+                        switch result {
+                        case .success(let value):packet=value
+                        case .failure(LinkError.offline):finish(failure("read"));return
+                        case .failure:finish(failure("invalid-response"));return
+                        }
+                        guard packet.id==id,
+                              let reply=(try? JSONSerialization.jsonObject(with:packet.json)) as? [String:Any] else {finish(failure("invalid-response"));return}
                         finish(reply)
                     }
                 })
-            case .failed,.waiting: finish(fail)
+            case .failed: finish(failure("connect"))
+            case .waiting: finish(failure("waiting"))
             default: break
             }
         }
         conn.start(queue:queue)
-        queue.asyncAfter(deadline:.now()+270){finish(fail)}
+        queue.asyncAfter(deadline:.now()+270){finish(failure("timeout"))}
     }
 }

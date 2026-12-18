@@ -91,8 +91,13 @@
         mediaSegment:'Medya segmenti alınamadı',nativeBegin:'Kelebek aktarımı başlatılamadı',
         nativeChunk:'Veri Kelebek’e aktarılamadı',nativeCommit:'İş Kelebek kuyruğuna alınamadı'};
       const reason=error.reason || (phase.startsWith('native')?'connection':phase.endsWith('Segment')?'network':'format');
-      mark(phase.startsWith('native')?'bridge':phase.endsWith('Segment')?'segment':'manifest','fail',
-        {observer:'browserAcquisition',url,media:'HLS',requestStage:phase,reason,...fields,http:error.http});
+      if(logging){
+        const {blockIndex,segmentIndex,track}=error;
+        const event={stage:phase.startsWith('native')?'bridge':phase.endsWith('Segment')?'segment':'manifest',
+          result:'fail',playerId,at:Date.now()/1000,observer:'browserAcquisition',url,media:'HLS',
+          requestStage:phase,reason,...fields,http:error.http,blockIndex,segmentIndex,track};
+        void browserMedia.reportFailure(op,traceSession,event,batch()).catch(()=>{});
+      }
       failure((labels[phase] || 'Safari aktarımı')+' · '+error.message,reason,false);
     }
     const reset=()=>{browserTransfer?.abort();sequence++;panel.hidden=true; target=null; jobId=null;};

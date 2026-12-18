@@ -48,3 +48,24 @@ with tempfile.TemporaryDirectory() as tmp:
         assert 'motor (adaptör öncesi; gönderim doğrulanmadı) GET · 404 · Referer görünen başlıklarda yok' in summary
         assert all(b'private' not in archive.read(name) for name in archive.namelist())
     print('BROWSER_ENGINE_REPORT_OK')
+
+with tempfile.TemporaryDirectory() as tmp:
+    root=pathlib.Path(tmp)
+    t.toggle(root,True)
+    op=str(uuid.uuid4())
+    sid=t.hashlib.sha256(t.session(root).encode()).hexdigest()[:20]
+    event=dict(at=t.time.time(),stage='bridge',observer='browserAcquisition',result='fail',
+               requestStage='nativeChunk',reason='native-message',blockIndex=17,track=0,segmentIndex=5)
+    request=dict(action='record',session=sid,op=op,events=[event])
+    assert t.dispatch(root,request)
+    assert t.dispatch(root,request)
+    assert len(t.read(root,op))==1
+    t.report(root,op,root/'failure.zip')
+    with zipfile.ZipFile(root/'failure.zip') as z:
+        error=z.read('errors.txt').decode()
+        assert all(x in error for x in ['nativeChunk','native-message','Blok 17','Parça 5','İz 0'])
+    t.toggle(root,False)
+    t.toggle(root,True)
+    assert not t.dispatch(root,request)
+    assert len(t.read(root,op))==1
+    print('SAFARI_TRACE_RECOVERY_OK')

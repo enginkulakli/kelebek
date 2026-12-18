@@ -121,13 +121,30 @@ const browserMedia = (() => {
        new Set(parts.map(p=>JSON.stringify(p))).size!==parts.length)fail('HLS segment listesi eksik veya tekrarlı.');
     return {parts, extension:init?'mp4':'ts'};
   }
+  // The outbox contains only controlled enums, counters and anonymous IDs.
+  // Never persist the live trace batch, which can contain signed media URLs.
+  async function reportFailure(jobId,traceSession,event,events) {
+    if(!traceSession)return;
+    const key='hlsFailure:'+jobId+':'+event.at;
+    const {at,stage,reason,requestStage,blockIndex,segmentIndex,track,candidateIndex,height,http}=event;
+    const safe={at,stage,reason,requestStage,blockIndex,segmentIndex,track,candidateIndex,height,http,
+      observer:'browserAcquisition',media:'HLS',result:'fail'};
+    try {
+      await browser.storage.local.set({[key]:{jobId,traceSession,event:safe}});
+    } catch { /* Still attempt live delivery when storage is unavailable. */ }
+    const first=new TextEncoder().encode(JSON.stringify(event)).length<12000?event:safe;
+    const result=await browser.runtime.sendMessage({action:'trace',jobId,traceSession,events:[first,...events]});
+    if(result?.ok)await browser.storage.local.remove(key);
+  }
   async function transfer(jobId, choice, signal, progress) {
     const tracks=await Promise.all([choice.video,choice.audio].filter(Boolean).map((url,i)=>during(i?'audioPlaylist':'videoPlaylist',()=>plan(url,signal))));
     const total=tracks.reduce((n,t)=>n+t.parts.length,0);
     let complete=0, index=0, bytes=0;
     const relay=(action,fields={})=>during({begin:'nativeBegin',chunk:'nativeChunk',commit:'nativeCommit',abort:'nativeAbort'}[action],async()=>{
-      const result=await browser.runtime.sendMessage({action:'browser-hls-'+action,jobId,...fields});
-      if(!result?.ok)fail(result?.error || 'Kelebek aktarımı onaylamadı.',result?.error?.includes('eşleştir')?'pairing':'no-ack');
+      let result;
+      try {result=await browser.runtime.sendMessage({action:'browser-hls-'+action,jobId,...fields});}
+      catch {fail('Safari uzantısıyla iletişim kesildi.','content-message');}
+      if(!result?.ok)fail(result?.error || 'Kelebek aktarımı onaylamadı.',result?.reason || 'no-ack');
       return result;
     });
     await relay('begin',{tracks:tracks.map(t=>t.extension)});
@@ -146,7 +163,9 @@ const browserMedia = (() => {
               for(let offset=0;offset<value.length;offset+=65536){
                 const data=value.subarray(offset,offset+65536);
                 if(signal.aborted)fail('İndirme iptal edildi.');
-                await relay('chunk',{track,index:index++,data:btoa(String.fromCharCode(...data))});
+                try {await relay('chunk',{track,index,data:btoa(String.fromCharCode(...data))});}
+                catch(error){throw Object.assign(error,{track,segmentIndex:partIndex,blockIndex:index});}
+                index++;
                 size+=data.length;bytes+=data.length;
                 progress(complete,total,bytes);
               }
@@ -162,5 +181,5 @@ const browserMedia = (() => {
     } catch(error){cancel();throw error;}
     finally{signal.removeEventListener('abort',cancel);}
   }
-  return {formats:(url,signal)=>during('qualityManifest',()=>formats(url,signal)),transfer,sameOrigin:url=>{try{return link(url,location.href,true)===url;}catch{return false;}}};
+  return {formats:(url,signal)=>during('qualityManifest',()=>formats(url,signal)),transfer,reportFailure,sameOrigin:url=>{try{return link(url,location.href,true)===url;}catch{return false;}}};
 })();

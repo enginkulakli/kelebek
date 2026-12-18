@@ -1,0 +1,81 @@
+// Offline Safari message/diagnostic tests. No network or user storage.
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const {randomUUID}=require('node:crypto');
+const location=new URL('https://fixture.invalid/');
+const session='a'.repeat(20);
+const local={pairKey:'fixture'};
+let listener, onChange, respond, timer;
+const delivered=[];
+const browser={
+  storage:{
+    local:{
+      get:async()=>({...local}),
+      set:async value=>{Object.assign(local,value);onChange(value);},
+      remove:async key=>{delete local[key];}
+    },
+    onChanged:{addListener(fn){onChange=fn;}}
+  },
+  runtime:{
+    onMessage:{addListener(fn){listener=fn;}},
+    sendMessage:m=>listener(m,{tab:{id:1,url:location.href},frameId:2}),
+    sendNativeMessage:async(_,envelope)=>respond(envelope.request)
+  }
+};
+const sandbox=vm.createContext({location,browser,URL,TextDecoder,TextEncoder,btoa,
+  setTimeout(fn){timer=fn;return 1;},
+  fetch:async url=>new Response(url.endsWith('list')?'#EXTM3U\n#EXTINF:1,\npart.ts\n#EXT-X-ENDLIST':'data')
+});
+for(const file of ['extension/source.js','safari/background.js','safari/browser-download.js'])
+  vm.runInContext(fs.readFileSync(file,'utf8'),sandbox);
+const media=vm.runInContext('browserMedia',sandbox);
+const recover=vm.runInContext('recoverTransfers',sandbox);
+const transfer=(id,controller=new AbortController())=>media.transfer(id,
+  {video:location.href+'list'},controller.signal,()=>{});
+const ok=m=>({ok:true,jobId:m.jobId.toUpperCase()});
+const pending=()=>Object.keys(local).filter(key=>key.startsWith('hlsFailure:'));
+
+async function diagnostics(){
+  const id=randomUUID();
+  respond=m=>{
+    if(m.action==='browser-hls-chunk'||m.action==='trace')throw Error('private');
+    return ok(m);
+  };
+  let failure;
+  try{await transfer(id);}catch(error){failure=error;}
+  assert.equal(failure.phase,'nativeChunk');
+  assert.equal(failure.reason,'native-message');
+  assert.doesNotMatch(failure.message,/eşleştir|private/i);
+  const event={stage:'bridge',result:'fail',observer:'browserAcquisition',requestStage:failure.phase,
+    reason:failure.reason,at:Date.now()/1000,blockIndex:failure.blockIndex,segmentIndex:failure.segmentIndex,
+    track:failure.track,url:'https://private.invalid/?token=test',data:'private'};
+  await media.reportFailure(id,undefined,event,[]);
+  assert.equal(pending().length,0);
+  await media.reportFailure(id,session,event,[]);
+  assert.equal(pending().length,1);
+  assert.doesNotMatch(JSON.stringify(local[pending()[0]]),/private|token|https:/);
+  assert.equal(typeof timer,'function');
+  respond=m=>m.action==='trace-state'?{enabled:true,session}:{ok:false};
+  await recover();
+  assert.equal(pending().length,1);
+  respond=m=>{
+    if(m.action==='trace-state')return {enabled:true,session};
+    delivered.push(m);return ok(m);
+  };
+  await recover();
+  await recover();
+  assert.equal(pending().length,0);
+  assert.equal(delivered.length,1);
+  assert.equal(delivered[0].jobId,id);
+  const saved=delivered[0].events[0];
+  assert.deepEqual([saved.requestStage,saved.reason,saved.blockIndex,saved.segmentIndex,saved.track],
+                   ['nativeChunk','native-message',0,0,0]);
+  respond=()=>({ok:false});
+  await media.reportFailure(id,session,event,[]);
+  respond=m=>{assert.equal(m.action,'trace-state');return {enabled:true,session:'b'.repeat(20)};};
+  await recover();
+  assert.equal(pending().length,0);
+  console.log('SAFARI_FIRST_FAILURE_RECOVERY_OK');
+}
+diagnostics().catch(error=>{console.error(error);process.exitCode=1;});

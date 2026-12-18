@@ -19,6 +19,9 @@ STAGES = "referer discovery selection bridge queue probe download manifest segme
 RESULTS = "seen duplicate excluded selected sent accepted start ok fail paused".split()
 METHODS = "html timing network extractor page direct auto user manifest frame blob HTML5 segment".split()
 REASONS = "http404 http403 http410 http401 network drm unsupported format pairing connection no-source no-ack process multiple unknown http range partial cancelled cross-origin cors-or-network cors-not-verified".split()
+REASONS += ("native-message content-message encode pack connect waiting send read timeout "
+            "invalid-response storage busy duplicate-job invalid-tracks missing-job "
+            "invalid-block out-of-order size-limit incomplete commit-unknown").split()
 LABELS = dict(discovery="Kaynak keşfi", selection="Kaynak seçimi", bridge="Masaüstü bağlantısı",
               queue="Kuyruk", probe="Kaynak çözümleme", download="İndirme", manifest="Manifest",
               segment="Medya parçası", redirect="Yönlendirme", ffmpeg="FFmpeg", http="HTTP")
@@ -46,7 +49,8 @@ def reason(error):
 def clean(event):
     if not isinstance(event,dict):return {}
     out={k:event[k] for k,allowed in ENUMS.items() if event.get(k) in allowed}
-    for k in ('count','frame','parent','playerId','durationMs','afterPlayMs','http','exit','candidateIndex','height'):
+    for k in ('count','frame','parent','playerId','durationMs','afterPlayMs','http','exit','candidateIndex','height',
+              'blockIndex','segmentIndex','track'):
         v=event.get(k)
         if type(v) is int and -1<=v<=2147483647:out[k]=v
     for k in ('source','candidate','finalSource','page','parentPage'):
@@ -78,9 +82,11 @@ def toggle(root,on):
         with tempfile.NamedTemporaryFile(dir=root,mode='w',delete=False) as f:f.write(secrets.token_hex(32))
         os.replace(f.name,root/'session')
 
-def record(root,operation,events):
+def record(root,operation,events,expected_session=None):
     key=session(root);op=uid(operation)
-    if not key or not op:return
+    if not key or not op:return False
+    sid=hashlib.sha256(key.encode()).hexdigest()[:20]
+    if expected_session is not None and expected_session!=sid:return False
     rows=[]
     now=time.time()
     for item in events[:96]:
@@ -92,14 +98,21 @@ def record(root,operation,events):
                 ev[name]=hmac.new(bytes.fromhex(key),value.encode(),hashlib.sha256).hexdigest()[:20]
         at=item.get("at",now)
         stamp=at if type(at) in (int,float) and now-86400<=at<=now else now
-        rows.append((stamp,hashlib.sha256(key.encode()).hexdigest()[:20],op,json.dumps(ev)))
-    if not rows:return
+        rows.append((stamp,sid,op,json.dumps(ev)))
+    if not rows:return False
     db=connect(root)
     try:
         with db:
+            # A recovered first error may have been written before the reply was lost.
+            if expected_session and events[0].get('observer')=='browserAcquisition':
+                db.execute('BEGIN IMMEDIATE')
+                previous=db.execute('SELECT data FROM events WHERE ts=? AND session=? AND op=?',rows[0][:3])
+                if any(json.loads(data).get('observer')=='browserAcquisition' for data, in previous):
+                    rows=rows[1:]
             db.executemany('INSERT INTO events(ts,session,op,data) VALUES(?,?,?,?)',rows)
             db.execute('DELETE FROM events WHERE ts<? OR id <= (SELECT max(id) FROM events)-?',(now-TTL,LIMIT))
     finally:db.close()
+    return True
 
 def read(root,operation=None):
     if not (root/'events.sqlite').exists():return []
@@ -143,6 +156,8 @@ def report(root,op,target,media=None):
         details=' · '+e['requestStage'] if e.get('requestStage') else ''
         if e.get('candidateIndex'):details+=f" · HLS {e['candidateIndex']}"
         if e.get('height'):details+=f" · {e['height']}p"
+        for field,label in [('track','İz'),('segmentIndex','Parça'),('blockIndex','Blok')]:
+            if field in e:details+=f" · {label} {e[field]}"
         return f"{e['time']} · {LABELS.get(e['stage'],e['stage'])} · {RESULT_LABELS[e['result']]} · kaynak {e.get('source','—')} · {e.get('reason','')} {e.get('http','')}{details}"
     errors=[describe(e) for e in rows if e['result']=='fail' or e.get('http',0)>=400]
     summary=f"İşlem {op}\n{len(rows)} olay kaydedildi.\nSon gözlem: {describe(rows[-1])}\n"+'\n'.join(errors)
@@ -182,7 +197,7 @@ def report(root,op,target,media=None):
 def dispatch(root,m):
     a=m['action']
     if a=='toggle':toggle(root,m['on'])
-    elif a=='record':record(root,m['op'],m['events'])
+    elif a=='record':return record(root,m['op'],m['events'],m.get('session'))
     elif a=='list':return list_ops(root)
     elif a=='view':return read(root,m['op'])[-100:]
     elif a=='report':report(root,m['op'],m['target'],m.get('ffmpeg'))

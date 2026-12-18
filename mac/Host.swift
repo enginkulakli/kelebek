@@ -40,9 +40,11 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
     }
     if m["action"] as? String=="trace"{
         if traceEnabled(),let op=m["jobId"] as? String,UUID(uuidString:op) != nil,let events=m["events"] as? [[String:Any]]{
-            _=try? traceCommand(["action":"record","op":op,"events":Array(events.prefix(72))])
+            var request:[String:Any]=["action":"record","op":op,"events":Array(events.prefix(72))]
+            if let session=m["traceSession"] as? String {request["session"]=session}
+            return ["ok":try traceCommand(request) as? Bool == true]
         }
-        return ["ok":true]
+        return ["ok":false]
     }
     if m["action"] as? String=="status",let raw=m["jobId"] as? String,let id=UUID(uuidString:raw){
         guard let job=try persistedJob(id) else{return ["error":"Görev artık listede bulunmuyor."]}
@@ -131,26 +133,39 @@ private final class BrowserTransfers: @unchecked Sendable {
     func handle(_ action:String,_ id:UUID,_ message:[String:Any]) throws -> [String:Any] {
         lock.lock();defer{lock.unlock()}
         let folder=browserTransferFolder(id)
-        let invalid=Problem("Safari aktarımı eksik veya sırası geçersiz.")
         switch action {
         case "browser-hls-begin":
-            guard transfers.count<2,transfers[id]==nil,!fm.fileExists(atPath:folder.path),
-                  let tracks=message["tracks"] as? [String],(1...2).contains(tracks.count),
-                  tracks.allSatisfy({["mp4","ts"].contains($0)}) else{throw invalid}
+            guard transfers[id]==nil,!fm.fileExists(atPath:folder.path) else {
+                throw Problem("Bu Safari aktarımı zaten başlatılmış.",reason:"duplicate-job")
+            }
+            guard transfers.count<2 else{throw Problem("İki Safari aktarımı devam ediyor.",reason:"busy")}
+            guard let tracks=message["tracks"] as? [String],(1...2).contains(tracks.count),
+                  tracks.allSatisfy({["mp4","ts"].contains($0)}) else{
+                throw Problem("Safari akış bilgisi geçersiz.",reason:"invalid-tracks")
+            }
             do {
                 try mkdir(folder)
                 for (track,ext) in tracks.enumerated() {
                     guard fm.createFile(atPath:folder.appendingPathComponent("\(track)."+ext).path,contents:nil,
-                                        attributes:[.posixPermissions:0o600]) else{throw invalid}
+                                        attributes:[.posixPermissions:0o600]) else{
+                        throw Problem("Safari geçici dosyası oluşturulamadı.",reason:"storage")
+                    }
                 }
             } catch {try? fm.removeItem(at:folder);throw error}
             transfers[id]=Transfer(tracks:tracks)
         case "browser-hls-chunk":
-            guard var transfer=transfers[id],let track=message["track"] as? Int,transfer.tracks.indices.contains(track),
-                  track>=transfer.lastTrack, message["index"] as? Int==transfer.next,
-                  let encoded=message["data"] as? String, encoded.utf8.count<=87400,
-                  let data=Data(base64Encoded:encoded), (1...65536).contains(data.count),
-                  transfer.bytes.reduce(0,+)+data.count<=8*1024*1024*1024 else{throw invalid}
+            guard var transfer=transfers[id] else{throw Problem("Safari aktarımı artık etkin değil.",reason:"missing-job")}
+            guard let track=message["track"] as? Int,transfer.tracks.indices.contains(track),
+                  track>=transfer.lastTrack, message["index"] as? Int==transfer.next else{
+                throw Problem("Safari blok sırası geçersiz.",reason:"out-of-order")
+            }
+            guard let encoded=message["data"] as? String, encoded.utf8.count<=87400,
+                  let data=Data(base64Encoded:encoded), (1...65536).contains(data.count) else{
+                throw Problem("Safari bloğu okunamadı.",reason:"invalid-block")
+            }
+            guard transfer.bytes.reduce(0,+)+data.count<=8*1024*1024*1024 else{
+                throw Problem("Safari aktarımı 8 GiB sınırına ulaştı.",reason:"size-limit")
+            }
             let file=try FileHandle(forWritingTo:folder.appendingPathComponent("\(track)."+transfer.tracks[track]))
             defer{try? file.close()}
             try file.seekToEnd()
@@ -161,13 +176,15 @@ private final class BrowserTransfers: @unchecked Sendable {
             if transfers.removeValue(forKey:id) != nil {try? fm.removeItem(at:folder)}
         case "browser-hls-commit":
             guard let transfer=transfers[id],message["index"] as? Int==transfer.next,
-                  transfer.tracks.indices.allSatisfy({transfer.bytes[$0]>0}) else{throw invalid}
+                  transfer.tracks.indices.allSatisfy({transfer.bytes[$0]>0}) else{
+                throw Problem("Safari aktarımı eksik.",reason:"incomplete")
+            }
             var job=Job(id:id,url:"",format:"browser-hls",quality:"Safari HLS",title:"Safari videosu")
             job.browserTracks=transfer.tracks
             try mkdir(inbox)
             try JSONEncoder().encode(job).write(to:inbox.appendingPathComponent(id.uuidString+".json"),options:.atomic)
             transfers.removeValue(forKey:id)
-        default:throw invalid
+        default:throw Problem("Geçersiz Safari aktarım işlemi.")
         }
         return ["ok":true,"jobId":id.uuidString]
     }
