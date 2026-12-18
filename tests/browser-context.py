@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 
 import imageio_ffmpeg
 
@@ -96,6 +97,24 @@ with tempfile.TemporaryDirectory() as directory:
             time.sleep(.2)
         else:
             raise AssertionError('Yalıtılmış köprü başlamadı.')
+        def transfer(action, job, **fields):
+            return native(dict(action='browser-hls-'+action, jobId=job, **fields))
+
+        first,second,third=[str(uuid.uuid4()) for _ in range(3)]
+        assert transfer('begin', first, tracks=['ts'])['ok']
+        assert transfer('begin', first, tracks=['ts'])['reason']=='duplicate-job'
+        assert transfer('begin', second, tracks=['ts'])['ok']
+        assert transfer('begin', third, tracks=['ts'])['reason']=='busy'
+        assert transfer('chunk', first, index=1, track=0, data='AQID')['reason']=='out-of-order'
+        assert transfer('chunk', first, index=0, track=0, data='AQID')['ok']
+        assert transfer('abort', first)['ok']
+        assert transfer('abort', first)['ok']
+        assert transfer('begin', first, tracks=['ts'])['reason']=='duplicate-job'
+        assert transfer('begin', third, tracks=['ts'])['ok']
+        assert transfer('chunk', first, index=1, track=0, data='AQID')['reason']=='missing-job'
+        for job in (second,third):
+            assert transfer('abort', job)['ok']
+        print('SAFARI_ABORT_RETRY_OK',flush=True)
         handler=functools.partial(Local,directory=directory)
         with ThreadingHTTPServer(('127.0.0.1',0),handler) as server, ThreadingHTTPServer(('127.0.0.1',0),handler) as cdn:
             origin=f'http://127.0.0.1:{server.server_port}'
@@ -111,6 +130,8 @@ with tempfile.TemporaryDirectory() as directory:
             js = [os.environ.get('KELEBEK_NODE','node')]
             if js[0].endswith('deno'):
                 js += ['run','-A']
+            else:
+                subprocess.run([*js, 'tests/safari-transfer.cjs'], check=True, timeout=30)
             origin=f'http://127.0.0.1:{server.server_port}'
             if os.environ.get('KELEBEK_SAFARI_UI')=='1':
                 (root/'frame.html').write_text('<iframe src="/player.html" width="720" height="560" title="Safari HLS testi"></iframe>')
@@ -186,6 +207,13 @@ with tempfile.TemporaryDirectory() as directory:
                           'streams':[(s['codec_type'],s['codec_name'],s.get('width'),s.get('height')) for s in streams]}
                 print(json.dumps(report),flush=True)
                 subprocess.run([ffmpeg,'-v','error','-xerror','-i',output,'-map','0:v','-map','0:a','-f','null','-'],check=True)
+            assert len(list(dest.glob('*.mkv')))==expected
+            # Simulate a lost commit reply after the job moved from inbox to history.
+            completed='00000000-0000-4000-8000-000000000000'
+            assert transfer('commit', completed, index=0)['committed']
+            assert transfer('abort', completed)['committed']
+            assert transfer('begin', completed, tracks=['ts'])['reason']=='duplicate-job'
+            assert not list((state/'Gelen').glob('*.json'))
             assert len(list(dest.glob('*.mkv')))==expected
             assert not any((state/'SafariAktarim').iterdir())
             server.shutdown()

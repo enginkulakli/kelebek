@@ -1,19 +1,34 @@
 installOverlayRelay(browser);
-let recovering=false, retryTimer;
+let recovery, retryTimer;
 function scheduleRecovery(){
   if(!retryTimer)retryTimer=setTimeout(()=>{
     retryTimer=null;
     void recoverTransfers().catch(scheduleRecovery);
   },15000);
 }
-async function recoverTransfers(){
-  if(recovering)return;
-  recovering=true;
-  try {
+function recoverTransfers(){
+  if(!recovery)recovery=drainTransfers().finally(()=>{recovery=null;});
+  return recovery;
+}
+async function retryAborts(local){
+    const aborts=Object.keys(local).filter(k=>k.startsWith('hlsAbort:'));
+    for(const key of aborts){
+      const jobId=key.slice('hlsAbort:'.length);
+      if(Date.now()-local[key]<300000){
+        scheduleRecovery();
+        if(!local.pairKey)continue;
+        const request={action:'browser-hls-abort',jobId};
+        const reply=await browser.runtime.sendNativeMessage('tr.kelebek.indir',{key:local.pairKey,request});
+        if(!reply?.ok || reply.jobId?.toLowerCase()!==jobId.toLowerCase())continue;
+      }
+      await browser.storage.local.remove(key);
+    }
+}
+async function drainTransfers(){
     const local=await browser.storage.local.get(null);
+    await retryAborts(local).catch(scheduleRecovery);
     const pending=Object.keys(local).filter(k=>k.startsWith('hlsFailure:'))
       .sort((a,b)=>local[b].event.at-local[a].event.at);
-    if(!pending.length)return;
     const send=request=>browser.runtime.sendNativeMessage('tr.kelebek.indir',{key:local.pairKey,request});
     const fresh=pending.filter(k=>Date.now()/1000-local[k].event.at<86400).slice(0,16);
     for(const key of pending)if(!fresh.includes(key))await browser.storage.local.remove(key);
@@ -30,11 +45,10 @@ async function recoverTransfers(){
       }
       await browser.storage.local.remove(key);
     }
-  } finally {recovering=false;}
 }
 // Recover after a restart or tab close without polling idle installations.
 browser.storage.onChanged?.addListener(changes=>{
-  if(Object.keys(changes).some(k=>k.startsWith('hlsFailure:')))scheduleRecovery();
+  if(Object.keys(changes).some(k=>k.startsWith('hlsFailure:') || k.startsWith('hlsAbort:')))scheduleRecovery();
 });
 scheduleRecovery();
 let sources=()=>[];
@@ -45,6 +59,8 @@ browser.runtime.onMessage.addListener((message,sender)=>{
   if(!message.action?.startsWith('browser-hls-') && !['trace-state','trace','trace-open'].includes(message.action))
   if(message.action==='status' ? typeof message.jobId!=='string' : (!['probe','enqueue'].includes(message.action) || !parseHttpUrl(message.url))) return;
   return browser.storage.local.get('pairKey').then(async ({pairKey})=>{
+    if(message.action==='browser-hls-begin')
+      await browser.storage.local.get(null).then(retryAborts).catch(scheduleRecovery);
     if(!pairKey){void rememberBridge(browser,message,"pairing").catch(()=>{});return {stage:'Masaüstüne aktarım',reason:'pairing',error:'Safari araç çubuğundaki Kelebek simgesinden uygulamayı eşleştirin.'};}
     const candidate=['probe','enqueue'].includes(message.action);
     const context=candidate?(sources.refererDecision?.(sender,message.url) || {decision:'headersNotObserved'}):{};

@@ -78,4 +78,51 @@ async function diagnostics(){
   assert.equal(pending().length,0);
   console.log('SAFARI_FIRST_FAILURE_RECOVERY_OK');
 }
-diagnostics().catch(error=>{console.error(error);process.exitCode=1;});
+async function lifecycle(){
+  const active=new Set(),committed=new Set();
+  const first=randomUUID(),second=randomUUID();
+  let disconnected=true;
+  respond=m=>{
+    if(m.action==='browser-hls-abort'){
+      if(disconnected)throw Error('offline');
+      active.delete(m.jobId);
+      return {...ok(m),committed:committed.has(m.jobId)};
+    }
+    if(m.action==='browser-hls-begin'){
+      assert.equal(active.size,0);
+      active.add(m.jobId);
+    }
+    if(m.action==='browser-hls-chunk' && disconnected)throw Error('offline');
+    if(m.action==='browser-hls-commit'){
+      active.delete(m.jobId);
+      assert(!committed.has(m.jobId));
+      committed.add(m.jobId);
+      throw Error('lost commit reply');
+    }
+    return ok(m);
+  };
+  const errors=[];
+  await assert.rejects(media.transfer(first,{video:location.href+'list'},new AbortController().signal,
+    ()=>{},err=>errors.push(err)),{phase:'nativeChunk',reason:'native-message'});
+  assert.equal(errors.length,1);
+  assert(active.has(first));
+  assert(local['hlsAbort:'+first]);
+  disconnected=false;
+  assert.equal((await transfer(second)).committed,true);
+  assert.equal(active.size,0);
+  assert.equal(committed.size,1);
+  assert(!local['hlsAbort:'+first]);
+  respond=m=>m.action==='browser-hls-begin'?{ok:true,jobId:randomUUID()}:ok(m);
+  await assert.rejects(transfer(randomUUID()),{reason:'invalid-response',phase:'nativeBegin'});
+  let aborts=0;
+  respond=m=>{
+    if(m.action==='browser-hls-abort')aborts++;
+    return ok(m);
+  };
+  const controller=new AbortController();
+  await assert.rejects(media.transfer(randomUUID(),{video:location.href+'list'},controller.signal,
+    ()=>controller.abort()),{reason:'cancelled'});
+  assert.equal(aborts,1);
+  console.log('SAFARI_ABORT_AND_COMMIT_RECOVERY_OK');
+}
+diagnostics().then(lifecycle).catch(error=>{console.error(error);process.exitCode=1;});

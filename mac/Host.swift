@@ -115,6 +115,8 @@ private final class BrowserTransfers: @unchecked Sendable {
     }
     private let lock=NSLock()
     private var transfers=[UUID:Transfer]()
+    // A cancelled request can arrive before its delayed begin on another connection.
+    private var cancelled=[UUID:Date]()
     private var reaper:DispatchSourceTimer?
     private init(){
         let timer=DispatchSource.makeTimerSource(queue:.global(qos:.utility))
@@ -125,17 +127,32 @@ private final class BrowserTransfers: @unchecked Sendable {
     }
     private func expire(){
         lock.lock();defer{lock.unlock()}
+        cancelled=cancelled.filter{Date().timeIntervalSince($0.value)<300}
         for id in transfers.keys.filter({ Date().timeIntervalSince(transfers[$0]!.updated)>90 }){
-            transfers.removeValue(forKey:id)
-            try? fm.removeItem(at:browserTransferFolder(id))
+            do {try discard(id)} catch {logFailure("Safari geçici dosya temizliği",error)}
         }
+    }
+    // Only unfinished transfers own their staging directory. Once the inbox file
+    // exists, cleanup belongs exclusively to the desktop job.
+    private func discard(_ id:UUID)throws {
+        cancelled[id]=Date()
+        guard transfers[id] != nil else{return}
+        let folder=browserTransferFolder(id)
+        if fm.fileExists(atPath:folder.path){try fm.removeItem(at:folder)}
+        transfers.removeValue(forKey:id)
+    }
+    private func accepted(_ id:UUID)throws -> Bool {
+        let entry=inbox.appendingPathComponent(id.uuidString+".json")
+        if fm.fileExists(atPath:entry.path){return true}
+        return try persistedJob(id) != nil
     }
     func handle(_ action:String,_ id:UUID,_ message:[String:Any]) throws -> [String:Any] {
         lock.lock();defer{lock.unlock()}
         let folder=browserTransferFolder(id)
         switch action {
         case "browser-hls-begin":
-            guard transfers[id]==nil,!fm.fileExists(atPath:folder.path) else {
+            guard cancelled[id]==nil,transfers[id]==nil,!fm.fileExists(atPath:folder.path),
+                  try !accepted(id) else {
                 throw Problem("Bu Safari aktarımı zaten başlatılmış.",reason:"duplicate-job")
             }
             guard transfers.count<2 else{throw Problem("İki Safari aktarımı devam ediyor.",reason:"busy")}
@@ -154,7 +171,7 @@ private final class BrowserTransfers: @unchecked Sendable {
             } catch {try? fm.removeItem(at:folder);throw error}
             transfers[id]=Transfer(tracks:tracks)
         case "browser-hls-chunk":
-            guard var transfer=transfers[id] else{throw Problem("Safari aktarımı artık etkin değil.",reason:"missing-job")}
+            guard cancelled[id]==nil,var transfer=transfers[id] else{throw Problem("Safari aktarımı artık etkin değil.",reason:"missing-job")}
             guard let track=message["track"] as? Int,transfer.tracks.indices.contains(track),
                   track>=transfer.lastTrack, message["index"] as? Int==transfer.next else{
                 throw Problem("Safari blok sırası geçersiz.",reason:"out-of-order")
@@ -173,9 +190,15 @@ private final class BrowserTransfers: @unchecked Sendable {
             transfer.bytes[track]+=data.count;transfer.next+=1;transfer.lastTrack=track;transfer.updated=Date()
             transfers[id]=transfer
         case "browser-hls-abort":
-            if transfers.removeValue(forKey:id) != nil {try? fm.removeItem(at:folder)}
+            if transfers[id]==nil,try accepted(id) {
+                return ["ok":true,"jobId":id.uuidString,"committed":true]
+            }
+            try discard(id)
         case "browser-hls-commit":
-            guard let transfer=transfers[id],message["index"] as? Int==transfer.next,
+            if transfers[id]==nil,try accepted(id) {
+                return ["ok":true,"jobId":id.uuidString,"committed":true]
+            }
+            guard cancelled[id]==nil,let transfer=transfers[id],message["index"] as? Int==transfer.next,
                   transfer.tracks.indices.allSatisfy({transfer.bytes[$0]>0}) else{
                 throw Problem("Safari aktarımı eksik.",reason:"incomplete")
             }

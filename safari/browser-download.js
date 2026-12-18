@@ -136,8 +136,14 @@ const browserMedia = (() => {
     const result=await browser.runtime.sendMessage({action:'trace',jobId,traceSession,events:[first,...events]});
     if(result?.ok)await browser.storage.local.remove(key);
   }
-  async function transfer(jobId, choice, signal, progress) {
-    const tracks=await Promise.all([choice.video,choice.audio].filter(Boolean).map((url,i)=>during(i?'audioPlaylist':'videoPlaylist',()=>plan(url,signal))));
+  async function transfer(jobId, choice, signal, progress, record=()=>{}) {
+    let tracks;
+    try {
+      tracks=await Promise.all([choice.video,choice.audio].filter(Boolean).map((url,i)=>during(i?'audioPlaylist':'videoPlaylist',()=>plan(url,signal))));
+    } catch(error){
+      if(!signal.aborted)record(error);
+      throw error;
+    }
     const total=tracks.reduce((n,t)=>n+t.parts.length,0);
     let complete=0, index=0, bytes=0;
     const relay=(action,fields={})=>during({begin:'nativeBegin',chunk:'nativeChunk',commit:'nativeCommit',abort:'nativeAbort'}[action],async()=>{
@@ -145,14 +151,16 @@ const browserMedia = (() => {
       try {result=await browser.runtime.sendMessage({action:'browser-hls-'+action,jobId,...fields});}
       catch {fail('Safari uzantısıyla iletişim kesildi.','content-message');}
       if(!result?.ok)fail(result?.error || 'Kelebek aktarımı onaylamadı.',result?.reason || 'no-ack');
+      if(typeof result.jobId!=='string' || result.jobId.toLowerCase()!==jobId.toLowerCase())
+        fail('Kelebek farklı bir işlem kimliği döndürdü.','invalid-response');
       return result;
     });
-    await relay('begin',{tracks:tracks.map(t=>t.extension)});
-    const cancel=()=>{void relay('abort').catch(()=>{});};
-    signal.addEventListener('abort',cancel,{once:true});
+    if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
     try {
+      await relay('begin',{tracks:tracks.map(t=>t.extension)});
       for(const [track,{parts,extension}] of tracks.entries()){
         for(const [partIndex,part] of parts.entries()){
+          if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
           const phase=partIndex===0 && extension==='mp4'?'initSegment':'mediaSegment';
           const response=await during(phase,()=>request(part.url,signal,part.range)), reader=response.body.getReader();
           let size=0;
@@ -162,7 +170,7 @@ const browserMedia = (() => {
               if(done)break;
               for(let offset=0;offset<value.length;offset+=65536){
                 const data=value.subarray(offset,offset+65536);
-                if(signal.aborted)fail('İndirme iptal edildi.');
+                if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
                 try {await relay('chunk',{track,index,data:btoa(String.fromCharCode(...data))});}
                 catch(error){throw Object.assign(error,{track,segmentIndex:partIndex,blockIndex:index});}
                 index++;
@@ -176,10 +184,24 @@ const browserMedia = (() => {
           progress(++complete,total,bytes);
         }
       }
-      if(signal.aborted)fail('İndirme iptal edildi.');
+      if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
       return await relay('commit',{index});
-    } catch(error){cancel();throw error;}
-    finally{signal.removeEventListener('abort',cancel);}
+    } catch(error){
+      if(!signal.aborted)record(error);
+      // A rejected duplicate begin must never cancel the original owner.
+      if(error.phase==='nativeBegin' && ['duplicate-job','busy','invalid-tracks','storage'].includes(error.reason))
+        throw error;
+      try {
+        const reply=await relay('abort');
+        if(reply.committed)return reply;
+      } catch(abortError) {
+        if(signal.aborted)record(abortError);
+        // Retry cleanup only. Never replay media or enqueue a second job.
+        try {await browser.storage.local.set({['hlsAbort:'+jobId]:Date.now()});} catch {}
+        if(error.phase==='nativeCommit')error.uncertain=true;
+      }
+      throw error;
+    }
   }
   return {formats:(url,signal)=>during('qualityManifest',()=>formats(url,signal)),transfer,reportFailure,sameOrigin:url=>{try{return link(url,location.href,true)===url;}catch{return false;}}};
 })();

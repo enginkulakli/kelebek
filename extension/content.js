@@ -31,6 +31,12 @@
   }
   void chrome.runtime.sendMessage({action:'trace-state'}).catch(()=>{});
   let playerCounter=0;
+  function operationId(){
+    return crypto.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{
+      const n=crypto.getRandomValues(new Uint8Array(1))[0]&15;
+      return (c==='x'?n:(n&3)|8).toString(16);
+    });
+  }
   const players = new Map();
   const protectedVideos = new WeakSet();
   let prefs = {small:true, decorative:true, ads:true,diagnostics:false,browserHLS:false};
@@ -84,21 +90,25 @@
       const kinds=[...new Set(detected.map(x=>mediaKind(x.url,x.type)).filter(Boolean))];
       note.textContent+=' · '+[browser,player,stage,new Set(detected.map(x=>x.url)).size+' kaynak',kinds.join(', ') || 'biçim bilinmiyor'].join(' · ');
     }
-    function browserFailure(error,url,fields={}){
+    function recordFailure(error,attempt){
+      const phase=error.phase || 'mediaSegment';
+      const reason=error.reason || (phase.startsWith('native')?'connection':phase.endsWith('Segment')?'network':'format');
+      if(attempt.session){
+        const {blockIndex,segmentIndex,track}=error;
+        const event={stage:phase.startsWith('native')?'bridge':phase.endsWith('Segment')?'segment':'manifest',
+          result:'fail',playerId,at:Date.now()/1000,observer:'browserAcquisition',url:attempt.url,media:'HLS',
+          requestStage:phase,reason,...attempt.fields,http:error.http,blockIndex,segmentIndex,track};
+        void browserMedia.reportFailure(attempt.id,attempt.session,event,attempt.events).catch(()=>{});
+      }
+    }
+    function browserFailure(error){
       const phase=error.phase || 'mediaSegment';
       const labels={qualityManifest:'Kalite listesi açılamadı',videoPlaylist:'Video alt listesi açılamadı',
         audioPlaylist:'Ses alt listesi açılamadı',initSegment:'Başlangıç segmenti alınamadı',
         mediaSegment:'Medya segmenti alınamadı',nativeBegin:'Kelebek aktarımı başlatılamadı',
-        nativeChunk:'Veri Kelebek’e aktarılamadı',nativeCommit:'İş Kelebek kuyruğuna alınamadı'};
-      const reason=error.reason || (phase.startsWith('native')?'connection':phase.endsWith('Segment')?'network':'format');
-      if(logging){
-        const {blockIndex,segmentIndex,track}=error;
-        const event={stage:phase.startsWith('native')?'bridge':phase.endsWith('Segment')?'segment':'manifest',
-          result:'fail',playerId,at:Date.now()/1000,observer:'browserAcquisition',url,media:'HLS',
-          requestStage:phase,reason,...fields,http:error.http,blockIndex,segmentIndex,track};
-        void browserMedia.reportFailure(op,traceSession,event,batch()).catch(()=>{});
-      }
-      failure((labels[phase] || 'Safari aktarımı')+' · '+error.message,reason,false);
+        nativeChunk:'Veri Kelebek’e aktarılamadı',nativeCommit:'Kuyruk onayı alınamadı'};
+      const message=error.uncertain?'Görev kaydedilmiş olabilir. Kelebek kuyruğunu kontrol edin.':error.message;
+      failure((labels[phase] || 'Safari aktarımı')+' · '+message,error.reason,false);
     }
     const reset=()=>{browserTransfer?.abort();sequence++;panel.hidden=true; target=null; jobId=null;};
     let sourceEpoch=0;
@@ -113,7 +123,7 @@
     });
     const blocked=()=>video.mediaKeys || protectedVideos.has(video);
     open.onclick=async e=>{
-      if (!e.isTrusted) return;
+      if (!e.isTrusted || (browserChoices && send.disabled && !browserTransfer?.signal.aborted)) return;
       panel.hidden=!panel.hidden;
       const current=++sequence;
       if (panel.hidden) return;
@@ -121,7 +131,8 @@
       target=null;jobId=null;browserChoices=null;browserTransfer?.abort();
       note.textContent='Kaliteler aranıyor…';
       stage='Kaynak keşfi';detected=[];
-      op=crypto.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const n=crypto.getRandomValues(new Uint8Array(1))[0]&15;return (c==='x'?n:8|(n&3)).toString(16)});
+      op=operationId();
+      sourceMenu.disabled=select.disabled=send.disabled=false;
       const state=await chrome.runtime.sendMessage({action:'trace-state'}).catch(()=>null);
       if(current!==sequence)return;
       logging=state?.enabled===true;traceSession=logging?state.session:null;events=[];
@@ -166,7 +177,11 @@
                 select.replaceChildren(...choices.map((choice,i)=>new Option(choice.height?choice.height+'p':'Özgün kalite',String(i))));
                 note.textContent='Deneysel Safari indirmesi · Yalnızca indirme izni olan içerikler';
                 select.hidden=send.hidden=false;
-              }catch(error){if(current===sequence && !controller.signal.aborted)browserFailure(error,url,{candidateIndex:index+1});}
+              }catch(error){
+                if(current!==sequence || controller.signal.aborted)return;
+                recordFailure(error,{id:op,session:traceSession,url,fields:{candidateIndex:index+1},events:batch()});
+                browserFailure(error);
+              }
             }
             if(urls.length===1){await pick(urls[0],0);return;}
             sourceMenu.replaceChildren(new Option('HLS kaynağı seçin',''),...urls.map((url,i)=>new Option('HLS kaynağı '+(i+1),String(i))));
@@ -239,23 +254,36 @@
       } catch(err) {if(current===sequence)failure(stage==='Masaüstüne aktarım' && !err.message.includes('Kelebek')?'Kelebek ile bağlantı kurulamadı.':err.message);}
     };
     send.onclick=async e=>{
-      if (!e.isTrusted || !target || blocked()) return;
+      if (!e.isTrusted || !target || send.disabled || blocked()) return;
       send.disabled=true;stage='Kuyruğa kabul';
       if(browserChoices){
         const controller=new AbortController();browserTransfer=controller;
         sourceMenu.disabled=select.disabled=true;
         const choice=browserChoices[Number(select.value)];
+        if(jobId)op=operationId();
+        jobId=op;
+        if(report)report.hidden=true;
+        const attempt={id:op,session:traceSession,url:target,events:batch(),
+          fields:{candidateIndex:browserCandidate,height:choice?.height}};
+        const current=sequence;
+        const record=error=>recordFailure(error,attempt);
         try {
-          await browserMedia.transfer(op,choice,controller.signal,(done,total,bytes)=>{
+          await browserMedia.transfer(attempt.id,choice,controller.signal,(done,total,bytes)=>{
+            if(current!==sequence)return;
             note.textContent=`Safari aktarımı: ${done}/${total} segment · ${(bytes/1048576).toFixed(1)} MB`;
-          });
+          },record);
+          if(current!==sequence)return;
           note.textContent='Safari aktarımı tamamlandı. Dosya Kelebek kuyruğunda hazırlanıyor.';
-          send.hidden=true;
+          send.hidden=true;target=null;
         }catch(error){
+          if(current!==sequence)return;
           if(controller.signal.aborted)failure('Safari aktarımı iptal edildi.','cancelled',false);
-          else browserFailure(error,target,{candidateIndex:browserCandidate,height:choice?.height});
+          else {
+            if(error.uncertain){send.hidden=true;target=null;}
+            browserFailure(error);
+          }
         }
-        finally{send.disabled=sourceMenu.disabled=select.disabled=false;}
+        finally{if(current===sequence)send.disabled=sourceMenu.disabled=select.disabled=false;}
         return;
       }
       const sendingPage=route();
@@ -272,7 +300,7 @@
   }
   function layout() {
     for(const [v,{root}] of players) {
-      if (!v.isConnected) {root.remove();players.delete(v);continue;}
+      if (!v.isConnected) {players.get(v).reset();root.remove();players.delete(v);continue;}
       const r=v.getBoundingClientRect(), fs=document.fullscreenElement;
       const hidden=dismissed || (prefs.small && (r.width<180 || r.height<95)) ||
         (prefs.decorative && v.muted && v.loop) || (prefs.ads && v.closest('.ad-showing,[data-ad-slot],.video-ad')) ||
@@ -289,6 +317,7 @@
   document.addEventListener('play',onPlay,true);
   document.addEventListener('fullscreenchange',layout);
   addEventListener('resize',layout);
+  addEventListener('pagehide',()=>{for(const player of players.values())player.reset();});
   addEventListener('scroll',layout,true);
   let page=route();
   setInterval(()=>{if(page!==route()){page=route();for(const p of players.values())p.reset();if(topFrame){setVisibility(false);if((typeof window!=="undefined" && window.frames.length))void relay('overlay-reset');}}layout();},500);
