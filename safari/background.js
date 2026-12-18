@@ -76,7 +76,7 @@ browser.runtime.onMessage.addListener((message,sender)=>{
     try{
       const result=message.action.startsWith('browser-hls-')
         ? await transferBlocks(message,native)
-        : await native({...message,referer:context.value,events});
+        : await native({...message,referer:context.value,observedHLS:context.decision==='ready',events});
       if(message.action==='trace-state'){sources.watch?.(sender,result?.enabled);void recoverBridge(browser,result,msg=>browser.runtime.sendNativeMessage('tr.kelebek.indir',{key:pairKey,request:msg})).catch(()=>{});return {...result,http:sources.http?.(sender)||[]};}
       return result}
     catch{

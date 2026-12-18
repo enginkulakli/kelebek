@@ -68,3 +68,10 @@ captureRequest({...media,requestHeaders:[]});
 captureResponse(media);
 assert.equal(safari.refererDecision(sender,media.url).decision,'headerNotVisible');
 assert.equal(safari.refererDecision({...sender,frameId:3},media.url).decision,'noMatchingFrameRequest');
+const mime={...media,url:'https://embed.example/manifest',type:'xmlhttprequest',requestId:'mime'};
+for(const [type,expected] of [['application/json',undefined],['application/vnd.apple.mpegurl',media.documentUrl]]){
+  captureRequest({...mime,requestHeaders:[{name:'Referer',value:media.documentUrl}]});
+  captureResponse({...mime,responseHeaders:[{name:'Content-Type',value:type}]});
+  assert.equal(safari.referer(sender,mime.url),expected);
+  assert.equal(safari.referer({...sender,documentId:'other'},mime.url),undefined);
+}

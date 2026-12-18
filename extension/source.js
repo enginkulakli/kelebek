@@ -150,7 +150,8 @@ function observeMedia(api, safariDiagnostics=false){
   try { api.webRequest?.onBeforeSendHeaders?.addListener(d=>{
     const id=key(d.tabId,d.frameId);
     if(!d.requestHeaders)return;
-    if(safariDiagnostics && d.tabId>=0 && d.method==='GET' && mediaKind(d.url)==='HLS'){
+    if(safariDiagnostics && d.tabId>=0 && d.method==='GET' &&
+       (mediaKind(d.url)==='HLS' || ['xmlhttprequest','media','other'].includes(d.type))){
       const url=parseHttpUrl(d.url);
       const value=d.requestHeaders.find(h=>h.name.toLowerCase()==='referer')?.value;
       const ref=parseHttpUrl(value);
@@ -172,8 +173,10 @@ function observeMedia(api, safariDiagnostics=false){
   api.webRequest?.onHeadersReceived.addListener(d=>{
     const id=key(d.tabId,d.frameId);
     if (d.type==='main_frame' || d.type==='sub_frame'){frames.delete(id);responses.delete(id);watching.delete(id);usable.delete(id);}
+    const type=d.responseHeaders?.find(h=>h.name.toLowerCase()==='content-type')?.value || '';
+    const kind=mediaKind(d.url,type);
     const observed=contexts.get(d.requestId);contexts.delete(d.requestId);
-    if(observed?.id===id && observed.url===d.url && d.statusCode>=200 && d.statusCode<300){
+    if(kind==='HLS' && observed?.id===id && observed.url===d.url && d.statusCode>=200 && d.statusCode<300){
       const prior=usable.get(id)||[];usable.delete(id);usable.set(id,[observed,...prior.filter(x=>x.url!==d.url)].slice(0,4));
       if(usable.size>64)usable.delete(usable.keys().next().value);
     }
@@ -183,8 +186,6 @@ function observeMedia(api, safariDiagnostics=false){
       for(const k of ['hasReferer','hasOrigin','hasUserAgent'])context[k]=saved[k];
       if(safariDiagnostics)context.hasCookie=saved.hasCookie;
     }
-    const type=d.responseHeaders?.find(h=>h.name.toLowerCase()==='content-type')?.value || '';
-    const kind=mediaKind(d.url,type);
     const segment=/\.(ts|m4s|cmfv|cmfa)$/i.test(parseHttpUrl(d.url)?.pathname || '');
     if(watching.has(id) && (segment || kind || d.type==='media') && d.statusCode>=200){
       const stage=d.statusCode>=300 && d.statusCode<400?'redirect':segment?'segment':['HLS','DASH'].includes(kind)?'manifest':'http';
@@ -210,8 +211,9 @@ function observeMedia(api, safariDiagnostics=false){
     return frame?[...frame.manifests,...frame.files].filter(x=>(!x.doc || !sender.documentId || x.doc===sender.documentId) && (!x.documentUrl || !sender.url || x.documentUrl.split('#')[0]===sender.url.split('#')[0])):[];
   };
   sources.refererDecision=(sender,url)=>{
-    if(mediaKind(url)!=='HLS')return {decision:'notHLS'};
-    if(!sources(sender).some(candidate=>candidate.url===url))return {decision:'noMatchingFrameRequest'};
+    const hit=sources(sender).find(candidate=>candidate.url===url);
+    if(mediaKind(url,hit?.type)!=='HLS')return {decision:'notHLS'};
+    if(!hit)return {decision:'noMatchingFrameRequest'};
     const entry=usable.get(key(sender.tab.id,sender.frameId))?.find(x=>x.url===url);
     if(!entry)return {decision:'headersNotObserved'};
     const {hasReferer,decision,value}=entry;

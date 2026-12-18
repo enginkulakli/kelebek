@@ -118,8 +118,8 @@ final class SafariRequestContext: NSObject {
     let referer:URL
     private let expires=Date().addingTimeInterval(30*60)
 
-    init?(source:URL, value:String?) {
-        guard source.pathExtension.lowercased()=="m3u8", let value, value==value.trimmingCharacters(in:.whitespacesAndNewlines),
+    init?(source:URL, value:String?, observedHLS:Bool=false) {
+        guard observedHLS || source.pathExtension.lowercased()=="m3u8", let value, value==value.trimmingCharacters(in:.whitespacesAndNewlines),
               !value.contains(where:{$0.isNewline}), let ref=try? checked(value), ref.query==nil, ref.fragment==nil,
               let scheme=source.scheme?.lowercased(), scheme==ref.scheme?.lowercased(),
               source.host?.lowercased()==ref.host?.lowercased() else{return nil}
@@ -224,7 +224,7 @@ private func probeSource(_ u:URL,_ trace:MediaTrace?,_ context:SafariRequestCont
     let merger=ffmpeg()
     var formats=[Format]()
     var heights=Set<Int>()
-    let labels=[4320:" (8K)",2160:" (4K)",1440:" (2K)",1080:" (Full HD)",720:" (HD)",480:"",360:"",240:""]
+    let labels=[4320:" (8K)",2160:" (4K)",1440:" (2K)",1080:" (Full HD)",720:" (HD)"]
     for row in rows.reversed() {
         guard var id=row["format_id"] as? String,validID(id),row["vcodec"] as? String != "none" else{continue}
         if row["acodec"] as? String=="none",let audio=audio {
@@ -232,8 +232,8 @@ private func probeSource(_ u:URL,_ trace:MediaTrace?,_ context:SafariRequestCont
             id+="+"+audio
         }
         if formats.isEmpty {formats.append(Format(id:id,label:"Otomatik (En iyi kalite)"))}
-        if let h=row["height"] as? Int,let suffix=labels[h],heights.insert(h).inserted {
-            formats.append(Format(id:id,label:"\(h)p"+suffix))
+        if let h=row["height"] as? Int,h>0,heights.insert(h).inserted {
+            formats.append(Format(id:id,label:"\(h)p"+(labels[h] ?? "")))
         }
     }
     if rows.isEmpty && (item["formats"] as? [[String:Any]])?.contains(where:{($0["has_drm"] as? Bool)==true})==true{throw Problem("Video DRM ile korunuyor.", reason:"drm")}
@@ -460,7 +460,7 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
         let p=Process(),pipe=Pipe()
         p.executableURL=URL(fileURLWithPath:try engine())
         let started=Date();trace?.add("yt-dlp","start")
-        let args=common+["-f",job.format,"--newline","--no-color","--progress","--progress-template","download:K|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s","--concurrent-fragments","4","--print","after_move:KELEBEK_PATH:%(filepath)s","-P",work.path,"-o","video.%(ext)s"]
+        let args=common+["--abort-on-unavailable-fragments","-f",job.format,"--newline","--no-color","--progress","--progress-template","download:K|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s","--concurrent-fragments","4","--print","after_move:KELEBEK_PATH:%(filepath)s","-P",work.path,"-o","video.%(ext)s"]
         trace?.configure(p)
         context?.configure(p,for:u)
         p.arguments=args+["--",u.absoluteString];p.standardOutput=pipe;p.standardError=pipe;p.standardInput=lease.file;try control.start(p)

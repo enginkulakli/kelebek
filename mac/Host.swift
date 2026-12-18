@@ -52,7 +52,7 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
     }
     let u=try checked(m["url"] as? String ?? "")
     let value=m["referer"] as? String
-    let context=wake ? nil:SafariRequestContext(source:u,value:value)
+    let context=wake ? nil:SafariRequestContext(source:u,value:value,observedHLS:m["observedHLS"] as? Bool == true)
     var events=m["events"] as? [[String:Any]] ?? []
     if !wake {
         events.insert(["stage":"referer","result":"seen","observer":"nativeBridge","url":u.absoluteString,
