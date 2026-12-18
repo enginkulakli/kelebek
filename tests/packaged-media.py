@@ -18,6 +18,19 @@ with tempfile.TemporaryDirectory() as tmp:
     dest = home/"Downloads"
     dest.mkdir(parents=True)
     env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home))
+    if os.environ.get('KELEBEK_LOCAL_MP4')=='1':
+        import functools
+        import threading
+        import imageio_ffmpeg
+        from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+        fixture = work/'fixture'
+        fixture.mkdir()
+        subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-v', 'error', '-f', 'lavfi', '-i',
+                        'testsrc2=s=320x240:d=3', '-f', 'lavfi', '-i', 'sine=d=3',
+                        '-c:v', 'libx264', '-c:a', 'aac', fixture/'sample.mp4'], check=True)
+        server = ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(SimpleHTTPRequestHandler,directory=fixture))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f'http://127.0.0.1:{server.server_port}/sample.mp4'
     subprocess.run(["pkgutil", "--expand-full", pkg, work/"pkg"], check=True)
     contents = next((work/"pkg").rglob("Kelebek.app"))/"Contents"
     exe = contents/"MacOS/Kelebek"
@@ -54,7 +67,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert any(s["codec_type"]=="video" for s in streams["streams"])
             if iteration==0:
                 subprocess.run(["/usr/bin/open","-R",path],check=True)
-                print("PKG_PUBLIC_MP4_FINDER_OK",path.stat().st_size,flush=True)
+                print("PKG_MP4_FINDER_OK",path.stat().st_size,flush=True)
             else:print("PKG_HISTORY_OK",flush=True)
         finally:
             process.terminate()
