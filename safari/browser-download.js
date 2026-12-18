@@ -18,7 +18,9 @@ const browserMedia = (() => {
   }
   async function request(url, signal, range) {
     const crossOrigin=new URL(url).origin!==origin;
-    const options={signal,mode:'cors',credentials:'omit',redirect:'error',referrerPolicy:'strict-origin-when-cross-origin',
+    const deadline=globalThis.AbortSignal?.timeout?.(45000);
+    const stop=deadline && AbortSignal.any ? AbortSignal.any([signal,deadline]) : signal;
+    const options={signal:stop,mode:'cors',credentials:'omit',redirect:'error',referrerPolicy:'strict-origin-when-cross-origin',
       headers:range ? {Range:`bytes=${range.start}-${range.end}`} : undefined};
     const fetchMedia=async()=>{
       let response;
@@ -53,7 +55,7 @@ const browserMedia = (() => {
     return response;
   }
   async function playlist(url, signal) {
-    const response = await request(url,signal);
+    const response = await request(url,signal).catch(error=>{error.requestUrl=url;throw error;});
     const reader=response.body.getReader(), decoder=new TextDecoder();
     let size=0, text='';
     try {
@@ -67,7 +69,7 @@ const browserMedia = (() => {
     } finally {await reader.cancel().catch(()=>{});}
     const lines=(text+decoder.decode()).split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
     if(lines[0]!=='#EXTM3U')fail('Geçerli bir HLS manifesti alınamadı.');
-    if(lines.some(x=>/^#EXT-X-(?:SESSION-KEY|KEY)(?=[:$])/i.test(x) && !/^#EXT-X-KEY:METHOD=NONE$/i.test(x)))
+    if(lines.some(x=>/^#EXT-X-(?:SESSION-KEY|KEY)(?=:|$)/i.test(x) && !/^#EXT-X-KEY:METHOD=NONE$/i.test(x)))
       fail('Şifreli HLS bu deneyde desteklenmiyor.','drm');
     return lines;
   }
@@ -75,20 +77,41 @@ const browserMedia = (() => {
     .map(([,key,val])=>[key,val.replace(/^"|"$/g,'')]));
   async function formats(raw, signal) {
     const url=link(raw,location.href,true), lines=await playlist(url,signal), choices=[];
+    const children=new Set();
+    const groups=lines.filter(x=>x.startsWith('#EXT-X-MEDIA:')).map(attrs).filter(x=>x.TYPE==='AUDIO');
+    for(const group of groups)if(group.URI)children.add(link(group.URI,url));
     for(let i=0;i<lines.length;i++){
       if(!lines[i].startsWith('#EXT-X-STREAM-INF:'))continue;
       const a=attrs(lines[i]);
       if(!lines[i+1] || lines[i+1].startsWith('#'))fail('HLS varyantı eksik.');
-      const audio=lines.filter(x=>x.startsWith('#EXT-X-MEDIA:')).map(attrs)
-        .filter(x=>x.TYPE==='AUDIO' && x['GROUP-ID']===a.AUDIO);
+      const audio=groups.filter(x=>x['GROUP-ID']===a.AUDIO);
+      const video=link(lines[i+1],url);
+      children.add(video);
+      if(a.AUDIO && !audio.length)continue;
+      if(!a.RESOLUTION && a.CODECS && /^(mp4a|ac-3|ec-3|opus|flac)/i.test(a.CODECS) && !a.CODECS.includes(','))continue;
       const track=audio.find(x=>x.DEFAULT==='YES') || audio[0];
       const part=a.RESOLUTION?.match(/x(\d+)$/);
-      choices.push({video:link(lines[i+1],url), audio:track?.URI?link(track.URI,url):null,
+      const expectsAudio=!!a.AUDIO || /(?:^|,\s*)(?:mp4a|ac-3|ec-3|opus|flac|aac)/i.test(a.CODECS||'');
+      choices.push({video, audio:track?.URI?link(track.URI,url):null,expectsAudio,
                     height:Number(part?.[1]||0), bandwidth:Number(a.BANDWIDTH)||0});
     }
     choices.sort((a,b)=>b.height-a.height || b.bandwidth-a.bandwidth);
     const unique=choices.filter((x,i)=>!choices.slice(0,i).some(y=>x.height && x.height===y.height));
-    return unique.length?unique:[{video:url}];
+    if(!unique.length && children.size)fail('Ana listede uygun görüntü ve ses grubu bulunamadı.','format');
+    return {choices:unique.length?unique:[{video:url}],children};
+  }
+
+  async function discover(urls,explicit,signal){
+    const entries=await Promise.all(urls.map(async(url,index)=>{
+      try{return {url,index,...await during('qualityManifest',()=>formats(url,signal))};}
+      catch(error){return {url,index,error};}
+    }));
+    // Only exact playlist references establish parentage. Keep signed queries intact.
+    const roots=entries.filter(item=>!entries.some(other=>other.children?.has(item.url)));
+    const related=roots.filter(item=>item.url===explicit || item.children?.has(explicit));
+    if(related.length)return related;
+    if(explicit)return entries.filter(item=>item.url===explicit);
+    return roots.length ? roots : entries;
   }
   function byteRange(text, previous, url) {
     if(!text)return null;
@@ -100,16 +123,23 @@ const browserMedia = (() => {
   }
   async function plan(url,signal) {
     const lines=await playlist(url,signal);
-    if(!lines.includes('#EXT-X-ENDLIST') || lines.some(x=>/^#EXT-X-(?:DISCONTINUITY(?=[:$])|GAP|PART:|I-FRAMES-ONLY)/.test(x)))
+    if(!lines.includes('#EXT-X-ENDLIST') || lines.some(x=>/^#EXT-X-(?:DISCONTINUITY(?=:|$)|GAP|PART:|I-FRAMES-ONLY)/.test(x)))
       fail('Yalnızca sonlu ve kesintisiz HLS listeleri destekleniyor.','unsupported');
-    const parts=[];let init=null, pendingDuration=false, rangeText=null, previous=null;
+    const parts=[];let init=null, pendingDuration=false, rangeText=null, previous=null, duration=0;
     for(const line of lines){
       if(line.startsWith('#EXT-X-MAP:')){
-        const a=attrs(line), original=link(a.URI,url);
+        const a=attrs(line);
+        if(!a.URI)fail('HLS başlangıç adresi eksik.','format');
+        const original=link(a.URI,url);
         const range=byteRange(a.BYTERANGE,null,original);
         if(init || parts.length)fail('Değişen HLS başlangıç segmenti desteklenmiyor.');
         init={url:original,range}; parts.push(init);
-      }else if(line.startsWith('#EXTINF:'))pendingDuration=true;
+      }else if(line.startsWith('#EXTINF:')){
+        const seconds=Number(line.slice(8).split(',')[0]);
+        if(pendingDuration || !Number.isFinite(seconds) || seconds<=0)fail('Geçersiz HLS parça süresi.','format');
+        duration+=seconds;
+        pendingDuration=true;
+      }
       else if(line.startsWith('#EXT-X-BYTERANGE:'))rangeText=line.slice('#EXT-X-BYTERANGE:'.length);
       else if(!line.startsWith('#')){
         if(!pendingDuration)fail('Medya segmentinin süresi eksik.');
@@ -119,7 +149,7 @@ const browserMedia = (() => {
     }
     if(pendingDuration || parts.length<=(init?1:0) || parts.length>10000 ||
        new Set(parts.map(p=>JSON.stringify(p))).size!==parts.length)fail('HLS segment listesi eksik veya tekrarlı.');
-    return {parts, extension:init?'mp4':'ts'};
+    return {parts,duration,extension:init?'mp4':'ts'};
   }
   // The outbox contains only controlled enums, counters and anonymous IDs.
   // Never persist the live trace batch, which can contain signed media URLs.
@@ -140,7 +170,13 @@ const browserMedia = (() => {
     let tracks;
     try {
       tracks=await Promise.all([choice.video,choice.audio].filter(Boolean).map((url,i)=>during(i?'audioPlaylist':'videoPlaylist',()=>plan(url,signal))));
+      const duration=tracks[0].duration;
+      if(tracks[1] && Math.abs(duration-tracks[1].duration)>0.75)
+        fail('Ses ve görüntü listelerinin süreleri uyuşmuyor.','partial');
+      if(choice.playerDuration && Math.abs(duration-choice.playerDuration)>Math.max(1,Math.min(3,duration*0.002)))
+        fail('Kaynak süresi oynatılan videoyla uyuşmuyor. Lütfen oynatıcıyı kontrol edin.','format');
     } catch(error){
+      error.phase ||= 'videoPlaylist';
       if(!signal.aborted)record(error);
       throw error;
     }
@@ -157,12 +193,16 @@ const browserMedia = (() => {
     });
     if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
     try {
-      await relay('begin',{tracks:tracks.map(t=>t.extension)});
+      await relay('begin',{tracks:tracks.map(t=>t.extension),duration:tracks[0].duration,height:choice.height||0,
+        expectsAudio:!!choice.expectsAudio || tracks.length===2});
       for(const [track,{parts,extension}] of tracks.entries()){
         for(const [partIndex,part] of parts.entries()){
           if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
           const phase=partIndex===0 && extension==='mp4'?'initSegment':'mediaSegment';
-          const response=await during(phase,()=>request(part.url,signal,part.range)), reader=response.body.getReader();
+          const response=await during(phase,()=>request(part.url,signal,part.range)).catch(error=>{
+            throw Object.assign(error,{requestUrl:part.url,track,segmentIndex:partIndex});
+          });
+          const reader=response.body.getReader();
           let size=0;
           try {
             while(true){
@@ -203,5 +243,5 @@ const browserMedia = (() => {
       throw error;
     }
   }
-  return {formats:(url,signal)=>during('qualityManifest',()=>formats(url,signal)),transfer,reportFailure,sameOrigin:url=>{try{return link(url,location.href,true)===url;}catch{return false;}}};
+  return {discover,formats:(url,signal)=>during('qualityManifest',async()=>(await formats(url,signal)).choices),transfer,reportFailure,sameOrigin:url=>{try{return link(url,location.href,true)===url;}catch{return false;}}};
 })();

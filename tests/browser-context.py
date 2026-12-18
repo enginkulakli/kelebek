@@ -39,6 +39,14 @@ with tempfile.TemporaryDirectory() as directory:
                                    '#EXT-X-STREAM-INF:BANDWIDTH=200000,RESOLUTION=640x240\n240/entry.m3u8\n')
     (root/'missing-segment.m3u8').write_text('#EXTM3U\n#EXTINF:1,\nmissing.ts\n#EXT-X-ENDLIST\n')
     (root/'encrypted.m3u8').write_text('#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="placeholder"\n')
+    long_run=os.environ.get('KELEBEK_LONG_HLS')=='1'
+    if long_run:
+        (root/'long').mkdir()
+        subprocess.run([ffmpeg,'-v','error','-f','lavfi','-i','testsrc2=s=256x144:r=5:d=1800',
+                        '-f','lavfi','-i','sine=d=1800','-c:v','libx264','-preset','ultrafast',
+                        '-g','7','-c:a','aac','-hls_time','1.4','-hls_list_size','0',
+                        str(root/'long/list.m3u8')],check=True)
+        print('HLS parçaları',len(list((root/'long').glob('*.ts'))),flush=True)
     key = base64.b64encode(secrets.token_bytes(32)).decode()
     env = dict(os.environ, HOME=directory, CFFIXED_USER_HOME=directory)
     child = subprocess.Popen(['build/browser-host', dest, key], env=env)
@@ -77,12 +85,18 @@ with tempfile.TemporaryDirectory() as directory:
             self.wfile.write(body)
 
         def do_POST(self):
+            if self.headers.get('Origin') not in (None,origin) or self.path not in ('/bridge','/safari-result'):
+                self.send_error(403)
+                return
             message = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             if self.path=='/safari-result':
                 safari_result.append(message.get('ok') is True)
                 safari_done.set()
                 reply=b'{}'
             else:
+                if not message.get('action','').startswith('browser-hls-'):
+                    self.send_error(403)
+                    return
                 reply = json.dumps(native(message)).encode()
             self.send_response(200)
             self.send_header('Content-Type','application/json')
@@ -166,14 +180,17 @@ with tempfile.TemporaryDirectory() as directory:
                     try {
                       const video=document.querySelector('video');
                       await Promise.race([video.play(),new Promise((_,reject)=>setTimeout(()=>reject(Error('Oynatma zaman aşımı')),10000))]);
-                      await ('''+case+''')();
+                      const result=await ('''+case+''')();
                       assert.equal(nativeChunks,0);
-                      ok=true;status.textContent='Safari testi geçti';
+                      ok=true;status.textContent='Safari testi geçti · '+result;
                     } catch(error){status.textContent='Safari testi başarısız: '+error.message;}
                     await fetch('/safari-result',{method:'POST',body:JSON.stringify({ok})});
                   };''')
+                if long_run:
+                    script=root/'fixture.js'
+                    script.write_text('window.longTest=true;'+script.read_text())
                 print(origin+'/frame.html',flush=True)
-                assert safari_done.wait(150) and safari_result==[True], 'Safari arayüz testi tamamlanmadı.'
+                assert safari_done.wait(420 if long_run else 150) and safari_result==[True], 'Safari arayüz testi tamamlanmadı.'
                 print('Gerçek Safari tarayıcısı, iframe ve oynatma; uzantı API’si için test adaptörü.',flush=True)
             elif os.environ.get('KELEBEK_WEBKIT')=='1':
                 from playwright.sync_api import sync_playwright
@@ -210,24 +227,31 @@ with tempfile.TemporaryDirectory() as directory:
                     print('Playwright WebKit iframe · Native Messaging API yerine test adaptörü kullanıldı.')
                     browser.close()
             else:
-                subprocess.run([*js,'tests/browser-context.cjs',origin],timeout=90,check=True)
+                subprocess.run([*js,'tests/browser-context.cjs',origin],timeout=420 if long_run else 90,check=True)
             state = root/'Library/Application Support/Kelebek'
-            deadline = time.monotonic()+30
+            deadline = time.monotonic()+(180 if long_run else 30)
             expected=4 if any(os.environ.get(k)=='1' for k in ('KELEBEK_WEBKIT','KELEBEK_SAFARI_UI')) else 3
+            expected+=int(long_run)
             while time.monotonic()<deadline and len(list(dest.glob('*.mkv')))<expected:
                 time.sleep(.2)
+            long_files=0
             for output in sorted(dest.glob('*.mkv')):
                 ffprobe = Path('build/root/Kelebek.app/Contents/Resources/media/ffprobe')
                 data = json.loads(subprocess.check_output([ffprobe,'-v','error','-show_streams','-show_format','-of','json',output]))
                 streams = data['streams']
                 assert {s['codec_type'] for s in streams}=={'audio','video'}
                 duration = float(data['format']['duration'])
-                assert 3.9 < duration < 4.3
+                if duration>10:
+                    assert abs(duration-1800)<0.5
+                    long_files+=1
+                else:
+                    assert 3.9 < duration < 4.3
                 report = {'bytes':output.stat().st_size, 'seconds':duration, 'elapsedBatchSeconds':round(time.monotonic()-begin,2),
                           'streams':[(s['codec_type'],s['codec_name'],s.get('width'),s.get('height')) for s in streams]}
                 print(json.dumps(report),flush=True)
                 subprocess.run([ffmpeg,'-v','error','-xerror','-i',output,'-map','0:v','-map','0:a','-f','null','-'],check=True)
             assert len(list(dest.glob('*.mkv')))==expected
+            assert long_files==int(long_run)
             # Simulate a lost commit reply after the job moved from inbox to history.
             completed='00000000-0000-4000-8000-000000000000'
             assert transfer('commit', completed, index=0)['committed']

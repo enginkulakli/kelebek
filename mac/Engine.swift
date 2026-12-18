@@ -58,29 +58,143 @@ struct Job: Codable, Identifiable {
     var completedAt:Date?
     var requestDeadline:Date?
     var browserTracks:[String]?
+    var browserBytes:[Int]?
+    var expectedHeight:Int?
+    var expectedDuration:Double?
+    var expectsAudio:Bool?
 }
 func browserTransferFolder(_ id:UUID)->URL {
     support.appendingPathComponent("SafariAktarim",isDirectory:true).appendingPathComponent(id.uuidString,isDirectory:true)
 }
-private func publishBrowserTransfer(_ job:Job,_ tracks:[String],_ folder:URL,_ control:TransferControl)throws -> SavedFile {
+private struct MediaSpan {
+    var start:Double?
+    var end=0.0
+    var interrupted=false
+
+    mutating func append(_ time:Double,_ duration:Double) {
+        if start==nil {start=time}
+        else if time-end>0.75 {interrupted=true}
+        end=max(end,time+duration)
+    }
+}
+
+// Stream decoded frame metadata. No frames, file paths or probe output enter diagnostics.
+private func verifyMedia(_ file:URL,_ job:Job,_ control:TransferControl,
+                         _ progress:(Double,String)->Void)throws {
+    guard let probe=toolPath("ffprobe") else{throw Problem("Paket içindeki FFprobe bulunamadı.")}
+    let process=Process(),pipe=Pipe()
+    process.executableURL=URL(fileURLWithPath:probe)
+    process.arguments=["-v","error","-protocol_whitelist","file","-err_detect","explode","-show_frames",
+        "-show_entries","frame=media_type,best_effort_timestamp_time,duration_time,width,height:frame_side_data=",
+        "-of","csv=p=0",file.path]
+    process.standardOutput=pipe
+    process.standardError=pipe
+    process.standardInput=FileHandle.nullDevice
+    let label="Ses ve görüntü doğrulanıyor"
+    progress(0.90,label)
+    try control.start(process)
+    var buffer=Data(),video=MediaSpan(),audio=MediaSpan()
+    var invalid=false,wrongHeight=false
+    // Legacy jobs sometimes store yt-dlp's numeric format ID in quality.
+    let pixels=job.quality.prefix(while:{$0.isNumber})
+    let selected=job.expectedHeight ?? (job.quality.dropFirst(pixels.count).first=="p" ? Int(pixels) : nil) ?? 0
+    var lastUpdate=Date()
+    while true {
+        let bytes=pipe.fileHandleForReading.availableData
+        if bytes.isEmpty{break}
+        buffer.append(bytes)
+        for line in buffer.split(separator:10,omittingEmptySubsequences:false).dropLast() where !line.isEmpty {
+            let parts=String(decoding:line,as:UTF8.self).split(separator:",",omittingEmptySubsequences:false)
+            guard parts.count>=3,let time=Double(parts[1]),time.isFinite else{invalid=true;continue}
+            let length=Double(parts[2]) ?? 0
+            if parts[0]=="video",parts.count>=5,let h=Int(parts[4]),h>0 {
+                if selected>0 && selected != h {wrongHeight=true}
+                video.append(time,length)
+            } else if parts[0]=="audio" {
+                audio.append(time,length)
+            } else {invalid=true}
+        }
+        if let i=buffer.lastIndex(of:10){buffer.removeSubrange(...i)}
+        if buffer.count>65536{invalid=true;buffer.removeAll()}
+        if let duration=job.expectedDuration, duration>0,lastUpdate.timeIntervalSinceNow < -0.5 {
+            progress(min(0.99,0.90+video.end/duration*0.09),label)
+            lastUpdate=Date()
+        }
+    }
+    process.waitUntilExit()
+    try control.check()
+    guard process.terminationStatus==0,!invalid,buffer.isEmpty,let start=video.start else{
+        throw Problem("Görüntü eksik veya dosya tam çözülemedi.",reason:"format")
+    }
+    if wrongHeight {throw Problem("Görüntü seçilen \(selected)p çözünürlükle uyuşmuyor.",reason:"format")}
+    if audio.start==nil && (job.expectsAudio==true || job.browserTracks?.count==2 || job.format.contains("+")){
+        throw Problem("Beklenen ses akışı eksik.",reason:"partial")
+    }
+    if let duration=job.expectedDuration {
+        guard abs(video.end-start-duration)<=0.75,!video.interrupted else{
+            throw Problem("Görüntü eksik veya oynatma listesiyle uyuşmuyor.",reason:"partial")
+        }
+        if let first=audio.start {
+            guard !audio.interrupted,abs(audio.end-video.end)<=0.5,abs(first-start)<=0.5,
+                  abs(audio.end-first-duration)<=0.75 else{
+                throw Problem("Ses ve görüntü zamanları uyuşmuyor.",reason:"partial")
+            }
+        }
+    }
+}
+
+// Remove only the known inputs of this exact job, never a user-selected folder.
+func removeBrowserInputs(_ job:Job)throws {
+    guard let tracks=job.browserTracks else{return}
+    let folder=browserTransferFolder(job.id)
+    guard fm.fileExists(atPath:folder.path) else{return}
+    guard try folder.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink != true,
+          tracks.allSatisfy({["ts","mp4"].contains($0)}) else{throw Problem("Aktarım klasörü doğrulanamadı.")}
+    let expected=Set(tracks.enumerated().map{"\($0.offset)."+$0.element})
+    let entries=try fm.contentsOfDirectory(at:folder,includingPropertiesForKeys:[.isRegularFileKey])
+    guard try entries.allSatisfy({file in
+        let values=try file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])
+        return expected.contains(file.lastPathComponent) && values.isRegularFile==true && values.isSymbolicLink != true
+    }) else{throw Problem("Aktarım klasöründe tanınmayan dosya var.")}
+    try fm.removeItem(at:folder)
+}
+
+private func publishBrowserTransfer(_ job:Job,_ tracks:[String],_ folder:URL,_ control:TransferControl,
+                                    _ progress:(Double,String)->Void)throws -> SavedFile {
     let staging=browserTransferFolder(job.id)
-    defer{try? fm.removeItem(at:staging)}
     guard (1...2).contains(tracks.count),tracks.allSatisfy({["mp4","ts"].contains($0)}),let tool=ffmpeg() else {
         throw Problem("Safari aktarımı veya FFmpeg kullanılamıyor.")
     }
+    try control.check()
+    var inputs=[String]()
+    for (index,ext) in tracks.enumerated(){
+        let file=staging.appendingPathComponent("\(index)."+ext)
+        guard let values=try? file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
+              values.isRegularFile==true,values.isSymbolicLink != true,let size=values.fileSize,size>0,
+              job.browserBytes.map({$0.count==tracks.count && $0[index]==size}) ?? true else{
+            throw Problem("Safari aktarım dosyası eksik veya değişmiş. Kaynağı Safari’den yeniden gönderin.",reason:"partial")
+        }
+        inputs += ["-protocol_whitelist","file","-i",file.path]
+    }
     try mkdir(folder)
     guard let work=try partialDirectory(job,folder,create:true) else{throw Problem("Çalışma klasörü açılamadı.")}
-    defer{try? cleanWork(work)}
+    let lease=try TransferLease(work)
+    defer{withExtendedLifetime(lease){}}
+    progress(0.8,"Safari aktarımı birleştiriliyor")
     for ext in ["mkv","mp4"] {
         try control.check()
         let output=work.appendingPathComponent("video.kelebek."+ext), process=Process()
-        let inputs=tracks.enumerated().flatMap{["-protocol_whitelist","file","-i",staging.appendingPathComponent("\($0.offset)."+$0.element).path]}
         process.executableURL=URL(fileURLWithPath:tool)
-        process.arguments=["-v","error","-xerror","-nostdin","-y"]+inputs+["-map","0:v:0","-map",tracks.count==2 ? "1:a:0":"0:a:0?","-c","copy",output.path]
+        let audio=tracks.count==2 ? "1:a:0" : "0:a:0?"
+        process.arguments=["-v","error","-xerror","-nostdin","-y"]+inputs+["-map","0:v:0","-map",audio,"-c","copy",output.path]
         process.standardError=FileHandle.nullDevice
+        process.standardInput=lease.file
         try control.start(process);process.waitUntilExit();try control.check()
         if process.terminationStatus==0 {
-            return try SavedFile(place(output,folder,filename(job.title),ext))
+            try verifyMedia(output,job,control,progress)
+            let result=try SavedFile(place(output,folder,filename(job.title),ext))
+            try? cleanWork(work)
+            return result
         }
     }
     throw Problem("Safari aktarımı oynatılabilir dosyaya dönüştürülemedi.")
@@ -98,8 +212,9 @@ func extractorFailure(_ detail:String)->Problem {
     if s.contains("failed to load python") || s.contains("library load disallowed"){return Problem("macOS paket içindeki Python motorunu yükleyemedi. Ayrıntılar kelebek.log dosyasında.")}
     if s.contains("http error 401") || s.contains("401: unauthorized"){return Problem("Medya sunucusu bu istek için kimlik doğrulaması istiyor (HTTP 401).", reason:"http401")}
     if s.contains("http error 404") || s.contains("404: not found"){return Problem("Medya sunucusu kaynağı bulamadı (HTTP 404).", reason:"http404")}
-    if s.contains("410: gone") || s.contains("http error 410"){return Problem("Medya bağlantısının süresi dolmuş. Sayfayı yenileyip tekrar deneyin.", reason:"http410")}
-    if s.contains("sign in") || s.contains("login") || s.contains("cookies") || s.contains("private video") || s.contains("403"){return Problem("Site erişimi reddetti veya oturum istiyor. Kelebek tarayıcı çerezlerini otomatik kullanmaz.")}
+    if s.contains("410: gone") || s.contains("http error 410"){return Problem("Kaynak artık sunulmuyor (HTTP 410).", reason:"http410")}
+    if s.contains("http error 403") || s.contains("403: forbidden"){return Problem("Sunucu erişimi reddetti (HTTP 403).",reason:"http403")}
+    if s.contains("sign in") || s.contains("login") || s.contains("cookies") || s.contains("private video"){return Problem("Site erişimi reddetti veya oturum istiyor. Kelebek tarayıcı çerezlerini otomatik kullanmaz.")}
     if s.contains("javascript runtime") || s.contains("challenge solving"){return Problem("YouTube çözümlemesi için JavaScript doğrulaması tamamlanamadı.")}
     if s.contains("timed out") || s.contains("network") || s.contains("connection") || s.contains("resolve host"){return Problem("Ağ bağlantısı kurulamadı veya süre doldu.", reason:"network")}
     if s.contains("unsupported url"){return Problem("Video bağlantısı bu çıkarıcı tarafından desteklenmiyor.", reason:"unsupported")}
@@ -285,6 +400,9 @@ final class TransferControl {
 }
 func workDirectory(_ job:Job,_ folder:URL)->URL{folder.appendingPathComponent(".kelebek-"+job.id.uuidString)}
 func hasPartialTransfer(_ job:Job,_ folder:URL)->Bool {
+    if let tracks=job.browserTracks {
+        return tracks.enumerated().allSatisfy{fm.fileExists(atPath:browserTransferFolder(job.id).appendingPathComponent("\($0.offset)."+$0.element).path)}
+    }
     let dir=workDirectory(job,folder)
     let files=(try? fm.contentsOfDirectory(at:dir,includingPropertiesForKeys:[.fileSizeKey])) ?? []
     return files.contains { file in
@@ -370,7 +488,7 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
     catch {trace?.finish("download",error);throw error}
 }
 private func performDownload(_ job:Job,folder:URL,control:TransferControl=TransferControl(),trace:MediaTrace?,progress:@escaping(Double,String)->Void)throws -> SavedFile {
-    if let tracks=job.browserTracks {return try publishBrowserTransfer(job,tracks,folder,control)}
+    if let tracks=job.browserTracks {return try publishBrowserTransfer(job,tracks,folder,control,progress)}
     let u=try checked(job.url)
     guard validID(job.format) else{throw Problem("Kalite seçimi geçersiz.")}
     try mkdir(folder)
@@ -382,7 +500,10 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
         guard job.autoContainer==true else{return try place(source,folder,name,ext)}
         guard let tool=ffmpeg() else{throw Problem("Paket içindeki FFmpeg bulunamadı.")}
         for container in ["mkv","mp4"] {
-            if ext.lowercased()==container {return try place(source,folder,name,container)}
+            if ext.lowercased()==container {
+                try verifyMedia(source,job,control,progress)
+                return try place(source,folder,name,container)
+            }
             let temp=work.appendingPathComponent("video.kelebek."+container)
             let process=Process(),pipe=Pipe()
             process.executableURL=URL(fileURLWithPath:tool)
@@ -392,7 +513,10 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
             let detail=String(decoding:pipe.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self)
             process.waitUntilExit();try control.check()
             trace?.add("ffmpeg",process.terminationStatus==0 ? "ok":"fail",["durationMs":Int(-conversion.timeIntervalSinceNow*1000),"exit":Int(process.terminationStatus)])
-            if process.terminationStatus==0 {return try place(temp,folder,name,container)}
+            if process.terminationStatus==0 {
+                try verifyMedia(temp,job,control,progress)
+                return try place(temp,folder,name,container)
+            }
             logDetail("FFmpeg "+container,detail)
             try? fm.removeItem(at:temp)
             if detail.contains("No space left"){throw Problem("İndirme klasöründe yeterli boş alan yok.")}

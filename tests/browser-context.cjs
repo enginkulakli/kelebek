@@ -1,6 +1,7 @@
 const fs=require('node:fs'), vm=require('node:vm'), assert=require('node:assert/strict');
 const [origin]=process.argv.slice(2);
-const sandbox=vm.createContext({location:new URL(origin),URL,fetch,AbortController,TextDecoder,btoa,
+const sandbox=vm.createContext({location:new URL(origin),URL,fetch,AbortController,AbortSignal,TextDecoder,btoa,
+  longTest:process.env.KELEBEK_LONG_HLS==='1',
   crypto:require('node:crypto').webcrypto,atob,setTimeout,clearTimeout,WebSocket:globalThis.WebSocket,
   browser:{runtime:{sendMessage:async m=>(await fetch(origin+'/bridge',{method:'POST',body:JSON.stringify(m)})).json()}}});
 vm.runInContext(fs.readFileSync('safari/block-stream.js','utf8')+'\nglobalThis.dispatch=transferBlocks;',sandbox);

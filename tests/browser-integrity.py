@@ -1,0 +1,31 @@
+"""Exercise publication checks with local H.264/AAC, including intentionally short tracks."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+import imageio_ffmpeg
+
+ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+probe = 'build/root/Kelebek.app/Contents/Resources/media/ffprobe'
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    for name, height, seconds, sound in [
+        ('normal', 720, 4, 4), ('silent', 720, 4, 0), ('short', 720, 3, 3),
+        ('short-audio', 720, 4, 1), ('high', 1080, 4, 4)
+    ]:
+        audio = ['-f', 'lavfi', '-i', f'sine=d={sound}', '-c:a', 'aac'] if sound else []
+        subprocess.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i',
+                        f'testsrc2=s={height*16//9}x{height}:r=5:d={seconds}',
+                        *audio, '-c:v', 'libx264', '-preset', 'ultrafast', root/(name+'.mp4')], check=True)
+    subprocess.run(['build/browser-integrity'], env=dict(os.environ, HOME=directory, CFFIXED_USER_HOME=directory),
+                   check=True, timeout=60)
+    results = []
+    for path in (root/'out').glob('*.m*'):
+        result = json.loads(subprocess.check_output([probe, '-v', 'error', '-show_streams', '-of', 'json', path]))
+        streams = result['streams']
+        results.append((path.suffix, streams[0]['height'], len(streams)))
+        subprocess.run([ffmpeg, '-v', 'error', '-xerror', '-i', path, '-f', 'null', '-'], check=True)
+    assert sorted(results) == [('.mkv', 720, 1), ('.mkv', 1080, 2), ('.mp4', 720, 2)], results
+    print('720p MP4 fallback, silent MKV and 1080p resumed MKV decoded')

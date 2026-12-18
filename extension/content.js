@@ -96,7 +96,8 @@
       if(attempt.session){
         const {blockIndex,segmentIndex,track}=error;
         const event={stage:phase.startsWith('native')?'bridge':phase.endsWith('Segment')?'segment':'manifest',
-          result:'fail',playerId,at:Date.now()/1000,observer:'browserAcquisition',url:attempt.url,media:'HLS',
+          result:'fail',playerId,at:Date.now()/1000,observer:'browserAcquisition',media:'HLS',
+          candidateUrl:attempt.url,url:error.requestUrl || (phase==='qualityManifest'?attempt.url:undefined),
           requestStage:phase,reason,...attempt.fields,http:error.http,blockIndex,segmentIndex,track};
         void browserMedia.reportFailure(attempt.id,attempt.session,event,attempt.events).catch(()=>{});
       }
@@ -126,7 +127,7 @@
       if (!e.isTrusted || (browserChoices && send.disabled && !browserTransfer?.signal.aborted)) return;
       panel.hidden=!panel.hidden;
       const current=++sequence;
-      if (panel.hidden) return;
+      if (panel.hidden){browserTransfer?.abort();return;}
       sourceMenu.hidden=select.hidden=send.hidden=true;if(report)report.hidden=true;
       target=null;jobId=null;browserChoices=null;browserTransfer?.abort();
       note.textContent='Kaliteler aranıyor…';
@@ -164,29 +165,39 @@
         if(prefs.browserHLS && typeof browserMedia!=='undefined'){
           const urls=[...candidates].filter(url=>browserMedia.sameOrigin(url) &&
             (mediaKind(url)==='HLS' || sources.some(x=>x.url===url && mediaKind(url,x.type)==='HLS')));
-          if(urls.length){
-            async function pick(url,index){
-              const controller=new AbortController();browserTransfer=controller;
-              browserChoices=null;target=null;browserCandidate=index+1;
-              note.textContent='Safari HLS listesi okunuyor…';
-              select.hidden=send.hidden=true;
-              try{
-                const choices=await browserMedia.formats(url,controller.signal);
-                if(current!==sequence || controller.signal.aborted)return;
-                target=url;browserChoices=choices;
-                select.replaceChildren(...choices.map((choice,i)=>new Option(choice.height?choice.height+'p':'Özgün kalite',String(i))));
-                note.textContent='Deneysel Safari indirmesi · Yalnızca indirme izni olan içerikler';
-                select.hidden=send.hidden=false;
-              }catch(error){
-                if(current!==sequence || controller.signal.aborted)return;
+          if(urls.length && !isYouTubeUrl(page) && (!parseHttpUrl(src) || urls.includes(src))){
+            const controller=new AbortController();browserTransfer=controller;
+            note.textContent='Safari HLS listeleri eşleştiriliyor…';
+            const entries=await browserMedia.discover(urls.slice(0,8),urls.includes(src)?src:null,controller.signal);
+            if(current!==sequence || controller.signal.aborted)return;
+            function pick(entry){
+              target=null;browserChoices=null;select.hidden=send.hidden=true;
+              if(report)report.hidden=true;
+              if(!entry){note.textContent='Oynatılan kaynağı seçin.';return;}
+              const {url,index,choices,error}=entry;
+              browserCandidate=index+1;
+              if(error){
                 recordFailure(error,{id:op,session:traceSession,url,fields:{candidateIndex:index+1},events:batch()});
                 browserFailure(error);
+                return;
               }
+              target=url;browserChoices=choices;
+              select.replaceChildren(...choices.map((choice,i)=>new Option(choice.height?choice.height+'p':'Özgün kalite',String(i))));
+              note.textContent='Deneysel Safari indirmesi · Yalnızca indirme izni olan içerikler';
+              select.hidden=send.hidden=false;
             }
-            if(urls.length===1){await pick(urls[0],0);return;}
-            sourceMenu.replaceChildren(new Option('HLS kaynağı seçin',''),...urls.map((url,i)=>new Option('HLS kaynağı '+(i+1),String(i))));
-            sourceMenu.hidden=false;note.textContent='Deneysel Safari indirmesi için kaynak seçin.';
-            sourceMenu.onchange=()=>{browserTransfer?.abort();target=null;select.hidden=send.hidden=true;if(sourceMenu.value!=='')void pick(urls[Number(sourceMenu.value)],Number(sourceMenu.value));};
+            if(entries.length===1){pick(entries[0]);return;}
+            const options=entries.map((entry,i)=>{
+              const heights=entry.choices?.filter(c=>c.height).map(c=>c.height+'p').join(', ');
+              return new Option('HLS kaynağı '+(entry.index+1)+(heights?' · '+heights:''),String(i));
+            });
+            sourceMenu.replaceChildren(new Option('HLS kaynağı seçin',''),...options);
+            sourceMenu.hidden=false;note.textContent='Oynatılan kaynağı seçin.';
+            sourceMenu.onchange=()=>{
+              if(send.disabled)return;
+              op=operationId();jobId=null;
+              pick(sourceMenu.value===''?null:entries[Number(sourceMenu.value)]);
+            };
             return;
           }
         }
@@ -259,7 +270,10 @@
       if(browserChoices){
         const controller=new AbortController();browserTransfer=controller;
         sourceMenu.disabled=select.disabled=true;
-        const choice=browserChoices[Number(select.value)];
+        const selected=browserChoices[Number(select.value)];
+        const choice={...selected,expectsAudio:selected.expectsAudio || video.audioTracks?.length>0 ||
+          video.webkitAudioDecodedByteCount>0,
+          playerDuration:Number.isFinite(video.duration) && video.duration>0 ? video.duration : null};
         if(jobId)op=operationId();
         jobId=op;
         if(report)report.hidden=true;

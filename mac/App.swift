@@ -78,7 +78,7 @@ class Store: ObservableObject {
     }
     func resume(_ id:UUID,fresh:Bool=false){
         guard active[id]==nil,let i=jobs.firstIndex(where:{$0.id==id}),["Yarım Kaldı","Duraklatıldı","Hata"].contains(jobs[i].status) else{return}
-        if fresh{do{try eraseFiles(jobs[i]);jobs[i].fraction=0}catch{warning="Kısmi dosya kaldırılamadı.";return}}
+        if fresh && jobs[i].browserTracks==nil{do{try eraseFiles(jobs[i]);jobs[i].fraction=0}catch{warning="Kısmi dosya kaldırılamadı.";return}}
         jobs[i].status="İndirme Kuyruğu";jobs[i].detail="";persist();tick()
     }
     func erase(_ id:UUID,files:Bool){
@@ -86,9 +86,11 @@ class Store: ObservableObject {
         if active[id] != nil{pendingDelete[id]=files;pause(id);return}
         do{
             if files{try eraseFiles(jobs[i])}
+            let removed=jobs[i]
             var remaining=jobs;remaining.remove(at:i)
             try JSONEncoder().encode(remaining).write(to:state,options:.atomic)
             jobs=remaining
+            do {try removeBrowserInputs(removed)} catch {warning="Geçici Safari dosyaları temizlenemedi."}
         }catch{warning=(error as? Problem)?.message ?? "Silme tamamlanamadı. Kayıt korundu."}
     }
     func locateLegacy(_ id:UUID)->Bool{
@@ -161,11 +163,17 @@ class Store: ObservableObject {
                         self.jobs[i].detail=result ?? (wasPaused ? "Kısmi dosya korundu." : "Tamamlandı")
                     }
 
-                    if let files=self.pendingDelete.removeValue(forKey:job.id){self.erase(job.id,files:files)}
-                    self.persist()
+                    let deleting=self.pendingDelete.removeValue(forKey:job.id)
+                    if let files=deleting {self.erase(job.id,files:files)}
+                    do {
+                        try self.save()
+                        if output != nil && deleting==nil {
+                            do {try removeBrowserInputs(job)} catch {self.warning="Geçici Safari dosyaları temizlenemedi."}
+                        }
+                    } catch {self.warning="İndirme geçmişi kaydedilemedi."}
                     if self.quitting && self.active.isEmpty {NSApp.reply(toApplicationShouldTerminate:true)}
                     if !self.quitting {self.tick()}
-                    if output != nil {
+                    if output != nil && deleting==nil {
                         let choice=UserDefaults.standard.string(forKey:"sound") ?? "Sistem sesi"
                         if UserDefaults.standard.bool(forKey:"notify"){
                         let c=UNMutableNotificationContent();c.title="Kelebek 🦋";c.body="İndirme tamamlandı · "+job.title
@@ -204,7 +212,7 @@ struct DownloadRow:View {
                                 HStack{
                                     if ["Devam Edenler","Hazırlanıyor"].contains(j.status){Button("Duraklat"){store.pause(j.id)}}
                                     if ["Yarım Kaldı","Duraklatıldı","Hata"].contains(j.status){Button("Devam Ettir"){store.resume(j.id)}}
-                                    if j.status=="Yarım Kaldı"{Button("Yeniden Başlat"){store.resume(j.id,fresh:true)}}
+                                    if j.status=="Yarım Kaldı" && j.browserTracks==nil{Button("Yeniden Başlat"){store.resume(j.id,fresh:true)}}
                                     if j.status=="Tamamlananlar"{Button("Finder’da Göster"){store.reveal(j)}}
                                     Button("Sil"){onDelete()}.disabled(j.status=="Durduruluyor")
                                 }

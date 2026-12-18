@@ -142,4 +142,18 @@ async function lostBlockAck(){
   assert.equal(attempts,2);
   console.log('SAFARI_BLOCK_ACK_RECOVERED_ONCE');
 }
-diagnostics().then(lifecycle).then(lostBlockAck).catch(error=>{console.error(error);process.exitCode=1;});
+async function manifests(){
+  const signal=new AbortController().signal;
+  let body;
+  sandbox.fetch=async()=>new Response(body);
+  const url=location.href+'list.m3u8';
+  body='#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1920x1080,AUDIO="missing"\nv.m3u8';
+  await assert.rejects(media.formats(url,signal),{reason:'format'});
+  body='#EXTM3U\n#EXT-X-DISCONTINUITY\n#EXTINF:2,\npart.ts\n#EXT-X-ENDLIST';
+  await assert.rejects(media.transfer(randomUUID(),{video:url},signal,()=>{}),{reason:'unsupported'});
+  body=body.replace('DISCONTINUITY','DISCONTINUITY-SEQUENCE:1');
+  respond=m=>ok(m);
+  await media.transfer(randomUUID(),{video:url},signal,()=>{});
+  console.log('SAFARI_TRACK_AND_DISCONTINUITY_OK');
+}
+diagnostics().then(lifecycle).then(lostBlockAck).then(manifests).catch(error=>{console.error(error);process.exitCode=1;});

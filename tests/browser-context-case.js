@@ -1,5 +1,11 @@
 (async()=>{
   const signal=new AbortController().signal;
+  const base=location.origin+'/';
+  const linked=await media.discover(['sound/entry.m3u8','picture/entry.m3u8','separate.m3u8','master.m3u8'].map(x=>base+x),
+    base+'picture/entry.m3u8',signal);
+  assert.equal(linked.length,1);
+  assert.equal(linked[0].url,base+'separate.m3u8');
+  assert.equal(linked[0].choices[0].audio,base+'sound/entry.m3u8');
   // Pass the observed native failure threshold through the real Swift writer.
   const id='00000000-0000-4000-8000-000000000099';
   const send=(action,fields={})=>browser.runtime.sendMessage({action:'browser-hls-'+action,jobId:id,...fields});
@@ -11,6 +17,8 @@
   } finally {await send('abort');}
   const choices=await media.formats(location.origin+'/master.m3u8',signal);
   assert.equal(choices.map(x=>x.height).join(","),"360,240");
+  await assert.rejects(media.transfer('00000000-0000-4000-8000-000000000055',
+    {...choices[0],playerDuration:120},signal,()=>{}),/süresi/);
   assert.equal(media.sameOrigin('https://example.invalid/movie.m3u8'),false);
   await assert.rejects(media.formats(location.origin+'/encrypted.m3u8',signal),/Şifreli/);
   for(const [i,choice] of choices.entries()){
@@ -46,5 +54,17 @@
   await assert.rejects(media.transfer('00000000-0000-4000-8000-000000000002',choices[0],cancel.signal,
     (_done,_total,bytes)=>{if(bytes && !sent){sent=true;cancel.abort();}}));
   assert(sent);
+  if(globalThis.longTest){
+    const start=Date.now();
+    let last=0,parts=0,size=0;
+    const [long]=await media.formats(location.origin+'/long/list.m3u8',signal);
+    await media.transfer('00000000-0000-4000-8000-000000000008',{...long,playerDuration:1800,expectsAudio:true},
+      signal,(done,total,bytes)=>{
+        assert(done>=last && bytes>=size);
+        last=done;parts=total;size=bytes;
+      });
+    assert(last===parts && parts>1200);
+    return JSON.stringify({parts,size,transferMs:Date.now()-start});
+  }
   return 'Tarayıcı edinimi: iki kalite ve iptal test edildi.';
 })

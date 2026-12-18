@@ -29,7 +29,16 @@ func exact(_ n:Int)->Data? {
 func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
     if !wake,let action=m["action"] as? String,action.hasPrefix("browser-hls-"),
        let raw=m["jobId"] as? String,let id=UUID(uuidString:raw){
-        return try BrowserTransfers.shared.handle(action,id,m)
+        let reply=try BrowserTransfers.shared.handle(action,id,m)
+        if action=="browser-hls-commit" || reply["committed"] as? Bool == true {
+            // Do not hold the transfer lock while the main queue imports the job.
+            for _ in 0..<40 {
+                if try persistedJob(id) != nil {return reply}
+                Thread.sleep(forTimeInterval:0.1)
+            }
+            throw Problem("Kelebek kuyruk kaydını henüz doğrulayamadı.",reason:"no-ack")
+        }
+        return reply
     }
     if m["action"] as? String=="trace-state"{guard let bytes=try? Data(contentsOf:traceRoot.appendingPathComponent("session")) else{return ["enabled":false]}
         return ["enabled":true,"session":SHA256.hash(data:bytes).prefix(10).map{String(format:"%02x",$0)}.joined()]}
@@ -109,6 +118,9 @@ private final class BrowserTransfers: @unchecked Sendable {
     static let shared=BrowserTransfers()
     private struct Transfer {
         let tracks:[String]
+        let height:Int?
+        let duration:Double?
+        let expectsAudio:Bool
         var stream:SafariBlockStream?
         var lastDigest:SHA256.Digest?
         var next=0, lastTrack=0
@@ -172,7 +184,14 @@ private final class BrowserTransfers: @unchecked Sendable {
                     }
                 }
             } catch {try? fm.removeItem(at:folder);throw error}
-            var transfer=Transfer(tracks:tracks)
+            let height=message["height"] as? Int
+            let duration=message["duration"] as? Double
+            guard (0...32768).contains(height ?? 0),(duration ?? 1)>0 else{
+                try? fm.removeItem(at:folder)
+                throw Problem("Akış süresi veya çözünürlüğü geçersiz.",reason:"invalid-tracks")
+            }
+            var transfer=Transfer(tracks:tracks,height:height,duration:duration,
+                                  expectsAudio:tracks.count==2 || message["expectsAudio"] as? Bool == true)
             var reply:[String:Any]=["ok":true,"jobId":id.uuidString,"replaySafe":true]
             if message["blockStream"] as? Bool == true,let stream=try? SafariBlockStream(job:id),
                let descriptor=stream.start() {
@@ -229,8 +248,13 @@ private final class BrowserTransfers: @unchecked Sendable {
                   transfer.tracks.indices.allSatisfy({transfer.bytes[$0]>0}) else{
                 throw Problem("Safari aktarımı eksik.",reason:"incomplete")
             }
-            var job=Job(id:id,url:"",format:"browser-hls",quality:"Safari HLS",title:"Safari videosu")
+            let quality=transfer.height.flatMap{$0>0 ? "\($0)p" : nil} ?? "Safari HLS"
+            var job=Job(id:id,url:"",format:"browser-hls",quality:quality,title:"Safari videosu")
             job.browserTracks=transfer.tracks
+            job.expectedHeight=transfer.height
+            job.expectedDuration=transfer.duration
+            job.expectsAudio=transfer.expectsAudio
+            job.browserBytes=Array(transfer.bytes.prefix(transfer.tracks.count))
             try mkdir(inbox)
             try JSONEncoder().encode(job).write(to:inbox.appendingPathComponent(id.uuidString+".json"),options:.atomic)
             transfer.stream?.stop()
