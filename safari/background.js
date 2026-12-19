@@ -51,6 +51,15 @@ browser.storage.onChanged?.addListener(changes=>{
   if(Object.keys(changes).some(k=>k.startsWith('hlsFailure:') || k.startsWith('hlsAbort:')))scheduleRecovery();
 });
 scheduleRecovery();
+async function abortAbandoned(jobId){
+  try{
+    const reply=await transferBlocks({action:'browser-hls-abort',jobId},sendBlockFallback);
+    if(reply?.ok && reply.jobId?.toLowerCase()===jobId.toLowerCase())return;
+  }catch{}
+  try{await browser.storage.local.set({['hlsAbort:'+jobId]:Date.now()});}catch{}
+}
+browser.runtime.onConnect?.addListener(port=>transferBlocks.watch(port,abortAbandoned));
+browser.tabs?.onRemoved?.addListener(id=>transferBlocks.tabClosed(id,abortAbandoned));
 let sources=()=>[];
 try {sources=observeMedia(browser,true);} catch { /* Resource Timing remains available in the frame. */ }
 browser.runtime.onMessage.addListener((message,sender)=>{
@@ -75,7 +84,7 @@ browser.runtime.onMessage.addListener((message,sender)=>{
     const native=request=>browser.runtime.sendNativeMessage('tr.kelebek.indir',{key:pairKey,request});
     try{
       const result=message.action.startsWith('browser-hls-')
-        ? await transferBlocks(message,native)
+        ? await transferBlocks(message,native,sender)
         : await native({...message,referer:context.value,observedHLS:context.decision==='ready',events});
       if(message.action==='trace-state'){sources.watch?.(sender,result?.enabled);void recoverBridge(browser,result,msg=>browser.runtime.sendNativeMessage('tr.kelebek.indir',{key:pairKey,request:msg})).catch(()=>{});return {...result,http:sources.http?.(sender)||[]};}
       return result}

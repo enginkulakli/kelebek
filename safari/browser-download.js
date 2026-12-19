@@ -354,10 +354,20 @@ const browserMedia = (() => {
     }
     const total=tracks.reduce((n,t)=>n+t.parts.length,0);
     let complete=0, index=0, bytes=0;
+    let lifetime;
     const relay=(action,fields={})=>during({begin:'nativeBegin',chunk:'nativeChunk',commit:'nativeCommit',abort:'nativeAbort'}[action],async()=>{
       let result;
-      try {result=await browser.runtime.sendMessage({action:'browser-hls-'+action,jobId,...fields});}
-      catch {fail('Safari uzantısıyla iletişim kesildi.','content-message');}
+      // Release races a new click when a frame closes. Retry only an
+      // explicit capacity refusal, never a lost or ambiguous begin reply.
+      for(const delay of action==='begin'?[0,350,1000,2000]:[0]){
+        if(delay){
+          await new Promise(resolve=>setTimeout(resolve,delay));
+          if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
+        }
+        try {result=await browser.runtime.sendMessage({action:'browser-hls-'+action,jobId,...fields});}
+        catch {fail('Safari uzantısıyla iletişim kesildi.','content-message');}
+        if(result?.ok || result?.reason!=='busy')break;
+      }
       if(!result?.ok)fail(result?.error || 'Kelebek aktarımı onaylamadı.',result?.reason || 'no-ack');
       if(typeof result.jobId!=='string' || result.jobId.toLowerCase()!==jobId.toLowerCase())
         fail('Kelebek farklı bir işlem kimliği döndürdü.','invalid-response');
@@ -369,6 +379,7 @@ const browserMedia = (() => {
         directMP4:choice.directMP4===true,
         width:choice.width||0,turkish:choice.turkish===true,
         expectsAudio:!!choice.expectsAudio || tracks.length===2});
+      try{lifetime=browser.runtime.connect?.({name:'kelebek-transfer:'+jobId});}catch{}
       for(const [track,{parts,extension}] of tracks.entries()){
         for(const [partIndex,part] of parts.entries()){
           if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
@@ -438,6 +449,8 @@ const browserMedia = (() => {
         if(error.phase==='nativeCommit')error.uncertain=true;
       }
       throw error;
+    } finally {
+      try{lifetime?.disconnect();}catch{}
     }
   }
   return {discover,formats:(url,signal)=>during('qualityManifest',async()=>(await formats(url,signal)).choices),transfer,reportFailure,sameOrigin:url=>{try{return link(url,location.href,true)===url;}catch{return false;}}};

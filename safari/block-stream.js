@@ -68,14 +68,15 @@ const transferBlocks=(()=>{
       })]);
     }finally{clearTimeout(timer);}
   }
-  async function dispatch(message,native){
+  async function dispatch(message,native,sender){
     const {action,jobId}=message;
     if(action==='browser-hls-begin'){
       const blockStream=typeof WebSocket==='function' && !!globalThis.crypto?.subtle;
       const response=await boundedNative(native,{...message,blockStream:!!blockStream});
       if(!response?.ok)return response;
       const {blockStream:descriptor,...reply}=response;
-      const job={replaySafe:reply.replaySafe===true,descriptor};
+      const job={replaySafe:reply.replaySafe===true,descriptor,
+        tabId:sender?.tab?.id,frameId:sender?.frameId,documentId:sender?.documentId};
       if(descriptor && job.replaySafe){
         try {job.stream=openStream(descriptor);}catch { /* Use the authenticated native channel. */ }
       }
@@ -118,6 +119,22 @@ const transferBlocks=(()=>{
       await new Promise(resolve=>setTimeout(resolve,250*(attempt+1)));
     }
   }
+  // A lifetime port is independent of the block transport. A disappearing
+  // frame cannot be relied on to await its own abort after navigation.
+  dispatch.watch=(port,cancel)=>{
+    const prefix='kelebek-transfer:';
+    if(!port.name?.startsWith(prefix))return;
+    const id=port.name.slice(prefix.length),job=jobs.get(id),sender=port.sender;
+    if(!job || job.port || !sender?.tab || sender.tab.id!==job.tabId ||
+       sender.frameId!==job.frameId || (job.documentId && sender.documentId!==job.documentId))return;
+    job.port=port;
+    port.onDisconnect.addListener(()=>{
+      if(jobs.get(id)===job)void cancel(id);
+    });
+  };
+  dispatch.tabClosed=(tabId,cancel)=>{
+    for(const [id,job] of jobs)if(job.tabId===tabId)void cancel(id);
+  };
   dispatch.hasStream=id=>!!jobs.get(id)?.stream;
   return dispatch;
 })();

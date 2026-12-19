@@ -6,9 +6,11 @@ const {randomUUID}=require('node:crypto');
 const location=new URL('https://fixture.invalid/');
 const session='a'.repeat(20);
 const local={pairKey:'fixture'};
-let listener, onChange, respond, timer;
+let listener, onChange, respond, timer, connectPort;
+const removed=[];
 const delivered=[];
 const browser={
+  tabs:{onRemoved:{addListener(fn){removed.push(fn);}}},
   storage:{
     local:{
       get:async()=>({...local}),
@@ -18,6 +20,7 @@ const browser={
     onChanged:{addListener(fn){onChange=fn;}}
   },
   runtime:{
+    onConnect:{addListener(fn){connectPort=fn;}},
     onMessage:{addListener(fn){listener=fn;}},
     sendMessage:m=>listener(m,{tab:{id:1,url:location.href},frameId:2}),
     sendNativeMessage:async(_,envelope)=>respond(envelope.request)
@@ -124,6 +127,56 @@ async function lifecycle(){
     ()=>controller.abort()),{reason:'cancelled'});
   assert.equal(aborts,1);
   console.log('SAFARI_ABORT_AND_COMMIT_RECOVERY_OK');
+}
+async function ownerLifetime(){
+  const active=new Set(),aborted=[],commits=[];
+  let blocked=0;
+  respond=m=>{
+    if(m.action==='browser-hls-begin'){
+      if(active.size===2){blocked++;return {reason:'busy'};}
+      active.add(m.jobId);
+    }
+    if(m.action==='browser-hls-abort'){active.delete(m.jobId);aborted.push(m.jobId);}
+    if(m.action==='browser-hls-commit'){active.delete(m.jobId);commits.push(m.jobId);}
+    return ok(m);
+  };
+  const sender=tab=>({tab:{id:tab,url:location.href},frameId:2});
+  function attach(name,tab){
+    let disconnect;
+    connectPort({name,sender:sender(tab),onDisconnect:{addListener(fn){disconnect=fn;}}});
+    return disconnect;
+  }
+  const first=randomUUID(),second=randomUUID(),third=randomUUID();
+  for(const [id,tab] of [[first,1],[second,2]]){
+    await listener({action:'browser-hls-begin',jobId:id,tracks:['mp4']},sender(tab));
+  }
+  assert.equal(attach('kelebek-transfer:'+first,2),undefined);
+  const drop=attach('kelebek-transfer:'+first,1);
+  const nativeTimer=sandbox.setTimeout;
+  sandbox.setTimeout=(fn,ms)=>ms<=2000?setTimeout(fn,0):nativeTimer(fn,ms);
+  await assert.rejects(transfer(randomUUID()),{reason:'busy'});
+  assert.equal(blocked,4);
+  assert.deepEqual(aborted,[]);
+  assert.equal(active.size,2);
+  browser.runtime.connect=({name})=>({disconnect:attach(name,1)});
+  const original=respond;
+  respond=m=>{
+    const result=original(m);
+    if(result.reason==='busy')drop();
+    return result;
+  };
+  await transfer(third);
+  assert.equal(blocked,5);
+  assert.deepEqual(aborted,[first]);
+  assert.deepEqual(commits,[third]);
+  assert.deepEqual([...active],[second]);
+  removed.forEach(fn=>fn(2));
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.deepEqual(aborted,[first,second]);
+  assert.equal(active.size,0);
+  delete browser.runtime.connect;
+  sandbox.setTimeout=nativeTimer;
+  console.log('SAFARI_OWNER_DISCONNECT_BUSY_RETRY_OK');
 }
 async function lostBlockAck(){
   const writes=new Map();
@@ -311,4 +364,4 @@ async function observedTail(){
   assert.equal(begins,2);
   console.log('SAFARI_1267_TAIL_ONLY_OK');
 }
-diagnostics().then(lifecycle).then(lostBlockAck).then(manifests).then(transientManifest).then(directMP4).then(observedTail).catch(error=>{console.error(error);process.exitCode=1;});
+diagnostics().then(lifecycle).then(ownerLifetime).then(lostBlockAck).then(manifests).then(transientManifest).then(directMP4).then(observedTail).catch(error=>{console.error(error);process.exitCode=1;});

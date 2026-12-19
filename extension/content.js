@@ -51,11 +51,41 @@
     const root=document.createElement('div');
     root.style.cssText='all:initial!important;position:fixed!important;z-index:2147483647!important;pointer-events:none!important';
     const shadow=root.attachShadow({mode:'closed'});
-    shadow.innerHTML='<style>:host{color-scheme:light}section{font:13px system-ui;color:#192a2b;text-align:right}button,select{font:600 13px system-ui;pointer-events:auto;cursor:pointer;padding:7px 11px;border:0;border-radius:9px}button{background:#163d38;color:white}button:disabled{opacity:.65}aside{pointer-events:auto;max-width:260px;background:white;padding:9px;border-radius:10px;margin-top:4px;box-shadow:0 3px 18px #0003}select{max-width:100%}p{margin:4px}</style><section><button type="button">🦋 Videoyu İndir</button> <button type="button" aria-label="İndirme çubuğunu kapat">×</button><aside hidden><p role="status"></p><select class="source" aria-label="Video kaynağı" hidden></select><select aria-label="Kalite ve format" hidden></select> <button type="button" hidden>İndir</button><button type="button" hidden>Bu işlem için tanılama raporu oluştur</button></aside></section>';
+    shadow.innerHTML='<style>:host{color-scheme:light}section{font:13px system-ui;color:#192a2b;text-align:right}button,select{font:600 13px system-ui;pointer-events:auto;cursor:pointer;padding:7px 11px;border:0;border-radius:9px}button{background:#163d38;color:white}button:disabled{opacity:.65}aside{pointer-events:auto;max-width:260px;background:white;padding:9px;border-radius:10px;margin-top:4px;box-shadow:0 3px 18px #0003}select{max-width:100%}p{margin:4px}.save{border-bottom:1px solid #cddad5;margin:0 0 9px;padding:0 0 8px;text-align:left}.save a{display:block;color:#09584d;font-weight:700;padding:5px 0}.save small{display:block;line-height:1.4}</style><section><button type="button">🦋 Videoyu İndir</button> <button type="button" aria-label="İndirme çubuğunu kapat">×</button><aside hidden><div class="save" hidden><a target="_blank" rel="noopener"></a><small></small></div><p role="status"></p><select class="source" aria-label="Video kaynağı" hidden></select><select aria-label="Kalite ve format" hidden></select> <button type="button" hidden>İndir</button><button type="button" hidden>Bu işlem için tanılama raporu oluştur</button></aside></section>';
     const [open,close,send,report]=shadow.querySelectorAll('button');
     close.onclick=e=>{if(e.isTrusted){e.stopPropagation();browserTransfer?.abort();dismiss();}};
     const panel=shadow.querySelector('aside'), note=shadow.querySelector('p'), select=shadow.querySelector('select:not(.source)'), sourceMenu=shadow.querySelector('.source');
     let target, title, jobId, sequence=0, browserChoices, browserTransfer, browserCandidate;
+    const save=shadow.querySelector('.save'), link=shadow.querySelector('.save a'), hint=shadow.querySelector('.save small');
+    function clearSave(){
+      if(save){save.hidden=true;link.removeAttribute('href');link.removeAttribute('download');}
+    }
+    function showSave(src){
+      const url=parseHttpUrl(src);
+      if(!save || !url || url.username || url.password || blocked() || video.currentSrc!==src ||
+         (location.protocol==='https:' && url.protocol!=='https:') || video.controlsList?.contains('nodownload'))return;
+      // Keep the original media link in the closed shadow root. Safari owns
+      // the download. No synthetic clicks, host request or queue completion.
+      const local=url.origin===location.origin;
+      link.href=src;
+      if(local)link.download='';
+      link.textContent='Safari ile kaydet · MP4 · '+video.videoHeight+'p';
+      hint.textContent=local?'Bağlantıya tıkla. Safari, MP4’ü İndirilenler’e kaydeder.':'Sağ tık → Bağlantılı Dosyayı İndir veya ⌥ + tık';
+      const guard=e=>{
+        if(!e.isTrusted || blocked() || video.currentSrc!==src || video.controlsList?.contains('nodownload')){
+          e.preventDefault();clearSave();return;
+        }
+        if(!local && e.type==='click' && !e.altKey && e.button===0 && !e.ctrlKey){
+          e.preventDefault();
+          hint.textContent='Bu bağlantıya sağ tıkla ve “Bağlantılı Dosyayı İndir”i seç. Kısayol ⌥ + tık.';
+        }
+        e.stopPropagation();
+      };
+      link.onclick=link.oncontextmenu=link.onauxclick=guard;
+      save.hidden=false;
+    }
+    video.addEventListener('encrypted',clearSave);
+    video.addEventListener('emptied',clearSave);
     const playerId=++playerCounter;
     const played=Date.now();
     // Arm the frame observer at playback, before the user opens the download menu.
@@ -109,10 +139,14 @@
         audioPlaylist:'Ses alt listesi açılamadı',initSegment:'Başlangıç segmenti alınamadı',
         mediaSegment:'Medya segmenti alınamadı',nativeBegin:'Kelebek aktarımı başlatılamadı',
         nativeChunk:'Veri Kelebek’e aktarılamadı',nativeCommit:'Kuyruk onayı alınamadı'};
+      if(error.reason==='busy'){
+        failure('İki Safari aktarımı sürüyor. Biri bitince tekrar deneyin.','busy',false);
+        return;
+      }
       const message=error.uncertain?'Görev kaydedilmiş olabilir. Kelebek kuyruğunu kontrol edin.':error.message;
       failure((labels[phase] || 'Safari aktarımı')+' · '+message,error.reason,false);
     }
-    const reset=()=>{browserTransfer?.abort();sequence++;panel.hidden=true; target=null; jobId=null;};
+    const reset=()=>{clearSave();browserTransfer?.abort();sequence++;panel.hidden=true; target=null; jobId=null;};
     let sourceEpoch=0;
     // A blob player fetches the next manifest before assigning video.src. Its
     // first loadstart can arrive after play and must preserve those requests.
@@ -126,7 +160,7 @@
     const blocked=()=>video.mediaKeys || protectedVideos.has(video);
     open.onclick=async e=>{
       if (!e.isTrusted || (browserChoices && send.disabled && !browserTransfer?.signal.aborted)) return;
-      panel.hidden=!panel.hidden;
+      clearSave();panel.hidden=!panel.hidden;
       const current=++sequence;
       if (panel.hidden){browserTransfer?.abort();return;}
       sourceMenu.hidden=select.hidden=send.hidden=true;if(report)report.hidden=true;
@@ -163,13 +197,15 @@
             seen.add(x.url);
           }
         }
-        if(prefs.browserHLS && typeof browserMedia!=='undefined'){
+        if(typeof browserMedia!=='undefined'){
           // Only the current HTML5 resource can take this path. Do not
           // select another recent MP4 from the same iframe (e.g. a trailer).
           const observed=sources.find(item=>item.url===src && item.method==='network' &&
-            item.http===206 && mediaKind(item.url,item.type)==='MP4');
-          if(observed && video.currentSrc===src && !isYouTubeUrl(page) && video.videoWidth>0 && video.videoHeight>0 &&
-             Number.isFinite(video.duration) && video.duration>0){
+            [200,206].includes(item.http) && mediaKind(item.url,item.type)==='MP4');
+          const activeMP4=observed && video.currentSrc===src && !isYouTubeUrl(page) &&
+            video.videoWidth>0 && video.videoHeight>0 && Number.isFinite(video.duration) && video.duration>0;
+          if(activeMP4)showSave(src);
+          if(prefs.browserHLS && activeMP4 && observed.http===206){
             target=src;title='Safari videosu';browserCandidate=undefined;
             const turkish=Array.from(video.audioTracks||[]).some(t=>t.enabled && /^(tr|tur)(-|$)/i.test(t.language||''));
             browserChoices=[{directMP4:true,video:src,width:video.videoWidth,height:video.videoHeight,turkish}];
@@ -179,6 +215,8 @@
             select.hidden=send.hidden=false;
             return;
           }
+        }
+        if(prefs.browserHLS && typeof browserMedia!=='undefined'){
           const urls=[...candidates].filter(url=>browserMedia.sameOrigin(url) &&
             (mediaKind(url)==='HLS' || sources.some(x=>x.url===url && mediaKind(url,x.type)==='HLS')));
           if(urls.length && !isYouTubeUrl(page) && (!parseHttpUrl(src) || urls.includes(src))){
@@ -244,7 +282,7 @@
           if(!result)throw Error('Kelebek yanıt vermedi.');
           stage=result.stage || 'Yerel çözümleme';
           if(current!==sequence)return;
-          if(result?.protected)throw Error(result.error);
+          if(result?.protected){clearSave();throw Error(result.error);}
           if(Array.isArray(result.sources) && !listItems.has(url)){
             listReturned=true;
             for(const item of result.sources.slice(0,8)){

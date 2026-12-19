@@ -3,7 +3,8 @@ let changePrefs, accepted=false, tick, playlist=false, chosen; const menu={repla
 const listeners={}, replies=[], button={}, submit={}, panel={hidden:true}, note={};
 const select={replaceChildren(...items){this.value=items[0].id;this.selectedOptions=[{text:items[0].label}]}};
 const parent={append(root){root.parentNode=this;this.root=root}};
-const shadow={querySelectorAll:()=>[button,close,submit],querySelector:q=>({aside:panel,p:note,"select:not(.source)":select,".source":menu})[q]};
+const save={},hint={},link={removeAttribute(key){delete this[key];}};
+const shadow={querySelectorAll:()=>[button,close,submit],querySelector:q=>({".save":save,".save a":link,".save small":hint,aside:panel,p:note,"select:not(.source)":select,".source":menu})[q]};
 const doc={documentElement:parent,addEventListener(k,fn){listeners[k]=fn},createElement(){return {style:{setProperty(k,v){this[k]=v}},attachShadow:()=>shadow,remove(){}}}};
 class Video {
   constructor(){this.isConnected=true;this.currentSrc='https://media.test/deneme.mp4'}
@@ -98,7 +99,11 @@ for(const f of ['source','content'])vm.runInContext(fs.readFileSync('extension/'
   listeners.playing({target:direct});
   await button.onclick({isTrusted:true});
   assert.match(select.selectedOptions[0].text,/Safari · MP4 · 1080p · Türkçe/);
+  assert(!save.hidden && link.href===active && link.download==='');
   direct.currentSrc=seen[0].url;
+  let refused=false;
+  link.oncontextmenu({isTrusted:true,type:'contextmenu',preventDefault(){refused=true;}});
+  assert(refused && save.hidden && !link.href);
   await submit.onclick({isTrusted:true});
   assert.match(note.textContent,/değişti/);
   assert(!messages.some(m=>m.action==='browser-hls-begin'));
@@ -109,5 +114,27 @@ for(const f of ['source','content'])vm.runInContext(fs.readFileSync('extension/'
   assert(messages.find(m=>m.action==='browser-hls-begin').directMP4);
   assert(!messages.some(m=>m.action==='enqueue'));
   console.log('SAFARI_MP4_CURRENT_SRC_OK');
+  const remote='https://cdn.test/real.mp4?movie=a%2Fb';
+  seen.push({url:remote,http:206,method:'network'});
+  direct.currentSrc=remote;
+  panel.hidden=true;
+  await button.onclick({isTrusted:true});
+  assert(!save.hidden && link.href===remote && link.download===undefined);
+  assert.match(hint.textContent,/Bağlantılı Dosyayı İndir/);
+  const before=messages.length;
+  link.oncontextmenu({type:'contextmenu',isTrusted:true,stopPropagation(){},preventDefault(){assert.fail();}});
+  assert.equal(messages.length,before);
+  direct.handlers.emptied();
+  assert(save.hidden && !link.href);
+  panel.hidden=true;
+  direct.controlsList={contains:()=>true};
+  await button.onclick({isTrusted:true});
+  assert(save.hidden && !link.href);
+  direct.controlsList=null;
+  panel.hidden=true;
+  direct.mediaKeys={};
+  await button.onclick({isTrusted:true});
+  assert(save.hidden && !link.href);
+  console.log('SAFARI_NATIVE_SAVE_LINK_OK');
   console.log('Sentetik dinamik HTML5 oynatıcı, düğme, kalite seçimi ve kuyruğa gönderme geçti.');
 })().catch(e=>{console.error(e);process.exit(1)});

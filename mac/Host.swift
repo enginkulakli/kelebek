@@ -144,6 +144,9 @@ private final class BrowserTransfers: @unchecked Sendable {
     }
     private func expire(){
         lock.lock();defer{lock.unlock()}
+        expireLocked()
+    }
+    private func expireLocked(){
         cancelled=cancelled.filter{Date().timeIntervalSince($0.value)<300}
         for id in transfers.keys.filter({ Date().timeIntervalSince(transfers[$0]!.updated)>90 }){
             do {try discard(id)} catch {logFailure("Safari geçici dosya temizliği",error)}
@@ -169,6 +172,9 @@ private final class BrowserTransfers: @unchecked Sendable {
         let folder=browserTransferFolder(id)
         switch action {
         case "browser-hls-begin":
+            // A retry may arrive between two reaper ticks. Reclaim only
+            // expired transfers before checking capacity, never a live job.
+            expireLocked()
             guard cancelled[id]==nil,transfers[id]==nil,!fm.fileExists(atPath:folder.path),
                   try !accepted(id) else {
                 throw Problem("Bu Safari aktarımı zaten başlatılmış.",reason:"duplicate-job")
