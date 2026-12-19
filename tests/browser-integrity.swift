@@ -36,14 +36,22 @@ import Foundation
         var wrongWidth=try job("normal")
         wrongWidth.expectedWidth=960
         try reject(wrongWidth,"format")
-        for name in ["extra","late","wrong"] {
-            var split=try job("silent")
+        try reject(job("wide",height:1080),"format")
+        var lower=try job("normal",height:1080)
+        lower.expectedWidth=1920
+        try reject(lower,"format")
+        func splitJob(_ name:String)throws ->Job {
+            var split=try job("wide",height:1080)
+            split.expectedWidth=1920
             split.browserTracks=["mp4","mp4"]
             split.turkishAudio=true
             let file=browserTransferFolder(split.id).appendingPathComponent("1.mp4")
             try fm.copyItem(at:root.appendingPathComponent(name+".mp4"),to:file)
             split.browserBytes?.append(try file.resourceValues(forKeys:[.fileSizeKey]).fileSize!)
-            try reject(split,name=="wrong" ? "format" : "partial")
+            return split
+        }
+        for name in ["extra","late","wrong","right","too-long"] {
+            try reject(splitJob(name),name=="wrong" ? "format" : "partial")
             print("SAFARI_REJECTED",name)
         }
         var damaged=try job("normal")
@@ -51,6 +59,13 @@ import Foundation
         try reject(damaged,"partial")
         precondition(((try? fm.contentsOfDirectory(atPath:dest.path)) ?? []).isEmpty)
 
+        let wide=try splitJob("padding")
+        let cinema=try download(wide,folder:dest){_,_ in}
+        guard cinema.dimensions=="1920×800",let tail=cinema.quietTail,tail>24,tail<25 else{
+            throw Problem("Geniş görüntü veya sessiz son bölüm korunamadı.")
+        }
+        try removeBrowserInputs(wide)
+        print("SAFARI_WIDE_QUIET_TAIL_OK")
         let fallback=try job("normal")
         let work=try partialDirectory(fallback,dest,create:true)!
         try mkdir(work.appendingPathComponent("video.kelebek.mkv"))

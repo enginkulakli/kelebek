@@ -80,13 +80,62 @@ private struct MediaSpan {
     }
 }
 
+// Decode only a bounded overhang plus a 100 ms guard, without downmixing.
+// Require every channel to be near digital silence for the entire interval.
+// This is a read-only check. The published file retains every AAC packet.
+private func quietAudioTail(_ file:URL,from offset:Double,seconds:Double,
+                            control:TransferControl)throws ->Bool {
+    guard seconds>0.25,seconds<=30,let tool=ffmpeg(),let probe=toolPath("ffprobe") else{return false}
+    try control.check()
+    let info=try run(probe,["-v","error","-protocol_whitelist","file","-select_streams","a:0",
+                           "-show_entries","stream=channels","-of","csv=p=0",file.path])
+    guard let channels=Int(String(decoding:info,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)),
+          (1...8).contains(channels) else{return false}
+    let p=Process(),pipe=Pipe()
+    p.executableURL=URL(fileURLWithPath:tool)
+    p.arguments=["-v","error","-xerror","-nostdin","-protocol_whitelist","file",
+                 "-ss",String(max(0,offset-0.1)),"-i",file.path,"-map","0:a:0",
+                 "-ar","48000","-c:a","pcm_s16le","-f","s16le","-"]
+    p.standardOutput=pipe
+    p.standardError=FileHandle.nullDevice
+    p.standardInput=FileHandle.nullDevice
+    try control.start(p)
+    var low:UInt8?
+    var count=0,energy:Int64=0,peak=0
+    let limit=Int((seconds+0.3)*48000)*channels
+    while true {
+        let bytes=pipe.fileHandleForReading.availableData
+        if bytes.isEmpty {break}
+        for byte in bytes {
+            if let first=low {
+                let sample=Int(Int16(bitPattern:UInt16(first) | UInt16(byte)<<8))
+                peak=max(peak,abs(sample))
+                energy+=Int64(sample*sample)
+                count+=1
+                low=nil
+            } else {low=byte}
+        }
+        if count>limit || peak>10 {pipe.fileHandleForReading.closeFile();break}
+    }
+    p.waitUntilExit()
+    try control.check()
+    return p.terminationStatus==0 && low==nil && count%channels==0 &&
+        count>=Int(seconds*48000)*channels && count<=limit && peak<=10 && energy<=Int64(count)*9
+}
+
+private struct MediaCheck {
+    let dimensions:String
+    var quietTail:Double?
+}
+
 // Stream decoded frame metadata. No frames, file paths or probe output enter diagnostics.
+@discardableResult
 private func verifyMedia(_ file:URL,_ job:Job,_ control:TransferControl,
-                         _ progress:(Double,String)->Void)throws {
+                         _ progress:(Double,String)->Void)throws -> MediaCheck {
     guard let probe=toolPath("ffprobe") else{throw Problem("Paket içindeki FFprobe bulunamadı.")}
     let process=Process(),pipe=Pipe()
     process.executableURL=URL(fileURLWithPath:probe)
-    process.arguments=["-v","error","-protocol_whitelist","file","-err_detect","explode","-show_frames",
+    process.arguments=["-v","error","-protocol_whitelist","file","-err_detect","explode","-threads","4","-show_frames",
         "-show_entries","frame=media_type,best_effort_timestamp_time,duration_time,width,height:frame_side_data=",
         "-of","csv=p=0",file.path]
     process.standardOutput=pipe
@@ -96,7 +145,7 @@ private func verifyMedia(_ file:URL,_ job:Job,_ control:TransferControl,
     progress(0.90,label)
     try control.start(process)
     var buffer=Data(),video=MediaSpan(),audio=MediaSpan()
-    var invalid=false,wrongHeight=false
+    var invalid=false,changedSize=false,width=0,height=0
     // Legacy jobs sometimes store yt-dlp's numeric format ID in quality.
     let pixels=job.quality.prefix(while:{$0.isNumber})
     let selected=job.expectedHeight ?? (job.quality.dropFirst(pixels.count).first=="p" ? Int(pixels) : nil) ?? 0
@@ -109,9 +158,9 @@ private func verifyMedia(_ file:URL,_ job:Job,_ control:TransferControl,
             let parts=String(decoding:line,as:UTF8.self).split(separator:",",omittingEmptySubsequences:false)
             guard parts.count>=3,let time=Double(parts[1]),time.isFinite else{invalid=true;continue}
             let length=Double(parts[2]) ?? 0
-            if parts[0]=="video",parts.count>=5,let h=Int(parts[4]),h>0 {
-                if selected>0 && selected != h {wrongHeight=true}
-                if let width=job.expectedWidth,width>0,Int(parts[3]) != width {wrongHeight=true}
+            if parts[0]=="video",parts.count>=5,let w=Int(parts[3]),let h=Int(parts[4]),w>0,h>0 {
+                if width==0 {width=w;height=h}
+                if width != w || height != h {changedSize=true}
                 video.append(time,length)
             } else if parts[0]=="audio" {
                 audio.append(time,length)
@@ -119,7 +168,7 @@ private func verifyMedia(_ file:URL,_ job:Job,_ control:TransferControl,
         }
         if let i=buffer.lastIndex(of:10){buffer.removeSubrange(...i)}
         if buffer.count>65536{invalid=true;buffer.removeAll()}
-        if let duration=job.expectedDuration, duration>0,lastUpdate.timeIntervalSinceNow < -0.5 {
+        if video.start != nil,let duration=job.expectedDuration, duration>0,lastUpdate.timeIntervalSinceNow < -0.5 {
             progress(min(0.99,0.90+video.end/duration*0.09),label)
             lastUpdate=Date()
         }
@@ -129,7 +178,19 @@ private func verifyMedia(_ file:URL,_ job:Job,_ control:TransferControl,
     guard process.terminationStatus==0,!invalid,buffer.isEmpty,let start=video.start else{
         throw Problem("Görüntü eksik veya dosya tam çözülemedi.",reason:"format")
     }
-    if wrongHeight {throw Problem("Görüntü seçilen \(selected)p çözünürlükle uyuşmuyor.",reason:"format")}
+    var check=MediaCheck(dimensions:"\(width)×\(height)")
+    guard !changedSize else{throw Problem("Görüntünün çözünürlüğü dosya içinde değişiyor.",reason:"format")}
+    // A 1920x1080 HLS entry can contain a full-width cinema image without
+    // letterbox bars. Only accept a consistent, full-width scope rendition
+    // with an independent duration check. Report the decoded size as-is.
+    let scope=job.browserTracks != nil && job.expectedDuration != nil &&
+        job.expectedWidth==1920 && selected==1080 && width==1920 &&
+        (768...960).contains(height) && height.isMultiple(of:2)
+    let expectedWidth=job.expectedWidth ?? 0
+    if (expectedWidth>0 && width != expectedWidth) || (selected>0 && selected != height && !scope) {
+        let requested=expectedWidth>0 ? "\(expectedWidth)×\(selected)" : "\(selected)p"
+        throw Problem("Kaynak \(requested) bildirdi, görüntü \(check.dimensions).",reason:"format")
+    }
     if audio.start==nil && (job.expectsAudio==true || job.browserTracks?.count==2 || job.format.contains("+")){
         throw Problem("Beklenen ses akışı eksik.",reason:"partial")
     }
@@ -138,13 +199,20 @@ private func verifyMedia(_ file:URL,_ job:Job,_ control:TransferControl,
             throw Problem("Görüntü eksik veya oynatma listesiyle uyuşmuyor.",reason:"partial")
         }
         if let first=audio.start {
-            guard !audio.interrupted,abs(audio.end-video.end)<=0.25,abs(first-start)<=0.25,
-                  abs(audio.end-first-duration)<=0.75 else{
-                let delta=String(format:"%+.3f",audio.end-video.end)
-                throw Problem("Ses ve görüntü zamanları uyuşmuyor. Ölçülen bitiş farkı \(delta) sn. İzler kesilmedi.",reason:"partial")
+            let delta=audio.end-video.end
+            let aligned = !audio.interrupted && abs(first-start)<=0.25
+            if aligned && abs(delta)<=0.25 && abs(audio.end-first-duration)<=0.75 {
+                return check
             }
+            guard aligned,job.browserTracks?.count==2,delta>0.25,delta<=30,
+                  try quietAudioTail(file,from:video.end-min(first,start),seconds:delta,control:control) else {
+                let difference=String(format:"%+.3f",delta)
+                throw Problem("Ses ve görüntü zamanları uyuşmuyor. Ölçülen bitiş farkı \(difference) sn. İzler kesilmedi.",reason:"partial")
+            }
+            check.quietTail=delta
         }
     }
+    return check
 }
 
 // Remove only the known inputs of this exact job, never a user-selected folder.
@@ -230,8 +298,11 @@ private func publishBrowserTransfer(_ job:Job,_ tracks:[String],_ folder:URL,_ c
         process.standardInput=lease.file
         try control.start(process);process.waitUntilExit();try control.check()
         if process.terminationStatus==0 {
-            try verifyMedia(output,job,control,progress)
-            let result=try SavedFile(place(output,folder,filename(job.title),ext))
+            let check=try verifyMedia(output,job,control,progress)
+            try control.check()
+            var result=try SavedFile(place(output,folder,filename(job.title),ext))
+            result.dimensions=check.dimensions
+            result.quietTail=check.quietTail
             try? cleanWork(work)
             return result
         }
@@ -406,6 +477,8 @@ struct SavedFile:Codable {
     let path:String
     let device,inode:UInt64
     var bytes:Int64?
+    var dimensions:String?
+    var quietTail:Double?
     let created:Date?
     init(_ url:URL)throws {
         let attrs=try fm.attributesOfItem(atPath:url.path)

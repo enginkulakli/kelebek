@@ -161,6 +161,10 @@ class Store: ObservableObject {
                         self.jobs[i].status=wasPaused ? "Duraklatıldı" : result==nil ? "Tamamlananlar":(hasPartialTransfer(job,folder) ? "Yarım Kaldı":"Hata")
                         if output != nil {self.jobs[i].fraction=1;self.jobs[i].completedAt=Date()}
                         self.jobs[i].detail=result ?? (wasPaused ? "Kısmi dosya korundu." : "Tamamlandı")
+                        if let tail=output?.quietTail {
+                            let value=String(format:"%.2f",tail)
+                            self.jobs[i].detail="Tamamlandı. Sondaki "+value+" sn sessiz bölüm korundu."
+                        }
                     }
 
                     let deleting=self.pendingDelete.removeValue(forKey:job.id)
@@ -194,7 +198,11 @@ struct DownloadRow:View {
     let onDelete:()->Void
     var statusText:String {
         let labels=["Devam Edenler":"İndiriliyor","İndirme Kuyruğu":"Bekliyor","Tamamlananlar":"Tamamlandı"]
-        return j.quality+" · "+(labels[j.status] ?? j.status)
+        let status=labels[j.status] ?? j.status
+        if let actual=j.output?.dimensions,let height=j.expectedHeight,!actual.hasSuffix("×"+String(height)) {
+            return "Kaynak "+String(height)+"p bildirdi · Dosya "+actual+" · "+status
+        }
+        return (j.output?.dimensions ?? j.quality)+" · "+status
     }
     var fileDescription:String? {
         guard let output=j.output else{return nil}
