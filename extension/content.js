@@ -182,7 +182,7 @@
                 return;
               }
               target=url;browserChoices=choices;
-              select.replaceChildren(...choices.map((choice,i)=>new Option(choice.height?choice.height+'p':'Özgün kalite',String(i))));
+              select.replaceChildren(...choices.map((choice,i)=>new Option((choice.height?choice.height+'p':'Özgün kalite')+(choice.turkish?' · Türkçe':''),String(i))));
               note.textContent='Deneysel Safari indirmesi · Yalnızca indirme izni olan içerikler';
               select.hidden=send.hidden=false;
             }

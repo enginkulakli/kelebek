@@ -156,4 +156,27 @@ async function manifests(){
   await media.transfer(randomUUID(),{video:url},signal,()=>{});
   console.log('SAFARI_TRACK_AND_DISCONTINUITY_OK');
 }
-diagnostics().then(lifecycle).then(lostBlockAck).then(manifests).catch(error=>{console.error(error);process.exitCode=1;});
+async function observedTail(){
+  // Reconstruct the measured count, end times and prefix delta without live URLs.
+  const signal=new AbortController().signal;
+  const list=(name,step,last)=>'#EXTM3U\n'+Array.from({length:1267},(_,i)=>
+    '#EXTINF:'+(i===1266?last:step)+',\n'+name+i+'.ts\n').join('')+'#EXT-X-ENDLIST';
+  let audio=list('a',(7784.328-6.683+0.1024)/1266,31.125333);
+  const video=list('v',(7784.328-6.683)/1266,6.683);
+  let begins=0,blocks=0;
+  sandbox.fetch=async url=>new Response(url.endsWith('/audio')?audio:url.endsWith('/video')?video:'sample');
+  respond=m=>{
+    if(m.action==='browser-hls-begin'){begins++;assert(Math.abs(m.duration-7784.328)<0.001);}
+    if(m.action==='browser-hls-chunk')blocks++;
+    return ok(m);
+  };
+  const pair={video:location.href+'video',audio:location.href+'audio',playerDuration:7784.328};
+  await media.transfer(randomUUID(),pair,signal,()=>{});
+  assert.equal(blocks,2534);
+  await assert.rejects(media.transfer(randomUUID(),{...pair,playerDuration:null},signal,()=>{}),{reason:'partial'});
+  audio=list('a',6.25,31);
+  await assert.rejects(media.transfer(randomUUID(),pair,signal,()=>{}),{reason:'partial',phase:'audioPlaylist'});
+  assert.equal(begins,1);
+  console.log('SAFARI_1267_TAIL_ONLY_OK');
+}
+diagnostics().then(lifecycle).then(lostBlockAck).then(manifests).then(observedTail).catch(error=>{console.error(error);process.exitCode=1;});

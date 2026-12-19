@@ -12,8 +12,9 @@
   assert((await send('begin',{tracks:['ts']})).ok);
   try {
     const data=btoa('x'.repeat(65536));
-    for(let index=0;index<256;index++)assert((await send('chunk',{index,track:0,data})).ok);
-    assert.equal((await send('chunk',{index:255,track:0,data:'AQID'})).reason,'out-of-order');
+    const count=globalThis.longTest ? 8192 : 256;
+    for(let index=0;index<count;index++)assert((await send('chunk',{index,track:0,data})).ok);
+    assert.equal((await send('chunk',{index:count-1,track:0,data:'AQID'})).reason,'out-of-order');
   } finally {await send('abort');}
   const choices=await media.formats(location.origin+'/master.m3u8',signal);
   assert.equal(choices.map(x=>x.height).join(","),"360,240");
@@ -28,6 +29,13 @@
   assert.equal(separate[0].height,320);
   assert(separate[0].audio);
   await media.transfer('00000000-0000-4000-8000-000000000003',separate[0],signal,()=>{});
+  const [turkish]=await media.formats(base+'sync/master.m3u8',signal);
+  assert.equal(turkish.audio,base+'sync/tur.m3u8');
+  assert.equal(turkish.height,1080);
+  assert.equal(turkish.width,1920);
+  assert(turkish.turkish);
+  await media.transfer('00000000-0000-4000-8000-000000000009',
+    {...turkish,playerDuration:12},signal,()=>{});
   async function expectFailure(action,phase,http){
     let failure;
     try{await action();}catch(error){failure=error;}

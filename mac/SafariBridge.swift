@@ -115,7 +115,7 @@ final class SafariBlockStream {
 
     private func receive(_ connection:NWConnection) {
         connection.receiveMessage { [weak self] bytes,_,complete,error in
-            guard let self,!self.stopped,error==nil,complete,let bytes,
+            guard let self,!self.stopped,self.peer===connection,error==nil,complete,let bytes,
                   let box=try? AES.GCM.SealedBox(combined:bytes),
                   let block=try? AES.GCM.open(box,using:self.key,authenticating:Data([1])),
                   (6...65541).contains(block.count) else{connection.cancel();return}

@@ -33,6 +33,19 @@ import Foundation
         try reject(job("silent"),"partial")
         try reject(job("short"),"partial")
         try reject(job("short-audio"),"partial")
+        var wrongWidth=try job("normal")
+        wrongWidth.expectedWidth=960
+        try reject(wrongWidth,"format")
+        for name in ["extra","late","wrong"] {
+            var split=try job("silent")
+            split.browserTracks=["mp4","mp4"]
+            split.turkishAudio=true
+            let file=browserTransferFolder(split.id).appendingPathComponent("1.mp4")
+            try fm.copyItem(at:root.appendingPathComponent(name+".mp4"),to:file)
+            split.browserBytes?.append(try file.resourceValues(forKeys:[.fileSizeKey]).fileSize!)
+            try reject(split,name=="wrong" ? "format" : "partial")
+            print("SAFARI_REJECTED",name)
+        }
         var damaged=try job("normal")
         damaged.browserBytes=[1]
         try reject(damaged,"partial")

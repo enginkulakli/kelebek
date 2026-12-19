@@ -59,14 +59,23 @@ const transferBlocks=(()=>{
     clearTimeout(job.timer);
     job.timer=setTimeout(()=>dispose(id),120000);
   }
+  async function boundedNative(native,message){
+    // Slightly longer than the Swift channel's 15 s transfer deadline.
+    let timer;
+    try{
+      return await Promise.race([native(message),new Promise((_,reject)=>{
+        timer=setTimeout(()=>reject(Error('timeout')),18000);
+      })]);
+    }finally{clearTimeout(timer);}
+  }
   async function dispatch(message,native){
     const {action,jobId}=message;
     if(action==='browser-hls-begin'){
       const blockStream=typeof WebSocket==='function' && !!globalThis.crypto?.subtle;
-      const response=await native({...message,blockStream:!!blockStream});
+      const response=await boundedNative(native,{...message,blockStream:!!blockStream});
       if(!response?.ok)return response;
       const {blockStream:descriptor,...reply}=response;
-      const job={replaySafe:reply.replaySafe===true};
+      const job={replaySafe:reply.replaySafe===true,descriptor};
       if(descriptor && job.replaySafe){
         try {job.stream=openStream(descriptor);}catch { /* Use the authenticated native channel. */ }
       }
@@ -76,20 +85,32 @@ const transferBlocks=(()=>{
     }
     if(action==='browser-hls-commit'||action==='browser-hls-abort')dispose(jobId);
     const job=jobs.get(jobId);
-    if(!job || action!=='browser-hls-chunk')return native(message);
+    if(!job || action!=='browser-hls-chunk')return boundedNative(native,message);
     touch(jobId,job);
+    // A single lost socket must not send every remaining block through
+    // Native Messaging. Reopen the same job once, retaining its sequence.
     if(job.stream){
-      try{return await job.stream.write(message);}
-      catch{
-        job.stream.close();
-        job.stream=null;
+      for(let attempt=0;attempt<2;attempt++){
+        try{
+          if(attempt){
+            await new Promise(resolve=>setTimeout(resolve,200));
+            if(jobs.get(jobId)!==job)throw Error('cancelled');
+            job.stream=openStream(job.descriptor);
+          }
+          return await job.stream.write(message);
+        } catch {
+          job.stream?.close();
+          job.stream=null;
+          if(jobs.get(jobId)!==job)throw Error('cancelled');
+        }
       }
     }
     // A lost ACK may follow a successful write. Only hosts verifying replay
     // index, track and digest can safely receive the same block again.
     for(let attempt=0; ;attempt++){
       try{
-        const reply=await native(message);
+        const reply=await boundedNative(native,message);
+        if(reply?.ok && reply.index!==undefined && reply.index!==message.index)throw Error('sequence');
         if(!job.replaySafe || attempt===2 || !['read','waiting','connect','send','timeout'].includes(reply?.reason))return reply;
       }catch(error){
         if(!job.replaySafe || attempt===2)throw error;

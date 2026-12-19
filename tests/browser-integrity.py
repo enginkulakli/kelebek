@@ -19,6 +19,10 @@ with tempfile.TemporaryDirectory() as directory:
         subprocess.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i',
                         f'testsrc2=s={height*16//9}x{height}:r=5:d={seconds}',
                         *audio, '-c:v', 'libx264', '-preset', 'ultrafast', root/(name+'.mp4')], check=True)
+    for name, duration, offset, lang in [('extra',28.5447,0,'tur'),('late',4,1,'tur'),('wrong',4,0,'eng')]:
+        subprocess.run([ffmpeg,'-v','error','-f','lavfi','-i',f'sine=d={duration}',
+                        '-c:a','aac','-output_ts_offset',str(offset),'-metadata:s:a:0','language='+lang,
+                        root/(name+'.mp4')], check=True)
     subprocess.run(['build/browser-integrity'], env=dict(os.environ, HOME=directory, CFFIXED_USER_HOME=directory),
                    check=True, timeout=60)
     results = []

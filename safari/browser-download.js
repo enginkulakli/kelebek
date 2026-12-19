@@ -75,6 +75,7 @@ const browserMedia = (() => {
   }
   const attrs = line => Object.fromEntries([...line.matchAll(/([A-Z0-9-]+)=("[^"]*"|[^,]+)/g)]
     .map(([,key,val])=>[key,val.replace(/^"|"$/g,'')]));
+  const isTurkish=track=>/^(tr|tur)(-|$)/i.test(track?.LANGUAGE||'');
   async function formats(raw, signal) {
     const url=link(raw,location.href,true), lines=await playlist(url,signal), choices=[];
     const children=new Set();
@@ -89,16 +90,22 @@ const browserMedia = (() => {
       children.add(video);
       if(a.AUDIO && !audio.length)continue;
       if(!a.RESOLUTION && a.CODECS && /^(mp4a|ac-3|ec-3|opus|flac)/i.test(a.CODECS) && !a.CODECS.includes(','))continue;
-      const track=audio.find(x=>x.DEFAULT==='YES') || audio[0];
-      const part=a.RESOLUTION?.match(/x(\d+)$/);
+      // Stay inside this variant's group. Prefer an explicitly labelled Turkish
+      // rendition, then the declared default. Never substitute another language on failure.
+      const turkish=audio.filter(isTurkish);
+      const pool=turkish.length?turkish:audio;
+      const track=pool.find(x=>x.DEFAULT==='YES') || pool[0];
+      const part=a.RESOLUTION?.match(/^(\d+)x(\d+)$/);
       const expectsAudio=!!a.AUDIO || /(?:^|,\s*)(?:mp4a|ac-3|ec-3|opus|flac|aac)/i.test(a.CODECS||'');
       choices.push({video, audio:track?.URI?link(track.URI,url):null,expectsAudio,
-                    height:Number(part?.[1]||0), bandwidth:Number(a.BANDWIDTH)||0});
+                    turkish:isTurkish(track),width:Number(part?.[1]||0),
+                    height:Number(part?.[2]||0), bandwidth:Number(a.BANDWIDTH)||0});
     }
-    choices.sort((a,b)=>b.height-a.height || b.bandwidth-a.bandwidth);
+    choices.sort((a,b)=>b.height-a.height || Number(b.turkish)-Number(a.turkish) || b.bandwidth-a.bandwidth);
     const unique=choices.filter((x,i)=>!choices.slice(0,i).some(y=>x.height && x.height===y.height));
     if(!unique.length && children.size)fail('Ana listede uygun görüntü ve ses grubu bulunamadı.','format');
-    return {choices:unique.length?unique:[{video:url}],children};
+    return {choices:unique.length?unique:[{video:url}],children,
+      snapshot:lines.includes('#EXT-X-ENDLIST') && !unique.length ? {lines,at:Date.now()} : undefined};
   }
 
   async function discover(urls,explicit,signal){
@@ -106,6 +113,10 @@ const browserMedia = (() => {
       try{return {url,index,...await during('qualityManifest',()=>formats(url,signal))};}
       catch(error){return {url,index,error};}
     }));
+    // Reuse only the immutable VOD read in this discovery, keyed by its full URL.
+    const observed=new Map(entries.filter(e=>e.snapshot).map(e=>[e.url,e.snapshot]));
+    for(const entry of entries)for(const choice of entry.choices||[])
+      choice.snapshots=[observed.get(choice.video),observed.get(choice.audio)];
     // Only exact playlist references establish parentage. Keep signed queries intact.
     const roots=entries.filter(item=>!entries.some(other=>other.children?.has(item.url)));
     const related=roots.filter(item=>item.url===explicit || item.children?.has(explicit));
@@ -121,11 +132,11 @@ const browserMedia = (() => {
     if(size<=0 || !Number.isSafeInteger(end))fail('Geçersiz HLS bayt aralığı.');
     return {start,end,url};
   }
-  async function plan(url,signal) {
-    const lines=await playlist(url,signal);
+  async function plan(url,signal,snapshot) {
+    const lines=snapshot && Date.now()-snapshot.at<30000 ? snapshot.lines : await playlist(url,signal);
     if(!lines.includes('#EXT-X-ENDLIST') || lines.some(x=>/^#EXT-X-(?:DISCONTINUITY(?=:|$)|GAP|PART:|I-FRAMES-ONLY)/.test(x)))
       fail('Yalnızca sonlu ve kesintisiz HLS listeleri destekleniyor.','unsupported');
-    const parts=[];let init=null, pendingDuration=false, rangeText=null, previous=null, duration=0;
+    const parts=[],ends=[];let init=null, pendingDuration=false, rangeText=null, previous=null, duration=0;
     for(const line of lines){
       if(line.startsWith('#EXT-X-MAP:')){
         const a=attrs(line);
@@ -137,7 +148,7 @@ const browserMedia = (() => {
       }else if(line.startsWith('#EXTINF:')){
         const seconds=Number(line.slice(8).split(',')[0]);
         if(pendingDuration || !Number.isFinite(seconds) || seconds<=0)fail('Geçersiz HLS parça süresi.','format');
-        duration+=seconds;
+        duration+=seconds;ends.push(duration);
         pendingDuration=true;
       }
       else if(line.startsWith('#EXT-X-BYTERANGE:'))rangeText=line.slice('#EXT-X-BYTERANGE:'.length);
@@ -149,7 +160,16 @@ const browserMedia = (() => {
     }
     if(pendingDuration || parts.length<=(init?1:0) || parts.length>10000 ||
        new Set(parts.map(p=>JSON.stringify(p))).size!==parts.length)fail('HLS segment listesi eksik veya tekrarlı.');
-    return {parts,duration,extension:init?'mp4':'ts'};
+    return {parts,duration,ends,extension:init?'mp4':'ts'};
+  }
+  // An anomalous final EXTINF is not evidence of extra samples. Only defer
+  // a decision when both timelines agreed up to the last segment and the
+  // player independently corroborates the video. The host checks all media.
+  function isolatedAudioTail(video,audio,playerDuration){
+    const n=video.ends.length;
+    return n>=2 && audio.ends.length===n && audio.duration>video.duration &&
+      Number.isFinite(playerDuration) && Math.abs(playerDuration-video.duration)<=0.5 &&
+      video.ends.slice(0,-1).every((end,i)=>Math.abs(end-audio.ends[i])<=0.25);
   }
   // The outbox contains only controlled enums, counters and anonymous IDs.
   // Never persist the live trace batch, which can contain signed media URLs.
@@ -169,10 +189,11 @@ const browserMedia = (() => {
   async function transfer(jobId, choice, signal, progress, record=()=>{}) {
     let tracks;
     try {
-      tracks=await Promise.all([choice.video,choice.audio].filter(Boolean).map((url,i)=>during(i?'audioPlaylist':'videoPlaylist',()=>plan(url,signal))));
+      tracks=await Promise.all([choice.video,choice.audio].filter(Boolean).map((url,i)=>during(i?'audioPlaylist':'videoPlaylist',()=>plan(url,signal,choice.snapshots?.[i]))));
       const duration=tracks[0].duration;
-      if(tracks[1] && Math.abs(duration-tracks[1].duration)>0.75)
-        fail('Ses ve görüntü listelerinin süreleri uyuşmuyor.','partial');
+      if(tracks[1] && Math.abs(duration-tracks[1].duration)>0.75 &&
+         !isolatedAudioTail(tracks[0],tracks[1],choice.playerDuration))
+        await during('audioPlaylist',()=>fail('Ses ve görüntü listelerinin süreleri uyuşmuyor.','partial'));
       if(choice.playerDuration && Math.abs(duration-choice.playerDuration)>Math.max(1,Math.min(3,duration*0.002)))
         fail('Kaynak süresi oynatılan videoyla uyuşmuyor. Lütfen oynatıcıyı kontrol edin.','format');
     } catch(error){
@@ -194,6 +215,7 @@ const browserMedia = (() => {
     if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
     try {
       await relay('begin',{tracks:tracks.map(t=>t.extension),duration:tracks[0].duration,height:choice.height||0,
+        width:choice.width||0,turkish:choice.turkish===true,
         expectsAudio:!!choice.expectsAudio || tracks.length===2});
       for(const [track,{parts,extension}] of tracks.entries()){
         for(const [partIndex,part] of parts.entries()){
@@ -203,21 +225,30 @@ const browserMedia = (() => {
             throw Object.assign(error,{requestUrl:part.url,track,segmentIndex:partIndex});
           });
           const reader=response.body.getReader();
-          let size=0;
+          // HTTP readers can yield very small slices. Pack them into bounded
+          // blocks, keeping a single unacknowledged block and never crossing parts.
+          let size=0,used=0;
+          const block=new Uint8Array(65536);
+          async function flush(){
+            if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
+            try {await relay('chunk',{track,index,data:btoa(String.fromCharCode(...block.subarray(0,used)))});}
+            catch(error){throw Object.assign(error,{track,segmentIndex:partIndex,blockIndex:index});}
+            index++;
+            size+=used;bytes+=used;used=0;
+            progress(complete,total,bytes);
+          }
           try {
             while(true){
               const {done,value}=await during(phase,()=>reader.read());
               if(done)break;
-              for(let offset=0;offset<value.length;offset+=65536){
-                const data=value.subarray(offset,offset+65536);
-                if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
-                try {await relay('chunk',{track,index,data:btoa(String.fromCharCode(...data))});}
-                catch(error){throw Object.assign(error,{track,segmentIndex:partIndex,blockIndex:index});}
-                index++;
-                size+=data.length;bytes+=data.length;
-                progress(complete,total,bytes);
+              for(let offset=0;offset<value.length;){
+                const take=Math.min(value.length-offset,block.length-used);
+                block.set(value.subarray(offset,offset+take),used);
+                used+=take;offset+=take;
+                if(used===block.length)await flush();
               }
             }
+            if(used)await flush();
           }finally{await reader.cancel().catch(()=>{});}
           const length=part.range?part.range.end-part.range.start+1:Number(response.headers.get('Content-Length'));
           if(!size || (length>0 && length!==size))throw Object.assign(Error('Eksik medya segmenti alındı.'),{phase,reason:'partial'});

@@ -13,6 +13,7 @@ import time
 import uuid
 
 import imageio_ffmpeg
+import sync_fixture
 
 ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
 
@@ -20,6 +21,7 @@ with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     dest = root/'downloads'
     dest.mkdir()
+    sync_fixture.create(root,ffmpeg)
     for height, form in [(360, 'mpegts'), (240, 'fmp4')]:
         folder = root/str(height)
         folder.mkdir()
@@ -85,10 +87,15 @@ with tempfile.TemporaryDirectory() as directory:
             self.wfile.write(body)
 
         def do_POST(self):
-            if self.headers.get('Origin') not in (None,origin) or self.path not in ('/bridge','/safari-result'):
+            if (self.server is not server or self.headers.get('Host')!=origin.split('//')[1] or
+                    self.headers.get('Origin') not in (None,origin) or self.path not in ('/bridge','/safari-result')):
                 self.send_error(403)
                 return
-            message = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            length = int(self.headers.get('Content-Length',0))
+            if not 0<length<200000:
+                self.send_error(400)
+                return
+            message = json.loads(self.rfile.read(length))
             if self.path=='/safari-result':
                 safari_result.append(message.get('ok') is True)
                 safari_done.set()
@@ -230,18 +237,22 @@ with tempfile.TemporaryDirectory() as directory:
                 subprocess.run([*js,'tests/browser-context.cjs',origin],timeout=420 if long_run else 90,check=True)
             state = root/'Library/Application Support/Kelebek'
             deadline = time.monotonic()+(180 if long_run else 30)
-            expected=4 if any(os.environ.get(k)=='1' for k in ('KELEBEK_WEBKIT','KELEBEK_SAFARI_UI')) else 3
+            expected=5 if any(os.environ.get(k)=='1' for k in ('KELEBEK_WEBKIT','KELEBEK_SAFARI_UI')) else 4
             expected+=int(long_run)
             while time.monotonic()<deadline and len(list(dest.glob('*.mkv')))<expected:
                 time.sleep(.2)
             long_files=0
+            checked_sync=False
             for output in sorted(dest.glob('*.mkv')):
                 ffprobe = Path('build/root/Kelebek.app/Contents/Resources/media/ffprobe')
                 data = json.loads(subprocess.check_output([ffprobe,'-v','error','-show_streams','-show_format','-of','json',output]))
                 streams = data['streams']
                 assert {s['codec_type'] for s in streams}=={'audio','video'}
                 duration = float(data['format']['duration'])
-                if duration>10:
+                if streams[0].get('height')==1080:
+                    checked_sync=True
+                    sync_fixture.verify(root, ffmpeg, ffprobe, output, streams)
+                elif duration>10:
                     assert abs(duration-1800)<0.5
                     long_files+=1
                 else:
@@ -251,7 +262,7 @@ with tempfile.TemporaryDirectory() as directory:
                 print(json.dumps(report),flush=True)
                 subprocess.run([ffmpeg,'-v','error','-xerror','-i',output,'-map','0:v','-map','0:a','-f','null','-'],check=True)
             assert len(list(dest.glob('*.mkv')))==expected
-            assert long_files==int(long_run)
+            assert checked_sync and long_files==int(long_run)
             # Simulate a lost commit reply after the job moved from inbox to history.
             completed='00000000-0000-4000-8000-000000000000'
             assert transfer('commit', completed, index=0)['committed']

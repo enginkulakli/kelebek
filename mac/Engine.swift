@@ -60,6 +60,8 @@ struct Job: Codable, Identifiable {
     var browserTracks:[String]?
     var browserBytes:[Int]?
     var expectedHeight:Int?
+    var expectedWidth:Int?
+    var turkishAudio:Bool?
     var expectedDuration:Double?
     var expectsAudio:Bool?
 }
@@ -68,12 +70,12 @@ func browserTransferFolder(_ id:UUID)->URL {
 }
 private struct MediaSpan {
     var start:Double?
-    var end=0.0
+    var end = -Double.infinity
     var interrupted=false
 
     mutating func append(_ time:Double,_ duration:Double) {
         if start==nil {start=time}
-        else if time-end>0.75 {interrupted=true}
+        else if time-end>0.15 || time-end < -0.15 {interrupted=true}
         end=max(end,time+duration)
     }
 }
@@ -109,6 +111,7 @@ private func verifyMedia(_ file:URL,_ job:Job,_ control:TransferControl,
             let length=Double(parts[2]) ?? 0
             if parts[0]=="video",parts.count>=5,let h=Int(parts[4]),h>0 {
                 if selected>0 && selected != h {wrongHeight=true}
+                if let width=job.expectedWidth,width>0,Int(parts[3]) != width {wrongHeight=true}
                 video.append(time,length)
             } else if parts[0]=="audio" {
                 audio.append(time,length)
@@ -135,9 +138,10 @@ private func verifyMedia(_ file:URL,_ job:Job,_ control:TransferControl,
             throw Problem("Görüntü eksik veya oynatma listesiyle uyuşmuyor.",reason:"partial")
         }
         if let first=audio.start {
-            guard !audio.interrupted,abs(audio.end-video.end)<=0.5,abs(first-start)<=0.5,
+            guard !audio.interrupted,abs(audio.end-video.end)<=0.25,abs(first-start)<=0.25,
                   abs(audio.end-first-duration)<=0.75 else{
-                throw Problem("Ses ve görüntü zamanları uyuşmuyor.",reason:"partial")
+                let delta=String(format:"%+.3f",audio.end-video.end)
+                throw Problem("Ses ve görüntü zamanları uyuşmuyor. Ölçülen bitiş farkı \(delta) sn. İzler kesilmedi.",reason:"partial")
             }
         }
     }
@@ -159,6 +163,28 @@ func removeBrowserInputs(_ job:Job)throws {
     try fm.removeItem(at:folder)
 }
 
+// EXT-X-MEDIA can point to a separate rendition or to an in-band track.
+// Do not silently choose the first stream when the embedded tags disagree.
+private func turkishStream(_ file:URL,separate:Bool)throws -> Int {
+    guard let probe=toolPath("ffprobe") else{throw Problem("FFprobe bulunamadı.")}
+    let data=try run(probe,["-v","error","-protocol_whitelist","file","-select_streams","a",
+                            "-show_entries","stream=index:stream_tags=language","-of","json",file.path])
+    struct Response:Decodable {
+        struct Stream:Decodable {let index:Int;let tags:[String:String]?}
+        let streams:[Stream]
+    }
+    let streams=try JSONDecoder().decode(Response.self,from:data).streams
+    func language(_ item:Response.Stream)->String {
+        (item.tags?["language"] ?? "und").lowercased().components(separatedBy:"-")[0]
+    }
+    let matches=streams.filter{["tr","tur"].contains(language($0))}
+    if matches.count==1{return matches[0].index}
+    // A single untagged track in a specifically identified Turkish rendition
+    // inherits the master label. An ambiguous multiplex must not inherit it.
+    if separate,streams.count==1,["und",""].contains(language(streams[0])){return streams[0].index}
+    throw Problem("Seçilen Türkçe ses parçası doğrulanamadı.",reason:"format")
+}
+
 private func publishBrowserTransfer(_ job:Job,_ tracks:[String],_ folder:URL,_ control:TransferControl,
                                     _ progress:(Double,String)->Void)throws -> SavedFile {
     let staging=browserTransferFolder(job.id)
@@ -166,7 +192,7 @@ private func publishBrowserTransfer(_ job:Job,_ tracks:[String],_ folder:URL,_ c
         throw Problem("Safari aktarımı veya FFmpeg kullanılamıyor.")
     }
     try control.check()
-    var inputs=[String]()
+    var inputs=[String](),files=[URL]()
     for (index,ext) in tracks.enumerated(){
         let file=staging.appendingPathComponent("\(index)."+ext)
         guard let values=try? file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
@@ -174,6 +200,7 @@ private func publishBrowserTransfer(_ job:Job,_ tracks:[String],_ folder:URL,_ c
               job.browserBytes.map({$0.count==tracks.count && $0[index]==size}) ?? true else{
             throw Problem("Safari aktarım dosyası eksik veya değişmiş. Kaynağı Safari’den yeniden gönderin.",reason:"partial")
         }
+        files.append(file)
         inputs += ["-protocol_whitelist","file","-i",file.path]
     }
     try mkdir(folder)
@@ -181,12 +208,24 @@ private func publishBrowserTransfer(_ job:Job,_ tracks:[String],_ folder:URL,_ c
     let lease=try TransferLease(work)
     defer{withExtendedLifetime(lease){}}
     progress(0.8,"Safari aktarımı birleştiriliyor")
+    let separate=tracks.count==2
+    var audio=separate ? "1:a:0" : "0:a:0?"
+    var tags=[String]()
+    if job.turkishAudio==true {
+        let input=separate ? 1 : 0
+        let index=try turkishStream(files[input],separate:separate)
+        audio="\(input):\(index)"
+        tags=["-metadata:s:a:0","language=tur"]
+    }
+    // Preserve one common timeline for separate HLS tracks. Normalizing each
+    // input independently masks a delayed audio start. Never trim/pad either.
+    let clock=separate ? ["-copyts","-avoid_negative_ts","make_zero"] : []
     for ext in ["mkv","mp4"] {
         try control.check()
         let output=work.appendingPathComponent("video.kelebek."+ext), process=Process()
         process.executableURL=URL(fileURLWithPath:tool)
-        let audio=tracks.count==2 ? "1:a:0" : "0:a:0?"
-        process.arguments=["-v","error","-xerror","-nostdin","-y"]+inputs+["-map","0:v:0","-map",audio,"-c","copy",output.path]
+        let maps=["-map","0:v:0","-map",audio,"-c","copy"]
+        process.arguments=["-v","error","-xerror","-nostdin","-y"] + inputs + clock + maps + tags + [output.path]
         process.standardError=FileHandle.nullDevice
         process.standardInput=lease.file
         try control.start(process);process.waitUntilExit();try control.check()

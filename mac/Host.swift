@@ -119,6 +119,8 @@ private final class BrowserTransfers: @unchecked Sendable {
     private struct Transfer {
         let tracks:[String]
         let height:Int?
+        let width:Int?
+        let turkish:Bool
         let duration:Double?
         let expectsAudio:Bool
         var stream:SafariBlockStream?
@@ -184,13 +186,15 @@ private final class BrowserTransfers: @unchecked Sendable {
                     }
                 }
             } catch {try? fm.removeItem(at:folder);throw error}
+            let width=message["width"] as? Int
             let height=message["height"] as? Int
             let duration=message["duration"] as? Double
-            guard (0...32768).contains(height ?? 0),(duration ?? 1)>0 else{
+            guard (0...32768).contains(height ?? 0),(0...32768).contains(width ?? 0),(duration ?? 1)>0 else{
                 try? fm.removeItem(at:folder)
                 throw Problem("Akış süresi veya çözünürlüğü geçersiz.",reason:"invalid-tracks")
             }
-            var transfer=Transfer(tracks:tracks,height:height,duration:duration,
+            var transfer=Transfer(tracks:tracks,height:height,width:width,
+                                  turkish:message["turkish"] as? Bool == true,duration:duration,
                                   expectsAudio:tracks.count==2 || message["expectsAudio"] as? Bool == true)
             var reply:[String:Any]=["ok":true,"jobId":id.uuidString,"replaySafe":true]
             if message["blockStream"] as? Bool == true,let stream=try? SafariBlockStream(job:id),
@@ -251,6 +255,8 @@ private final class BrowserTransfers: @unchecked Sendable {
             let quality=transfer.height.flatMap{$0>0 ? "\($0)p" : nil} ?? "Safari HLS"
             var job=Job(id:id,url:"",format:"browser-hls",quality:quality,title:"Safari videosu")
             job.browserTracks=transfer.tracks
+            job.expectedWidth=transfer.width
+            job.turkishAudio=transfer.turkish
             job.expectedHeight=transfer.height
             job.expectedDuration=transfer.duration
             job.expectsAudio=transfer.expectsAudio
@@ -261,6 +267,8 @@ private final class BrowserTransfers: @unchecked Sendable {
             transfers.removeValue(forKey:id)
         default:throw Problem("Geçersiz Safari aktarım işlemi.")
         }
-        return ["ok":true,"jobId":id.uuidString]
+        var reply:[String:Any]=["ok":true,"jobId":id.uuidString]
+        if action=="browser-hls-chunk"{reply["index"]=message["index"]}
+        return reply
     }
 }
