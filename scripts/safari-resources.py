@@ -16,7 +16,7 @@ for name in ["background.js","block-stream.js","pair.js","browser-download.js","
 content=Path("extension/content.js").read_text().replace("chrome.","browser.")
 (res/"content.js").write_text(content)
 (res/"settings.js").write_text(Path("extension/settings.js").read_text().replace("chrome.","browser."))
-panel=Path("extension/settings.html").read_text().replace("<h2>Video filtreleri",'<h2>Kelebek ile eşleştir</h2><p>Safari uzantısı · Derleme '+build+'</p><label>Kelebek ayarlarındaki kod <input type="password" id="code"></label><button id="pair">Eşleştir</button><p role="status" id="status"></p><script src="pair.js"></script><label><input type="checkbox" id="browserHLS"> Deneysel Safari HLS indirmesi</label><script src="browser-settings.js"></script><h2>Video filtreleri')
+panel=Path("extension/settings.html").read_text().replace("<h2>Video filtreleri",'<h2>Kelebek ile eşleştir</h2><p>Safari uzantısı · Derleme '+build+'</p><label>Kelebek ayarlarındaki kod <input type="password" id="code"></label><button id="pair">Eşleştir</button><p role="status" id="status"></p><script src="pair.js"></script><label><input type="checkbox" id="browserHLS"> Deneysel Safari HLS ve MP4 indirmesi</label><script src="browser-settings.js"></script><h2>Video filtreleri')
 (res/"panel.html").write_text(panel)
 m=dict(manifest_version=2,name="Kelebek",description="Oynatılan videoyu Kelebek ile indir.",version=version,
        icons={"128":"icon.png"}, permissions=["webRequest","nativeMessaging","storage","http://*/*","https://*/*"],

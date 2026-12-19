@@ -184,7 +184,7 @@ private func verifyMedia(_ file:URL,_ job:Job,_ control:TransferControl,
     // A 1920x1080 HLS entry can contain a full-width cinema image without
     // letterbox bars. Only accept a consistent, full-width scope rendition
     // with an independent duration check. Report the decoded size as-is.
-    let scope=job.browserTracks != nil && job.expectedDuration != nil &&
+    let scope=job.format=="browser-hls" && job.browserTracks != nil && job.expectedDuration != nil &&
         job.expectedWidth==1920 && selected==1080 && width==1920 &&
         (768...960).contains(height) && height.isMultiple(of:2)
     let expectedWidth=job.expectedWidth ?? 0

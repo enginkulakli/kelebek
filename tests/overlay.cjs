@@ -82,5 +82,32 @@ for(const f of ['source','content'])vm.runInContext(fs.readFileSync('extension/'
   assert(menu.hidden && !select.hidden && !submit.hidden);
   assert.equal(select.selectedOptions[0].text,'1080p · Türkçe');
   console.log('SAFARI_404_MENU_RECOVERY_OK');
+  const direct=new Video();
+  const active=ctx.location.origin+'/current.mp4';
+  Object.assign(direct,{currentSrc:active,videoWidth:1920,videoHeight:1080,duration:120,
+    audioTracks:[{language:'tr',enabled:true}]});
+  const seen=[ctx.location.origin+'/other.mp4',active].map(url=>({url,method:'network',http:206}));
+  const messages=[];
+  ctx.chrome.runtime.sendMessage=async m=>{
+    messages.push(m);
+    return m.action==='sources'?seen:{ok:true,jobId:m.jobId};
+  };
+  Object.assign(ctx,{browser:ctx.chrome,clearTimeout,btoa,setTimeout,
+    fetch:async url=>{reads.push(url);return new Response('sample',{headers:{'Content-Type':'video/mp4','Content-Length':'6'}});}});
+  panel.hidden=true; // new shadow root starts closed
+  listeners.playing({target:direct});
+  await button.onclick({isTrusted:true});
+  assert.match(select.selectedOptions[0].text,/Safari · MP4 · 1080p · Türkçe/);
+  direct.currentSrc=seen[0].url;
+  await submit.onclick({isTrusted:true});
+  assert.match(note.textContent,/değişti/);
+  assert(!messages.some(m=>m.action==='browser-hls-begin'));
+  direct.currentSrc=active;
+  await submit.onclick({isTrusted:true});
+  assert.equal(reads.at(-1),active);
+  assert.equal(messages.at(-1).action,'browser-hls-commit');
+  assert(messages.find(m=>m.action==='browser-hls-begin').directMP4);
+  assert(!messages.some(m=>m.action==='enqueue'));
+  console.log('SAFARI_MP4_CURRENT_SRC_OK');
   console.log('Sentetik dinamik HTML5 oynatıcı, düğme, kalite seçimi ve kuyruğa gönderme geçti.');
 })().catch(e=>{console.error(e);process.exit(1)});

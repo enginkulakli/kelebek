@@ -196,6 +196,46 @@ async function transientManifest(){
   assert.equal(requests,1);
   console.log('SAFARI_RECENT_GET_404_REVALIDATED_ONCE');
 }
+async function directMP4(){
+  sandbox.AbortController=AbortController;
+  const actions=[];
+  const original=location.href+'feature.mp4?test=a%2Fb';
+  const run=()=>media.transfer(randomUUID(),{directMP4:true,video:original,width:1920,
+    height:1080,expectsAudio:true,playerDuration:90},new AbortController().signal,()=>{});
+  respond=m=>{actions.push(m.action);return ok(m);};
+  const body=new Uint8Array(65536);
+  const range=(from,to,total,etag='"v1"')=>new Response(body,{status:206,headers:{
+    'Content-Type':'video/mp4','Content-Range':'bytes '+from+'-'+to+'/'+total,'ETag':etag}});
+  for(const [why,reply] of [
+    ['http',()=>new Response('',{status:403})],
+    ['format',()=>new Response('<html>')],
+    ['range',()=>range(1,65536,65537)],
+    ['partial',()=>range(0,65535,131072,'W/"weak"')],
+    ['partial',n=>n===1?range(0,65535,131072):range(65536,131071,131072,'"changed"')],
+    ['partial',()=>range(0,65536,65537)],
+    ['range',()=>range(0,65535,9*1024**3)]
+  ]){
+    let requests=0;
+    actions.length=0;
+    sandbox.fetch=async(url,options)=>{
+      assert.equal(url,original);
+      assert.equal(options.credentials,'omit');
+      assert.equal(options.mode,'cors');
+      assert.equal(options.redirect,'error');
+      assert.deepEqual(Object.keys(options.headers),['Range']);
+      assert.equal(options.headers.Range,requests?'bytes=65536-':'bytes=0-');
+      return reply(++requests);
+    };
+    await assert.rejects(run(),{reason:why,phase:'directMP4'});
+    assert(!actions.includes('browser-hls-commit'));
+    assert.equal(actions.at(-1),'browser-hls-abort');
+    if(why==='http')assert.equal(requests,1);
+  }
+  sandbox.fetch=async()=>new Response(body,{headers:{'Content-Type':'video/mp4','Content-Length':'65536'}});
+  await run();
+  assert.equal(actions.at(-1),'browser-hls-commit');
+  console.log('SAFARI_DIRECT_MP4_INTEGRITY_OK');
+}
 async function observedTail(){
   // Reconstruct the measured count, end times and prefix delta without live URLs.
   const signal=new AbortController().signal;
@@ -217,6 +257,16 @@ async function observedTail(){
   audio=list('a',6.25,31);
   await assert.rejects(media.transfer(randomUUID(),pair,signal,()=>{}),{reason:'partial',phase:'audioPlaylist'});
   assert.equal(begins,1);
+  let diagnosis;
+  await assert.rejects(media.transfer(randomUUID(),pair,signal,()=>{},e=>diagnosis=e),{reason:'partial'});
+  assert.equal(diagnosis.videoMs,7784328);
+  assert.equal(diagnosis.audioParts,1267);
+  assert(diagnosis.audioMs>diagnosis.videoMs+30000);
+  // Different VOD segmentation with a bounded playlist discrepancy should
+  // still reach the host for actual sample validation.
+  audio='#EXTM3U\n#EXTINF:7786,\na.ts\n#EXT-X-ENDLIST';
+  await media.transfer(randomUUID(),pair,signal,()=>{});
+  assert.equal(begins,2);
   console.log('SAFARI_1267_TAIL_ONLY_OK');
 }
-diagnostics().then(lifecycle).then(lostBlockAck).then(manifests).then(transientManifest).then(observedTail).catch(error=>{console.error(error);process.exitCode=1;});
+diagnostics().then(lifecycle).then(lostBlockAck).then(manifests).then(transientManifest).then(directMP4).then(observedTail).catch(error=>{console.error(error);process.exitCode=1;});

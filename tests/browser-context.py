@@ -22,6 +22,10 @@ with tempfile.TemporaryDirectory() as directory:
     dest = root/'downloads'
     dest.mkdir()
     sync_fixture.create(root,ffmpeg)
+    # Progressive MP4 with a labelled Turkish track. The server caps each range.
+    subprocess.run([ffmpeg,'-v','error','-i',root/'sync/picture.mp4','-i',root/'sync/tur.mp4',
+                    '-map','0:v:0','-map','1:a:0','-c','copy','-metadata:s:a:0','language=tur',
+                    '-movflags','faststart',root/'direct.mp4'],check=True)
     for height, form in [(360, 'mpegts'), (240, 'fmp4')]:
         folder = root/str(height)
         folder.mkdir()
@@ -83,6 +87,28 @@ with tempfile.TemporaryDirectory() as directory:
                 self.send_header('Content-Length',str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
+                return
+            if self.path == '/refused.mp4':
+                self.send_error(403)
+                return
+            if self.path == '/direct.mp4':
+                if 'Cookie' in self.headers or 'Authorization' in self.headers:
+                    self.send_error(403)
+                    return
+                first = int(self.headers['Range'].removeprefix('bytes=').removesuffix('-'))
+                assert first == getattr(self.server,'direct_bytes',0)
+                with (root/'direct.mp4').open('rb') as data:
+                    size = (root/'direct.mp4').stat().st_size
+                    data.seek(first)
+                    body = data.read(1024*1024)
+                self.server.direct_bytes = first+len(body)
+                self.send_response(206)
+                self.send_header('Content-Type','video/mp4')
+                self.send_header('Content-Range',f'bytes {first}-{first+len(body)-1}/{size}')
+                self.send_header('ETag','"fixture-mp4"')
+                self.send_header('Content-Length',str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
                 return
             if 'Range' not in self.headers:
                 return super().do_GET()
@@ -252,11 +278,12 @@ with tempfile.TemporaryDirectory() as directory:
             state = root/'Library/Application Support/Kelebek'
             deadline = time.monotonic()+(180 if long_run else 30)
             expected=5 if any(os.environ.get(k)=='1' for k in ('KELEBEK_WEBKIT','KELEBEK_SAFARI_UI')) else 4
-            expected+=int(long_run)
+            assert server.direct_bytes==(root/'direct.mp4').stat().st_size
+            expected+=int(long_run)+1
             while time.monotonic()<deadline and len(list(dest.glob('*.mkv')))<expected:
                 time.sleep(.2)
             long_files=0
-            checked_sync=False
+            checked_sync=0
             for output in sorted(dest.glob('*.mkv')):
                 ffprobe = Path('build/root/Kelebek.app/Contents/Resources/media/ffprobe')
                 data = json.loads(subprocess.check_output([ffprobe,'-v','error','-show_streams','-show_format','-of','json',output]))
@@ -264,7 +291,7 @@ with tempfile.TemporaryDirectory() as directory:
                 assert {s['codec_type'] for s in streams}=={'audio','video'}
                 duration = float(data['format']['duration'])
                 if streams[0].get('height')==1080:
-                    checked_sync=True
+                    checked_sync+=1
                     sync_fixture.verify(root, ffmpeg, ffprobe, output, streams)
                 elif duration>10:
                     assert abs(duration-1800)<0.5
@@ -276,7 +303,7 @@ with tempfile.TemporaryDirectory() as directory:
                 print(json.dumps(report),flush=True)
                 subprocess.run([ffmpeg,'-v','error','-xerror','-i',output,'-map','0:v','-map','0:a','-f','null','-'],check=True)
             assert len(list(dest.glob('*.mkv')))==expected
-            assert checked_sync and long_files==int(long_run)
+            assert checked_sync==2 and long_files==int(long_run)
             # Simulate a lost commit reply after the job moved from inbox to history.
             completed='00000000-0000-4000-8000-000000000000'
             assert transfer('commit', completed, index=0)['committed']

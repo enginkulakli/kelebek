@@ -27,7 +27,7 @@ LABELS = dict(discovery="Kaynak keşfi", selection="Kaynak seçimi", bridge="Mas
               segment="Medya parçası", redirect="Yönlendirme", ffmpeg="FFmpeg", http="HTTP")
 ENUMS = dict(observer=["browser","browserAcquisition","nativeBridge","engine","engineTransport"],stage=STAGES, refererDecision=["ready","headerNotVisible","unsafeReferer","crossOrigin","credentialedRequest","notHLS","noMatchingFrameRequest","headersNotObserved","observationExpired","accepted","notReceived","rejected","configured","sourceMismatch","applied","existingHeader","outsideScopeOrNotConfigured"], result=RESULTS, method=METHODS, reason=REASONS,
              browser=["Safari","Chrome","Edge","Firefox","Desktop"], media=["HLS","DASH","MP4","WebM","unknown"],
-             requestStage=["entryManifest","childPlaylist","segment","qualityManifest","videoPlaylist","audioPlaylist","initSegment","mediaSegment","nativeBegin","nativeChunk","nativeCommit","nativeAbort"], requestVerb=["GET","HEAD","POST"],player=["HTML5","blob"], extractor=["Youtube","Generic","HTML5MediaEmbed","Vimeo","TikTok","Twitter","Instagram","Facebook","other"])
+             requestStage=["directMP4","entryManifest","childPlaylist","segment","qualityManifest","videoPlaylist","audioPlaylist","initSegment","mediaSegment","nativeBegin","nativeChunk","nativeCommit","nativeAbort"], requestVerb=["GET","HEAD","POST"],player=["HTML5","blob"], extractor=["Youtube","Generic","HTML5MediaEmbed","Vimeo","TikTok","Twitter","Instagram","Facebook","other"])
 RESULT_LABELS=dict(seen="gözlendi",duplicate="tekrar görüldü",excluded="elendi",selected="seçildi",sent="gönderildi",accepted="kabul edildi",start="başladı",ok="başarılı",fail="hata",paused="duraklatıldı")
 LIMIT=4000
 TTL=7*86400
@@ -50,7 +50,7 @@ def clean(event):
     if not isinstance(event,dict):return {}
     out={k:event[k] for k,allowed in ENUMS.items() if event.get(k) in allowed}
     for k in ('count','frame','parent','playerId','durationMs','afterPlayMs','http','exit','candidateIndex','height',
-              'blockIndex','segmentIndex','track'):
+              'blockIndex','segmentIndex','track','videoMs','audioMs','playerMs','videoParts','audioParts'):
         v=event.get(k)
         if type(v) is int and -1<=v<=2147483647:out[k]=v
     for k in ('source','candidate','finalSource','page','parentPage'):
@@ -156,7 +156,9 @@ def report(root,op,target,media=None):
         details=' · '+e['requestStage'] if e.get('requestStage') else ''
         if e.get('candidateIndex'):details+=f" · HLS {e['candidateIndex']}"
         if e.get('height'):details+=f" · {e['height']}p"
-        for field,label in [('track','İz'),('segmentIndex','Parça'),('blockIndex','Blok')]:
+        for field,label in [('track','İz'),('segmentIndex','Parça'),('blockIndex','Blok'),
+                            ('videoMs','Görüntü ms'),('audioMs','Ses ms'),('playerMs','Oynatıcı ms'),
+                            ('videoParts','Görüntü parça sayısı'),('audioParts','Ses parça sayısı')]:
             if field in e:details+=f" · {label} {e[field]}"
         return f"{e['time']} · {LABELS.get(e['stage'],e['stage'])} · {RESULT_LABELS[e['result']]} · kaynak {e.get('source','—')} · {e.get('reason','')} {e.get('http','')}{details}"
     errors=[describe(e) for e in rows if e['result']=='fail' or e.get('http',0)>=400]

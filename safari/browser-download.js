@@ -55,6 +55,70 @@ const browserMedia = (() => {
     }
     return response;
   }
+  // A progressive MP4 is a single resource, not an HLS playlist. Only
+  // accept browser-readable data. Never copy credentials or follow redirects.
+  // The timeout covers idle time, not the length of a large download.
+  async function mp4Response(part,signal){
+    const controller=new AbortController();
+    let timer;
+    const reset=()=>{
+      clearTimeout(timer);
+      timer=setTimeout(()=>controller.abort(),45000);
+    };
+    const stop=()=>controller.abort();
+    const close=()=>{
+      clearTimeout(timer);
+      signal.removeEventListener('abort',stop);
+      stop();
+    };
+    if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
+    signal.addEventListener('abort',stop,{once:true});
+    reset();
+    try{
+      const response=await fetch(part.url,{mode:'cors',credentials:'omit',redirect:'error',
+        referrerPolicy:'strict-origin-when-cross-origin',signal:controller.signal,
+        headers:{Range:'bytes='+part.start+'-'}});
+      if(new URL(part.url).origin!==origin && response.type!=='cors')
+        fail('Safari bu MP4 için CORS izni vermedi.','cors-not-verified');
+      if(![200,206].includes(response.status))
+        fail('MP4 isteği başarısız (HTTP '+response.status+').','http',response.status);
+      const get=name=>response.headers.get(name);
+      if(!response.body || !/^(video\/mp4|application\/octet-stream)(?:;|$)/i.test(get('Content-Type')||'') ||
+          (get('Content-Encoding') && get('Content-Encoding')!=='identity'))
+        fail('Geçerli MP4 yanıtı alınamadı.','format');
+      const length=Number(get('Content-Length'));
+      let size=length,total=length;
+      if(response.status===206){
+        const range=get('Content-Range')?.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
+        if(!range || Number(range[1])!==part.start)
+          fail('MP4 bayt aralığı doğrulanamadı.','range');
+        size=Number(range[2])-part.start+1;
+        total=Number(range[3]);
+      }else if(part.start!==0 || get('Content-Range')){
+        fail('Sunucu MP4 aralığını değiştirdi.','range');
+      }
+      if(!Number.isSafeInteger(total) || total<=0 || total>8*1024**3 ||
+         !Number.isSafeInteger(size) || size<1 || part.start+size>total ||
+         (get('Content-Length')!==null && length!==size))
+        fail('MP4 dosya boyutu veya aralığı geçersiz.','range');
+      const etag=get('ETag');
+      if(part.start && (etag!==part.etag || total!==part.total))
+        fail('MP4 aktarım sırasında değişti.','partial');
+      const next=part.start+size;
+      // A server may cap a single range. Never concatenate two different
+      // resources. Require a strong validator on every response in that case.
+      if(next<total && (!/^"[^"]+"$/.test(etag||'') || size<65536))
+        fail('Kısmi MP4 yanıtının devamı doğrulanamadı.','partial');
+      clearTimeout(timer);
+      return {response,size,total,reset,idle:()=>clearTimeout(timer),close,
+        next:next<total?{...part,start:next,total,etag}:null};
+    }catch(e){
+      close();
+      if(e.reason)throw e;
+      if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
+      fail('Safari MP4 yanıtını okuyamadı. Ağ veya CORS iznini kontrol edin.','cors-or-network');
+    }
+  }
   async function playlist(url, signal, revalidate=false) {
     const response = await request(url,signal,null,revalidate).catch(error=>{error.requestUrl=url;throw error;});
     const reader=response.body.getReader(), decoder=new TextDecoder();
@@ -182,9 +246,8 @@ const browserMedia = (() => {
        new Set(parts.map(p=>JSON.stringify(p))).size!==parts.length)fail('HLS segment listesi eksik veya tekrarlı.');
     return {parts,duration,ends,extension:init?'mp4':'ts'};
   }
-  // An anomalous final EXTINF is not evidence of extra samples. Only defer
-  // a decision when both timelines agreed up to the last segment and the
-  // player independently corroborates the video. The host checks all media.
+  // Some VODs contain a single anomalous final EXTINF. Let the host
+  // check decoded samples against the independently confirmed video.
   function isolatedAudioTail(video,audio,playerDuration){
     const n=video.ends.length;
     return n>=2 && audio.ends.length===n && audio.duration>video.duration &&
@@ -198,7 +261,9 @@ const browserMedia = (() => {
     const key='hlsFailure:'+jobId+':'+event.at+':'+(event.candidateIndex||0);
     const {at,stage,reason,requestStage,blockIndex,segmentIndex,track,candidateIndex,height,http}=event;
     const safe={at,stage,reason,requestStage,blockIndex,segmentIndex,track,candidateIndex,height,http,
-      observer:'browserAcquisition',media:'HLS',result:'fail'};
+      observer:'browserAcquisition',media:event.media==='MP4'?'MP4':'HLS',result:'fail'};
+    for(const name of ['videoMs','audioMs','playerMs','videoParts','audioParts'])
+      if(Number.isSafeInteger(event[name]))safe[name]=event[name];
     try {
       await browser.storage.local.set({[key]:{jobId,traceSession,event:safe}});
     } catch { /* Still attempt live delivery when storage is unavailable. */ }
@@ -209,15 +274,34 @@ const browserMedia = (() => {
   async function transfer(jobId, choice, signal, progress, record=()=>{}) {
     let tracks;
     try {
-      tracks=await Promise.all([choice.video,choice.audio].filter(Boolean).map((url,i)=>during(i?'audioPlaylist':'videoPlaylist',()=>plan(url,signal,choice.snapshots?.[i]))));
+      if(choice.directMP4){
+        if(!Number.isFinite(choice.playerDuration) || choice.playerDuration<=0)
+          fail('Oynatıcı video süresini doğrulamadı.','format');
+        const url=link(choice.video,location.href);
+        tracks=[{extension:'mp4',duration:choice.playerDuration,parts:[{url,start:0,mp4:true}]}];
+      }else tracks=await Promise.all([choice.video,choice.audio].filter(Boolean).map((url,i)=>during(i?'audioPlaylist':'videoPlaylist',()=>plan(url,signal,choice.snapshots?.[i]))));
       const duration=tracks[0].duration;
       if(tracks[1] && Math.abs(duration-tracks[1].duration)>0.75 &&
-         !isolatedAudioTail(tracks[0],tracks[1],choice.playerDuration))
-        await during('audioPlaylist',()=>fail('Ses ve görüntü listelerinin süreleri uyuşmuyor.','partial'));
+         !isolatedAudioTail(tracks[0],tracks[1],choice.playerDuration)){
+        // VOD renditions can have different segment boundaries. Defer small
+        // playlist-only discrepancies to full frame verification when the
+        // player independently agrees with this particular video rendition.
+        const delta=tracks[1].duration-duration;
+        if(!Number.isFinite(choice.playerDuration) || Math.abs(choice.playerDuration-duration)>0.5 ||
+           Math.abs(delta)>Math.min(30,duration*0.02))
+          await during('audioPlaylist',()=>fail('Ses ve görüntü listeleri arasında '+Math.abs(delta).toFixed(2)+' sn fark var. Eşleşme doğrulanamadı.','partial'));
+      }
       if(choice.playerDuration && Math.abs(duration-choice.playerDuration)>Math.max(1,Math.min(3,duration*0.002)))
         fail('Kaynak süresi oynatılan videoyla uyuşmuyor. Lütfen oynatıcıyı kontrol edin.','format');
     } catch(error){
-      error.phase ||= 'videoPlaylist';
+      error.phase ||= choice.directMP4?'directMP4':'videoPlaylist';
+      if(tracks?.length===2){
+        error.videoMs=Math.round(tracks[0].duration*1000);
+        error.audioMs=Math.round(tracks[1].duration*1000);
+        if(Number.isFinite(choice.playerDuration))error.playerMs=Math.round(choice.playerDuration*1000);
+        error.videoParts=tracks[0].ends.length;
+        error.audioParts=tracks[1].ends.length;
+      }
       if(!signal.aborted)record(error);
       throw error;
     }
@@ -235,16 +319,18 @@ const browserMedia = (() => {
     if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
     try {
       await relay('begin',{tracks:tracks.map(t=>t.extension),duration:tracks[0].duration,height:choice.height||0,
+        directMP4:choice.directMP4===true,
         width:choice.width||0,turkish:choice.turkish===true,
         expectsAudio:!!choice.expectsAudio || tracks.length===2});
       for(const [track,{parts,extension}] of tracks.entries()){
         for(const [partIndex,part] of parts.entries()){
           if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
-          const phase=partIndex===0 && extension==='mp4'?'initSegment':'mediaSegment';
-          const response=await during(phase,()=>request(part.url,signal,part.range)).catch(error=>{
+          const phase=part.mp4?'directMP4':partIndex===0 && extension==='mp4'?'initSegment':'mediaSegment';
+          const result=await during(phase,()=>part.mp4?mp4Response(part,signal):request(part.url,signal,part.range)).catch(error=>{
             throw Object.assign(error,{requestUrl:part.url,track,segmentIndex:partIndex});
           });
-          const reader=response.body.getReader();
+          const file=part.mp4?result:null;
+          const reader=(file?file.response:result).body.getReader();
           // HTTP readers can yield very small slices. Pack them into bounded
           // blocks, keeping a single unacknowledged block and never crossing parts.
           let size=0,used=0;
@@ -255,12 +341,17 @@ const browserMedia = (() => {
             catch(error){throw Object.assign(error,{track,segmentIndex:partIndex,blockIndex:index});}
             index++;
             size+=used;bytes+=used;used=0;
-            progress(complete,total,bytes);
+            if(file)progress(bytes,file.total,bytes);
+            else progress(complete,total,bytes);
           }
           try {
             while(true){
+              file?.reset();
               const {done,value}=await during(phase,()=>reader.read());
+              file?.idle();
               if(done)break;
+              if(file && size+used+value.length>file.size)
+                throw Object.assign(Error('MP4 yanıtı beklenen boyutu aştı.'),{phase,reason:'partial'});
               for(let offset=0;offset<value.length;){
                 const take=Math.min(value.length-offset,block.length-used);
                 block.set(value.subarray(offset,offset+take),used);
@@ -269,8 +360,14 @@ const browserMedia = (() => {
               }
             }
             if(used)await flush();
-          }finally{await reader.cancel().catch(()=>{});}
-          const length=part.range?part.range.end-part.range.start+1:Number(response.headers.get('Content-Length'));
+          }finally{file?.close();await reader.cancel().catch(()=>{});}
+          if(file){
+            if(size!==file.size || bytes!==part.start+size)
+              throw Object.assign(Error('Eksik MP4 yanıtı alındı.'),{phase,reason:'partial'});
+            if(file.next)parts.push(file.next);
+            continue;
+          }
+          const length=part.range?part.range.end-part.range.start+1:Number(result.headers.get('Content-Length'));
           if(!size || (length>0 && length!==size))throw Object.assign(Error('Eksik medya segmenti alındı.'),{phase,reason:'partial'});
           progress(++complete,total,bytes);
         }

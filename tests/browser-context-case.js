@@ -49,6 +49,16 @@
     assert.equal(failure?.phase,phase);
     assert.equal(failure?.http,http);
   }
+  const direct={directMP4:true,width:1920,height:1080,turkish:true,expectsAudio:true,playerDuration:12};
+  await expectFailure(()=>media.transfer('00000000-0000-4000-8000-000000000010',
+    {...direct,video:base+'refused.mp4'},signal,()=>{}),'directMP4',403);
+  let received=0;
+  await media.transfer('00000000-0000-4000-8000-000000000011',
+    {...direct,video:base+'direct.mp4'},signal,(done,total,bytes)=>{
+      assert(done===bytes && done>received && done<=total);
+      received=done;
+    });
+  assert(received>1024*1024);
   await expectFailure(()=>media.formats(location.origin+'/missing.m3u8',signal),'qualityManifest',404);
   await expectFailure(()=>media.transfer('00000000-0000-4000-8000-000000000004',
     {video:location.origin+'/missing.m3u8'},signal,()=>{}),'videoPlaylist',404);

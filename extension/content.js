@@ -91,20 +91,21 @@
       note.textContent+=' · '+[browser,player,stage,new Set(detected.map(x=>x.url)).size+' kaynak',kinds.join(', ') || 'biçim bilinmiyor'].join(' · ');
     }
     function recordFailure(error,attempt){
-      const phase=error.phase || 'mediaSegment';
-      const reason=error.reason || (phase.startsWith('native')?'connection':phase.endsWith('Segment')?'network':'format');
+      const phase=error.phase || (attempt.directMP4?'directMP4':'mediaSegment');
+      const reason=error.reason || (phase.startsWith('native')?'connection':phase.endsWith('Segment') || phase==='directMP4'?'network':'format');
       if(attempt.session){
-        const {blockIndex,segmentIndex,track}=error;
-        const event={stage:phase.startsWith('native')?'bridge':phase.endsWith('Segment')?'segment':'manifest',
-          result:'fail',playerId,at:Date.now()/1000,observer:'browserAcquisition',media:'HLS',
+        const {blockIndex,segmentIndex,track,videoMs,audioMs,playerMs,videoParts,audioParts}=error;
+        const event={stage:phase==='directMP4'?'http':phase.startsWith('native')?'bridge':phase.endsWith('Segment')?'segment':'manifest',
+          result:'fail',playerId,at:Date.now()/1000,observer:'browserAcquisition',media:attempt.directMP4?'MP4':'HLS',
           candidateUrl:attempt.url,url:error.requestUrl || (phase==='qualityManifest'?attempt.url:undefined),
-          requestStage:phase,reason,...attempt.fields,http:error.http,blockIndex,segmentIndex,track};
+          requestStage:phase,reason,...attempt.fields,http:error.http,blockIndex,segmentIndex,track,
+          videoMs,audioMs,playerMs,videoParts,audioParts};
         void browserMedia.reportFailure(attempt.id,attempt.session,event,attempt.events).catch(()=>{});
       }
     }
     function browserFailure(error){
       const phase=error.phase || 'mediaSegment';
-      const labels={qualityManifest:'Kalite listesi açılamadı',videoPlaylist:'Video alt listesi açılamadı',
+      const labels={directMP4:'Safari MP4 aktarımı tamamlanamadı',qualityManifest:'Kalite listesi açılamadı',videoPlaylist:'Video alt listesi açılamadı',
         audioPlaylist:'Ses alt listesi açılamadı',initSegment:'Başlangıç segmenti alınamadı',
         mediaSegment:'Medya segmenti alınamadı',nativeBegin:'Kelebek aktarımı başlatılamadı',
         nativeChunk:'Veri Kelebek’e aktarılamadı',nativeCommit:'Kuyruk onayı alınamadı'};
@@ -163,6 +164,21 @@
           }
         }
         if(prefs.browserHLS && typeof browserMedia!=='undefined'){
+          // Only the current HTML5 resource can take this path. Do not
+          // select another recent MP4 from the same iframe (e.g. a trailer).
+          const observed=sources.find(item=>item.url===src && item.method==='network' &&
+            item.http===206 && mediaKind(item.url,item.type)==='MP4');
+          if(observed && video.currentSrc===src && !isYouTubeUrl(page) && video.videoWidth>0 && video.videoHeight>0 &&
+             Number.isFinite(video.duration) && video.duration>0){
+            target=src;title='Safari videosu';browserCandidate=undefined;
+            const turkish=Array.from(video.audioTracks||[]).some(t=>t.enabled && /^(tr|tur)(-|$)/i.test(t.language||''));
+            browserChoices=[{directMP4:true,video:src,width:video.videoWidth,height:video.videoHeight,turkish}];
+            select.replaceChildren(new Option('Safari · MP4 · '+video.videoHeight+'p'+(turkish?' · Türkçe':''),'0'),
+              new Option('Masaüstü · MP4','best'));
+            note.textContent='Yalnızca izinli içerikler · Safari aktarımı sırasında sekmeyi açık tutun.';
+            select.hidden=send.hidden=false;
+            return;
+          }
           const urls=[...candidates].filter(url=>browserMedia.sameOrigin(url) &&
             (mediaKind(url)==='HLS' || sources.some(x=>x.url===url && mediaKind(url,x.type)==='HLS')));
           if(urls.length && !isYouTubeUrl(page) && (!parseHttpUrl(src) || urls.includes(src))){
@@ -275,7 +291,12 @@
     send.onclick=async e=>{
       if (!e.isTrusted || !target || send.disabled || blocked()) return;
       send.disabled=true;stage='Kuyruğa kabul';
-      if(browserChoices){
+      if(browserChoices?.[0]?.directMP4 && video.currentSrc!==target){
+        send.disabled=false;
+        failure('Oynatılan video değişti. Listeyi yeniden açın.','format');
+        return;
+      }
+      if(browserChoices && select.value!=='best'){
         const controller=new AbortController();browserTransfer=controller;
         sourceMenu.disabled=select.disabled=true;
         const selected=browserChoices[Number(select.value)];
@@ -285,14 +306,16 @@
         if(jobId)op=operationId();
         jobId=op;
         if(report)report.hidden=true;
-        const attempt={id:op,session:traceSession,url:target,events:batch(),
+        const attempt={id:op,session:traceSession,url:target,events:batch(),directMP4:choice.directMP4,
           fields:{candidateIndex:browserCandidate,height:choice?.height}};
         const current=sequence;
         const record=error=>recordFailure(error,attempt);
         try {
           await browserMedia.transfer(attempt.id,choice,controller.signal,(done,total,bytes)=>{
             if(current!==sequence)return;
-            note.textContent=`Safari aktarımı: ${done}/${total} segment · ${(bytes/1048576).toFixed(1)} MB`;
+            note.textContent=choice.directMP4?
+              `Safari MP4 · %${Math.floor(100*done/total)} · ${(bytes/1048576).toFixed(1)} MB`:
+              `Safari aktarımı: ${done}/${total} segment · ${(bytes/1048576).toFixed(1)} MB`;
           },record);
           if(current!==sequence)return;
           note.textContent='Safari aktarımı tamamlandı. Dosya Kelebek kuyruğunda hazırlanıyor.';

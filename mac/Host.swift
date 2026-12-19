@@ -123,6 +123,7 @@ private final class BrowserTransfers: @unchecked Sendable {
         let turkish:Bool
         let duration:Double?
         let expectsAudio:Bool
+        let directMP4:Bool
         var stream:SafariBlockStream?
         var lastDigest:SHA256.Digest?
         var next=0, lastTrack=0
@@ -193,9 +194,14 @@ private final class BrowserTransfers: @unchecked Sendable {
                 try? fm.removeItem(at:folder)
                 throw Problem("Akış süresi veya çözünürlüğü geçersiz.",reason:"invalid-tracks")
             }
+            let directMP4=message["directMP4"] as? Bool == true
+            if directMP4 && (tracks != ["mp4"] || duration == nil || (width ?? 0)<1 || (height ?? 0)<1) {
+                try? fm.removeItem(at:folder)
+                throw Problem("Safari MP4 bilgileri eksik.",reason:"invalid-tracks")
+            }
             var transfer=Transfer(tracks:tracks,height:height,width:width,
                                   turkish:message["turkish"] as? Bool == true,duration:duration,
-                                  expectsAudio:tracks.count==2 || message["expectsAudio"] as? Bool == true)
+                                  expectsAudio:tracks.count==2 || message["expectsAudio"] as? Bool == true,directMP4:directMP4)
             var reply:[String:Any]=["ok":true,"jobId":id.uuidString,"replaySafe":true]
             if message["blockStream"] as? Bool == true,let stream=try? SafariBlockStream(job:id),
                let descriptor=stream.start() {
@@ -253,7 +259,7 @@ private final class BrowserTransfers: @unchecked Sendable {
                 throw Problem("Safari aktarımı eksik.",reason:"incomplete")
             }
             let quality=transfer.height.flatMap{$0>0 ? "\($0)p" : nil} ?? "Safari HLS"
-            var job=Job(id:id,url:"",format:"browser-hls",quality:quality,title:"Safari videosu")
+            var job=Job(id:id,url:"",format:transfer.directMP4 ? "browser-mp4":"browser-hls",quality:quality,title:"Safari videosu")
             job.browserTracks=transfer.tracks
             job.expectedWidth=transfer.width
             job.turkishAudio=transfer.turkish
