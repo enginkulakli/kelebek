@@ -12,6 +12,7 @@ let fm = FileManager.default
 let resources = Bundle.main.resourceURL!
 let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Kelebek")
 let inbox = support.appendingPathComponent("Gelen")
+let packageBuild = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "?"
 let packageVersion = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "Geliştirme"
 func logFailure(_ component:String,_ error:Error) {
     let e=error as NSError
@@ -314,16 +315,25 @@ func checked(_ s:String) throws -> URL {
     return u
 }
 func mkdir(_ u:URL) throws {try fm.createDirectory(at:u,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])}
+func mediaHTTPFailure(_ code:Int)->Problem? {
+    switch code {
+    case 401:return Problem("Medya sunucusu bu istek için kimlik doğrulaması istiyor (HTTP 401).", reason:"http401")
+    case 403:return Problem("Sunucu erişimi reddetti (HTTP 403).",reason:"http403")
+    case 404:return Problem("Medya sunucusu kaynağı bulamadı (HTTP 404).", reason:"http404")
+    case 410:return Problem("Kaynak artık sunulmuyor (HTTP 410).", reason:"http410")
+    default:return nil
+    }
+}
 func extractorFailure(_ detail:String)->Problem {
     logDetail("yt-dlp",detail)
     let s=detail.lowercased()
     if s.contains("drm protected") || s.contains("drm-protected"){return Problem("Video DRM ile korunuyor.", reason:"drm")}
     if s.contains("not a bot") || s.contains("not a robot"){return Problem("YouTube otomatik erişim doğrulaması istiyor.")}
     if s.contains("failed to load python") || s.contains("library load disallowed"){return Problem("macOS paket içindeki Python motorunu yükleyemedi. Ayrıntılar kelebek.log dosyasında.")}
-    if s.contains("http error 401") || s.contains("401: unauthorized"){return Problem("Medya sunucusu bu istek için kimlik doğrulaması istiyor (HTTP 401).", reason:"http401")}
-    if s.contains("http error 404") || s.contains("404: not found"){return Problem("Medya sunucusu kaynağı bulamadı (HTTP 404).", reason:"http404")}
-    if s.contains("410: gone") || s.contains("http error 410"){return Problem("Kaynak artık sunulmuyor (HTTP 410).", reason:"http410")}
-    if s.contains("http error 403") || s.contains("403: forbidden"){return Problem("Sunucu erişimi reddetti (HTTP 403).",reason:"http403")}
+    for (code,status) in [(401,"unauthorized"),(404,"not found"),(410,"gone"),(403,"forbidden")] {
+        if (s.contains("http error "+String(code)) || s.contains(String(code)+": "+status)),
+           let problem=mediaHTTPFailure(code){return problem}
+    }
     if s.contains("sign in") || s.contains("login") || s.contains("cookies") || s.contains("private video"){return Problem("Site erişimi reddetti veya oturum istiyor. Kelebek tarayıcı çerezlerini otomatik kullanmaz.")}
     if s.contains("javascript runtime") || s.contains("challenge solving"){return Problem("YouTube çözümlemesi için JavaScript doğrulaması tamamlanamadı.")}
     if s.contains("timed out") || s.contains("network") || s.contains("connection") || s.contains("resolve host"){return Problem("Ağ bağlantısı kurulamadı veya süre doldu.", reason:"network")}
@@ -668,10 +678,12 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
             Thread.sleep(forTimeInterval:0.12)
         }
         p.waitUntilExit();try control.check()
-        if let trace=trace,let headers=try? String(contentsOf:headFile,encoding:.isoLatin1){
+        var lastHTTP:Int?
+        if let headers=try? String(contentsOf:headFile,encoding:.isoLatin1){
             for line in headers.components(separatedBy:.newlines) where line.hasPrefix("HTTP/"){
                 if let code=line.split(separator:" ").dropFirst().first.flatMap({Int($0)}){
-                    trace.add((300..<400).contains(code) ? "redirect":"http",code>=400 ? "fail":"seen",["http":code])
+                    lastHTTP=code
+                    trace?.add((300..<400).contains(code) ? "redirect":"http",code>=400 ? "fail":"seen",["http":code])
                 }
             }
         }
@@ -680,6 +692,9 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
         if existing>0 && [22,33,36].contains(p.terminationStatus){throw Problem("Kaynak devam isteğini reddetti. Kısmi dosya korundu. Yeniden Başlat seçeneğini kullanın.")}
         guard p.terminationStatus==0,!mime.contains("text/"),!mime.contains("json"),(try? tmp.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0 > 0 else{
             if !fm.fileExists(atPath:tmp.path){try? cleanWork(work)}
+            // Some curl versions return a transport code after receiving
+            // error headers. Report the final response, even without tracing.
+            if let code=lastHTTP,let problem=mediaHTTPFailure(code){throw problem}
             switch p.terminationStatus {
             case 5,6,7,18,28,52,55,56: throw Problem("Ağ aktarımı kesildi veya bağlantı kurulamadı.")
             case 22: throw Problem("Sunucu medya isteğini reddetti. Güncel bağlantıyı kontrol edin.")

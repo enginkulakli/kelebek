@@ -156,6 +156,46 @@ async function manifests(){
   await media.transfer(randomUUID(),{video:url},signal,()=>{});
   console.log('SAFARI_TRACK_AND_DISCONTINUITY_OK');
 }
+async function transientManifest(){
+  const ctrl=new AbortController();
+  const urls=['audio','video','master'].map(x=>location.href+x+'.m3u8?sig=a%2Fb');
+  const recent=urls.map((url,i)=>({url,method:'network',http:200,at:Date.now()/1000-i-2}));
+  const calls=[];
+  const lists=['#EXTM3U\n#EXTINF:1,\na.ts\n#EXT-X-ENDLIST',
+    '#EXTM3U\n#EXTINF:1,\nv.ts\n#EXT-X-ENDLIST',
+    '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="g",LANGUAGE="tr",URI="'+urls[0]+'"\n'+
+    '#EXT-X-STREAM-INF:RESOLUTION=1920x1080,AUDIO="g"\n'+urls[1]];
+  sandbox.fetch=async (url,options)=>{
+    calls.push(url);
+    assert.equal(options.credentials,'omit');
+    assert.equal(options.redirect,'error');
+    assert.equal(options.mode,'cors');
+    assert(urls.includes(url));
+    return options.cache==='no-cache'?new Response(lists[urls.indexOf(url)]):new Response('',{status:404});
+  };
+  const result=await media.discover(urls,null,ctrl.signal,recent);
+  assert.deepEqual(calls,[...urls,...urls.slice().reverse()]);
+  assert.equal(result.length,1);
+  const [choice]=result[0].choices;
+  assert.equal(choice.audio,urls[0]);
+  assert.equal(choice.video,urls[1]);
+  assert(choice.turkish && choice.height===1080 && choice.snapshots.every(Boolean));
+  for(const [status,observation,expected] of [
+    [404,recent[0],2],[404,{...recent[0],at:Date.now()/1000-60},1],
+    [404,{...recent[0],url:urls[0]+'2'},1],[404,{...recent[0],method:'timing'},1],
+    [401,recent[0],1],[403,recent[0],1],[410,recent[0],1]]){
+    let count=0;
+    sandbox.fetch=async()=>{count++;return new Response('',{status});};
+    const [entry]=await media.discover([urls[0]],null,ctrl.signal,[observation]);
+    assert.equal(entry.error.http,status);
+    assert.equal(count,expected);
+  }
+  let requests=0;
+  sandbox.fetch=async()=>{requests++;ctrl.abort();return new Response('',{status:404});};
+  await media.discover([urls[0]],null,ctrl.signal,recent);
+  assert.equal(requests,1);
+  console.log('SAFARI_RECENT_GET_404_REVALIDATED_ONCE');
+}
 async function observedTail(){
   // Reconstruct the measured count, end times and prefix delta without live URLs.
   const signal=new AbortController().signal;
@@ -179,4 +219,4 @@ async function observedTail(){
   assert.equal(begins,1);
   console.log('SAFARI_1267_TAIL_ONLY_OK');
 }
-diagnostics().then(lifecycle).then(lostBlockAck).then(manifests).then(observedTail).catch(error=>{console.error(error);process.exitCode=1;});
+diagnostics().then(lifecycle).then(lostBlockAck).then(manifests).then(transientManifest).then(observedTail).catch(error=>{console.error(error);process.exitCode=1;});

@@ -168,7 +168,7 @@
           if(urls.length && !isYouTubeUrl(page) && (!parseHttpUrl(src) || urls.includes(src))){
             const controller=new AbortController();browserTransfer=controller;
             note.textContent='Safari HLS listeleri eşleştiriliyor…';
-            const entries=await browserMedia.discover(urls.slice(0,8),urls.includes(src)?src:null,controller.signal);
+            const entries=await browserMedia.discover(urls.slice(0,8),urls.includes(src)?src:null,controller.signal,sources);
             if(current!==sequence || controller.signal.aborted)return;
             function pick(entry){
               target=null;browserChoices=null;select.hidden=send.hidden=true;
@@ -185,6 +185,14 @@
               select.replaceChildren(...choices.map((choice,i)=>new Option((choice.height?choice.height+'p':'Özgün kalite')+(choice.turkish?' · Türkçe':''),String(i))));
               note.textContent='Deneysel Safari indirmesi · Yalnızca indirme izni olan içerikler';
               select.hidden=send.hidden=false;
+            }
+            if(entries.length && entries.every(entry=>entry.error?.http===404)){
+              for(const entry of entries){
+                recordFailure(entry.error,{id:op,session:traceSession,url:entry.url,
+                  fields:{candidateIndex:entry.index+1},events:batch()});
+              }
+              failure('Kalite listesi bulunamadı (HTTP 404). Sayfayı yenileyip videoyu oynatın ve tekrar deneyin.','http404',false);
+              return;
             }
             if(entries.length===1){pick(entries[0]);return;}
             const options=entries.map((entry,i)=>{

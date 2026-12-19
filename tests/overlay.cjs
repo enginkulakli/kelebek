@@ -1,5 +1,5 @@
 const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
-let accepted=false, tick, playlist=false, chosen; const menu={replaceChildren(...items){chosen=items}}; const close={};
+let changePrefs, accepted=false, tick, playlist=false, chosen; const menu={replaceChildren(...items){chosen=items}}; const close={};
 const listeners={}, replies=[], button={}, submit={}, panel={hidden:true}, note={};
 const select={replaceChildren(...items){this.value=items[0].id;this.selectedOptions=[{text:items[0].label}]}};
 const parent={append(root){root.parentNode=this;this.root=root}};
@@ -10,7 +10,7 @@ class Video {
   addEventListener(name,fn){(this.handlers??={})[name]=fn} closest(){return null} getBoundingClientRect(){return {width:640,height:360,bottom:380,top:20,right:700}}
 }
 const ctx=vm.createContext({crypto:require('node:crypto').webcrypto,setTimeout(){},URL,Map,WeakSet,Date,HTMLVideoElement:Video,document:doc,location:{href:'https://site.test/a'},innerWidth:900,innerHeight:600,addEventListener(){},setInterval(fn){tick=fn},Option:class{constructor(label,id){Object.assign(this,{label,id})}},chrome:{
-  storage:{local:{get:async p=>p},onChanged:{addListener(){}}},
+  storage:{local:{get:async p=>p},onChanged:{addListener(fn){changePrefs=fn}}},
   runtime:{async sendMessage(m){replies.push(m);if(playlist && m.action==='probe' && m.url===ctx.location.href)return {sources:['https://authorized.test/feature.mp4']};return m.action==='sources'?[]:m.action==='probe'?{title:'Deneme',formats:[{id:'best',label:'Özgün · MP4'}]}:{ok:true,jobId:accepted?m.jobId:undefined}}}
 }});
 for(const f of ['source','content'])vm.runInContext(fs.readFileSync('extension/'+f+'.js','utf8'),ctx);
@@ -55,5 +55,32 @@ for(const f of ['source','content'])vm.runInContext(fs.readFileSync('extension/'
   assert.match(note.textContent,/3 × HLS · HTTP 404/);assert.match(note.textContent,/1 × Sayfa · çıkarıcı desteklemiyor/);
   await button.onclick({isTrusted:true});valid=true;await button.onclick({isTrusted:true});
   await submit.onclick({isTrusted:true});assert.equal(replies.at(-1).url,urls[1]);
+  // Safari should not display three dead choices after revalidation.
+  ctx.location=new URL('https://fixture.test/frame');tick();
+  const player=new Video();player.currentSrc='blob:fixture';listeners.playing({target:player});
+  changePrefs({browserHLS:{newValue:true}});
+  let recovered=false;
+  const reads=[];
+  Object.assign(ctx,{AbortController,TextDecoder,setTimeout:fn=>setTimeout(fn,0),
+    fetch:async (url,options)=>{
+      reads.push(url);
+      if(!recovered || options.cache!=='no-cache')return new Response('',{status:404});
+      if(url===urls[2])return new Response('#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="tr",LANGUAGE="tr",URI="'+urls[0]+'"\n#EXT-X-STREAM-INF:RESOLUTION=1920x1080,AUDIO="tr"\n'+urls[1]);
+      return new Response('#EXTM3U\n#EXTINF:1,\nsample.ts\n#EXT-X-ENDLIST');
+    }});
+  vm.runInContext(fs.readFileSync('safari/browser-download.js','utf8'),ctx);
+  ctx.chrome.runtime.sendMessage=async m=>m.action==='sources'?
+    urls.map(url=>({url,at:Date.now()/1000,method:'network',http:200})):{};
+  await button.onclick({isTrusted:true});
+  assert.equal(reads.length,6);
+  assert.match(note.textContent,/HTTP 404/);
+  assert(menu.hidden && select.hidden && submit.hidden);
+  await button.onclick({isTrusted:true});
+  recovered=true;
+  await button.onclick({isTrusted:true});
+  assert.equal(reads.length,12);
+  assert(menu.hidden && !select.hidden && !submit.hidden);
+  assert.equal(select.selectedOptions[0].text,'1080p · Türkçe');
+  console.log('SAFARI_404_MENU_RECOVERY_OK');
   console.log('Sentetik dinamik HTML5 oynatıcı, düğme, kalite seçimi ve kuyruğa gönderme geçti.');
 })().catch(e=>{console.error(e);process.exit(1)});

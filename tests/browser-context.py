@@ -71,6 +71,19 @@ with tempfile.TemporaryDirectory() as directory:
             super().end_headers()
 
         def do_GET(self):
+            if self.path == '/sync/observed.m3u8?fixture=a%2Fb':
+                # The player reads 200, the menu gets a cacheable 404, then
+                # revalidation of exactly the same URL recovers the master.
+                self.server.reads = getattr(self.server, 'reads', 0) + 1
+                missing = self.server.reads == 2
+                data = b'' if missing else (root/'sync/master.m3u8').read_bytes()
+                self.send_response(404 if missing else 200)
+                self.send_header('Content-Type','application/vnd.apple.mpegurl')
+                self.send_header('Cache-Control','max-age=60' if missing else 'no-store')
+                self.send_header('Content-Length',str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if 'Range' not in self.headers:
                 return super().do_GET()
             target = Path(self.translate_path(self.path))
@@ -235,6 +248,7 @@ with tempfile.TemporaryDirectory() as directory:
                     browser.close()
             else:
                 subprocess.run([*js,'tests/browser-context.cjs',origin],timeout=420 if long_run else 90,check=True)
+            assert server.reads == 3, 'Expected player GET, 404 and one revalidation'
             state = root/'Library/Application Support/Kelebek'
             deadline = time.monotonic()+(180 if long_run else 30)
             expected=5 if any(os.environ.get(k)=='1' for k in ('KELEBEK_WEBKIT','KELEBEK_SAFARI_UI')) else 4

@@ -12,6 +12,12 @@ import AppKit
         func job(_ endpoint:String)->Job{Job(url:base+"/"+endpoint+".mp4",format:"best",quality:"MP4",title:endpoint)}
         func current(_ j:Job)->Job{store.jobs.first{$0.id==j.id}!}
         func partial(_ j:Job)->Int{(try? workDirectory(j,dest).appendingPathComponent("veri").resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0}
+        for code in ["403","404"] {
+            do {
+                _=try download(job(code),folder:dest){_,_ in}
+                throw Problem("HTTP reddi yayımlandı.")
+            } catch let problem as Problem where problem.reason=="http"+code && problem.message.contains("HTTP "+code) {}
+        }
         let a=job("range"),b=job("queue")
         store.add(a);store.add(b)
         try wait{partial(a)>32768}

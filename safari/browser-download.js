@@ -16,12 +16,13 @@ const browserMedia = (() => {
       fail('Medya isteği güvenli bağlantıdan HTTP’ye geçemez.','unsupported');
     return url.href;
   }
-  async function request(url, signal, range) {
+  async function request(url, signal, range, revalidate=false) {
     const crossOrigin=new URL(url).origin!==origin;
     const deadline=globalThis.AbortSignal?.timeout?.(45000);
     const stop=deadline && AbortSignal.any ? AbortSignal.any([signal,deadline]) : signal;
     const options={signal:stop,mode:'cors',credentials:'omit',redirect:'error',referrerPolicy:'strict-origin-when-cross-origin',
       headers:range ? {Range:`bytes=${range.start}-${range.end}`} : undefined};
+    if(revalidate)options.cache='no-cache';
     const fetchMedia=async()=>{
       let response;
       try{response=await fetch(url,options);}
@@ -37,7 +38,7 @@ const browserMedia = (() => {
       return response;
     };
     let response=await fetchMedia();
-    if([408,502,503,504].includes(response.status)){
+    if(!revalidate && [408,502,503,504].includes(response.status)){
       await response.body?.cancel();
       await new Promise(resolve=>setTimeout(resolve,300));
       response=await fetchMedia();
@@ -54,8 +55,8 @@ const browserMedia = (() => {
     }
     return response;
   }
-  async function playlist(url, signal) {
-    const response = await request(url,signal).catch(error=>{error.requestUrl=url;throw error;});
+  async function playlist(url, signal, revalidate=false) {
+    const response = await request(url,signal,null,revalidate).catch(error=>{error.requestUrl=url;throw error;});
     const reader=response.body.getReader(), decoder=new TextDecoder();
     let size=0, text='';
     try {
@@ -76,8 +77,8 @@ const browserMedia = (() => {
   const attrs = line => Object.fromEntries([...line.matchAll(/([A-Z0-9-]+)=("[^"]*"|[^,]+)/g)]
     .map(([,key,val])=>[key,val.replace(/^"|"$/g,'')]));
   const isTurkish=track=>/^(tr|tur)(-|$)/i.test(track?.LANGUAGE||'');
-  async function formats(raw, signal) {
-    const url=link(raw,location.href,true), lines=await playlist(url,signal), choices=[];
+  async function formats(raw, signal, revalidate=false) {
+    const url=link(raw,location.href,true), lines=await playlist(url,signal,revalidate), choices=[];
     const children=new Set();
     const groups=lines.filter(x=>x.startsWith('#EXT-X-MEDIA:')).map(attrs).filter(x=>x.TYPE==='AUDIO');
     for(const group of groups)if(group.URI)children.add(link(group.URI,url));
@@ -108,11 +109,30 @@ const browserMedia = (() => {
       snapshot:lines.includes('#EXT-X-ENDLIST') && !unique.length ? {lines,at:Date.now()} : undefined};
   }
 
-  async function discover(urls,explicit,signal){
-    const entries=await Promise.all(urls.map(async(url,index)=>{
-      try{return {url,index,...await during('qualityManifest',()=>formats(url,signal))};}
+  async function discover(urls,explicit,signal,observations=[]){
+    async function read(url,index,revalidate=false){
+      try{return {url,index,...await during('qualityManifest',()=>formats(url,signal,revalidate))};}
       catch(error){return {url,index,error};}
-    }));
+    }
+    const entries=await Promise.all(urls.map((url,index)=>read(url,index)));
+    // A successful player GET followed by a 404 can be transient. Revalidate
+    // only that exact same-frame URL, once, in playback order. Do not replay
+    // credentials, change signed queries or retry denied requests or segments.
+    const recent=new Map();
+    for(const item of observations){
+      const age=Date.now()/1000-item.at;
+      if(item.method==='network' && item.http===200 && age>=0 && age<30)
+        recent.set(item.url,item.at);
+    }
+    const missed=entries.filter(e=>e.error?.http===404 && recent.has(e.url))
+      .sort((a,b)=>recent.get(a.url)-recent.get(b.url));
+    if(missed.length){
+      await new Promise(resolve=>setTimeout(resolve,400));
+      for(const {url,index} of missed){
+        if(signal.aborted || Date.now()/1000-recent.get(url)>=30)break;
+        entries[index]=await read(url,index,true);
+      }
+    }
     // Reuse only the immutable VOD read in this discovery, keyed by its full URL.
     const observed=new Map(entries.filter(e=>e.snapshot).map(e=>[e.url,e.snapshot]));
     for(const entry of entries)for(const choice of entry.choices||[])
@@ -175,7 +195,7 @@ const browserMedia = (() => {
   // Never persist the live trace batch, which can contain signed media URLs.
   async function reportFailure(jobId,traceSession,event,events) {
     if(!traceSession)return;
-    const key='hlsFailure:'+jobId+':'+event.at;
+    const key='hlsFailure:'+jobId+':'+event.at+':'+(event.candidateIndex||0);
     const {at,stage,reason,requestStage,blockIndex,segmentIndex,track,candidateIndex,height,http}=event;
     const safe={at,stage,reason,requestStage,blockIndex,segmentIndex,track,candidateIndex,height,http,
       observer:'browserAcquisition',media:'HLS',result:'fail'};

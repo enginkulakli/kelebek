@@ -29,7 +29,14 @@
   assert.equal(separate[0].height,320);
   assert(separate[0].audio);
   await media.transfer('00000000-0000-4000-8000-000000000003',separate[0],signal,()=>{});
-  const [turkish]=await media.formats(base+'sync/master.m3u8',signal);
+  const observed=base+'sync/observed.m3u8?fixture=a%2Fb';
+  const player=await fetch(observed,{credentials:'omit'});
+  assert.equal(player.status,200);
+  await player.text();
+  const [entry]=await media.discover([observed],null,signal,
+    [{method:'network',at:Date.now()/1000,url:observed,http:player.status}]);
+  assert(!entry.error);
+  const [turkish]=entry.choices;
   assert.equal(turkish.audio,base+'sync/tur.m3u8');
   assert.equal(turkish.height,1080);
   assert.equal(turkish.width,1920);

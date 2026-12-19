@@ -258,7 +258,7 @@ struct Panel:View {
                 HStack{Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:42,height:42);Text("Kelebek").font(.title2.bold())}.padding(.bottom,18)
                 ForEach(sections,id:\.self){s in Button{section=s}label:{Text(s).frame(maxWidth:.infinity,alignment:.leading).padding(8).background(section==s ? Color.accentColor.opacity(0.16):Color.clear).cornerRadius(7)}.buttonStyle(.plain)}
                 Spacer()
-                Text(packageVersion=="Geliştirme" ? "Kelebek · Geliştirme":"Kelebek v"+packageVersion).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("kelebek-version")
+                Text(packageVersion=="Geliştirme" ? "Kelebek · Geliştirme":"Kelebek v"+packageVersion+" ("+packageBuild+")").font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("kelebek-version")
             }.padding(18).frame(width:195).background(.regularMaterial)
             Divider()
             VStack(alignment:.leading,spacing:16){

@@ -1,10 +1,13 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import socket, subprocess, tempfile, threading, time
+import os, socket, subprocess, tempfile, threading, time
 from pathlib import Path
 class Server(BaseHTTPRequestHandler):
     ranges=[]
     disconnected=False
     def respond(self, head):
+        if self.path in ('/403.mp4','/404.mp4'):
+            self.send_error(int(self.path[1:4]))
+            return
         length=524288
         val=self.headers.get("Range","")
         resume=bool(val) and self.path!="/norange.mp4"
@@ -28,6 +31,7 @@ class Server(BaseHTTPRequestHandler):
 if __name__=="__main__":
     with tempfile.TemporaryDirectory() as tmp,ThreadingHTTPServer(("127.0.0.1",0),Server) as srv:
         threading.Thread(target=srv.serve_forever,daemon=True).start()
-        subprocess.run(["build/management","http://127.0.0.1:"+str(srv.server_port),tmp],check=True,timeout=160)
+        subprocess.run(["build/management","http://127.0.0.1:"+str(srv.server_port),tmp],check=True,timeout=160,
+                       env=dict(os.environ,HOME=tmp,CFFIXED_USER_HOME=tmp))
         assert all(any(p=="/"+name+".mp4" and n>0 for p,n in Server.ranges) for name in ("range","disconnect"))
         srv.shutdown()
