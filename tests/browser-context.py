@@ -71,7 +71,8 @@ with tempfile.TemporaryDirectory() as directory:
         def end_headers(self):
             if self.server is cdn and not self.path.startswith('/denied'):
                 self.send_header('Access-Control-Allow-Origin',origin)
-                self.send_header('Access-Control-Expose-Headers','Content-Range')
+                if not self.path.startswith('/opaque-range.mp4'):
+                    self.send_header('Access-Control-Expose-Headers','Content-Range')
             super().end_headers()
 
         def do_GET(self):
@@ -87,6 +88,28 @@ with tempfile.TemporaryDirectory() as directory:
                 self.send_header('Content-Length',str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
+                return
+            if self.path == '/opaque-range.mp4?test=a%2Fb':
+                # CORS permits reading video but does not expose Content-Range.
+                assert self.server is cdn
+                assert 'Cookie' not in self.headers and 'Authorization' not in self.headers
+                span = self.headers.get('Range')
+                cdn.mp4_requests.append(span)
+                path = root/'direct.mp4'
+                with path.open('rb') as data:
+                    self.send_response(206 if span else 200)
+                    self.send_header('Content-Type','video/mp4')
+                    self.send_header('Cache-Control','no-store')
+                    if span:
+                        self.send_header('Content-Range',f'bytes 0-65535/{path.stat().st_size}')
+                        self.send_header('Content-Length','65536')
+                    # No Content-Length on the full response. HTTP/1.0 EOF.
+                    self.end_headers()
+                    if span:
+                        self.wfile.write(data.read(65536))
+                    else:
+                        while block := data.read(65536):
+                            self.wfile.write(block)
                 return
             if self.path == '/refused.mp4':
                 self.send_error(403)
@@ -182,6 +205,8 @@ with tempfile.TemporaryDirectory() as directory:
         with ThreadingHTTPServer(('127.0.0.1',0),handler) as server, ThreadingHTTPServer(('127.0.0.1',0),handler) as cdn:
             origin=f'http://127.0.0.1:{server.server_port}'
             cross_origin=f'http://127.0.0.1:{cdn.server_port}'
+            cdn.mp4_requests=[]
+            (root/'mp4-fixture.json').write_text(json.dumps(cross_origin+'/opaque-range.mp4?test=a%2Fb'))
             for name, prefix in [('cors',''),('cors-denied','denied/')]:
                 (root/(name+'.m3u8')).write_text('#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="AAC",DEFAULT=YES,URI="'
                     +cross_origin+'/'+prefix+'sound/entry.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=250000,RESOLUTION=640x320,AUDIO="audio"\npicture/entry.m3u8\n')
@@ -277,7 +302,11 @@ with tempfile.TemporaryDirectory() as directory:
             assert server.reads == 3, 'Expected player GET, 404 and one revalidation'
             state = root/'Library/Application Support/Kelebek'
             deadline = time.monotonic()+(180 if long_run else 30)
-            expected=5 if any(os.environ.get(k)=='1' for k in ('KELEBEK_WEBKIT','KELEBEK_SAFARI_UI')) else 4
+            browser_run=any(os.environ.get(k)=='1' for k in ('KELEBEK_WEBKIT','KELEBEK_SAFARI_UI'))
+            expected=6 if browser_run else 4
+            if browser_run:
+                assert cdn.mp4_requests==['bytes=0-',None], cdn.mp4_requests
+                print('SAFARI_CORS_MP4_206_THEN_FULL_200_OK',flush=True)
             assert server.direct_bytes==(root/'direct.mp4').stat().st_size
             expected+=int(long_run)+1
             while time.monotonic()<deadline and len(list(dest.glob('*.mkv')))<expected:
@@ -303,7 +332,7 @@ with tempfile.TemporaryDirectory() as directory:
                 print(json.dumps(report),flush=True)
                 subprocess.run([ffmpeg,'-v','error','-xerror','-i',output,'-map','0:v','-map','0:a','-f','null','-'],check=True)
             assert len(list(dest.glob('*.mkv')))==expected
-            assert checked_sync==2 and long_files==int(long_run)
+            assert checked_sync==(3 if browser_run else 2) and long_files==int(long_run)
             # Simulate a lost commit reply after the job moved from inbox to history.
             completed='00000000-0000-4000-8000-000000000000'
             assert transfer('commit', completed, index=0)['committed']

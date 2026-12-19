@@ -234,6 +234,48 @@ async function directMP4(){
   sandbox.fetch=async()=>new Response(body,{headers:{'Content-Type':'video/mp4','Content-Length':'65536'}});
   await run();
   assert.equal(actions.at(-1),'browser-hls-commit');
+  // Safari can expose an authorized 206 and its length but not Content-Range.
+  // Do not enqueue its prefix, or infer the total from that prefix.
+  const hidden=()=>new Response(body,{status:206,headers:{'Content-Type':'video/mp4','Content-Length':String(body.length)}});
+  const full=()=>new Response(body,{headers:{'Content-Type':'video/mp4','Content-Length':String(body.length)}});
+  for(const [response,why] of [[full,null],[hidden,'range'],[()=>new Response('',{status:403}),'http'],
+      [()=>new Response(body,{headers:{'Content-Type':'video/mp4','Content-Length':'65537'}}),'partial']]){
+    let requests=0;
+    actions.length=0;
+    sandbox.fetch=async(url,o)=>{
+      assert.equal(url,original);
+      assert.equal(o.credentials,'omit');
+      assert.equal(o.mode,'cors');
+      assert.equal(o.redirect,'error');
+      assert.equal(o.headers?.Range,requests?undefined:'bytes=0-');
+      assert(++requests<=2);
+      if(requests===1)return hidden();
+      assert(!actions.includes('browser-hls-chunk'));
+      return response();
+    };
+    if(why)await assert.rejects(run(),{reason:why,phase:'directMP4'});
+    else await run();
+    assert.equal(requests,2);
+    assert.equal(actions.includes('browser-hls-commit'),!why);
+    assert.equal(actions.at(-1),why?'browser-hls-abort':'browser-hls-commit');
+    if(!why)assert.equal(actions.filter(a=>a==='browser-hls-chunk').length,1);
+  }
+  // A 200 with no Content-Length must contain complete, bounded MP4 boxes.
+  const box=(name,n,wide=false)=>Buffer.concat([Buffer.from([0,0,0,wide?1:8+n]),Buffer.from(name),
+    wide?Buffer.from([0,0,0,0,0,0,0,16+n]):Buffer.alloc(0),Buffer.alloc(n)]);
+  const bytes=Buffer.concat([box('ftyp',8),box('moov',12),box('mdat',64,true)]);
+  for(const [data,valid] of [[bytes,true],[bytes.subarray(0,-1),false],[bytes.subarray(0,40),false],
+      [box('mdat',20),false],[Buffer.concat([bytes,Buffer.alloc(8)]),false]]){
+    actions.length=0;
+    sandbox.fetch=async()=>new Response(new ReadableStream({start(c){
+      for(const b of data)c.enqueue(new Uint8Array([b]));
+      c.close();
+    }}),{headers:{'Content-Type':'video/mp4'}});
+    if(valid)await run();
+    else await assert.rejects(run(),{phase:'directMP4'});
+    assert.equal(actions.includes('browser-hls-commit'),valid);
+  }
+  console.log('SAFARI_MP4_HIDDEN_RANGE_AND_STREAM_OK');
   console.log('SAFARI_DIRECT_MP4_INTEGRITY_OK');
 }
 async function observedTail(){

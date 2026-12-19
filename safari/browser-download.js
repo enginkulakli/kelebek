@@ -55,10 +55,45 @@ const browserMedia = (() => {
     }
     return response;
   }
+  const maxMP4Bytes=8*1024**3;
+  // For a complete HTTP 200 with no declared length, verify top-level box
+  // boundaries as the body streams. Never infer completeness from EOF alone.
+  // The host still checks all audio/video timestamps against the player.
+  function mp4Boxes(){
+    const header=new Uint8Array(16), view=new DataView(header.buffer);
+    let used=0,need=8,left=0,moov=false,mdat=false;
+    const invalid=()=>fail('MP4 kutusu eksik veya uzunluğu doğrulanamadı.','partial',200);
+    return {
+      push(bytes){
+        for(let offset=0;offset<bytes.length;){
+          if(left){
+            const n=Math.min(left,bytes.length-offset);
+            left-=n;offset+=n;continue;
+          }
+          const take=Math.min(need-used,bytes.length-offset);
+          header.set(bytes.subarray(offset,offset+take),used);
+          used+=take;offset+=take;
+          if(used!==need)continue;
+          let length=view.getUint32(0);
+          if(length===1){
+            if(need===8){need=16;continue;}
+            length=view.getUint32(8)*2**32+view.getUint32(12);
+          }
+          // A zero-sized box extends to EOF and cannot prove its own length.
+          if(length<need || length>maxMP4Bytes)invalid();
+          left=length-need;
+          if(left && view.getUint32(4)===0x6d6f6f76)moov=true;
+          if(left && view.getUint32(4)===0x6d646174)mdat=true;
+          used=0;need=8;
+        }
+      },
+      finish(){if(used || left || !moov || !mdat)invalid();}
+    };
+  }
   // A progressive MP4 is a single resource, not an HLS playlist. Only
   // accept browser-readable data. Never copy credentials or follow redirects.
   // The timeout covers idle time, not the length of a large download.
-  async function mp4Response(part,signal){
+  async function mp4Response(part,signal,whole=false){
     const controller=new AbortController();
     let timer;
     const reset=()=>{
@@ -77,7 +112,7 @@ const browserMedia = (() => {
     try{
       const response=await fetch(part.url,{mode:'cors',credentials:'omit',redirect:'error',
         referrerPolicy:'strict-origin-when-cross-origin',signal:controller.signal,
-        headers:{Range:'bytes='+part.start+'-'}});
+        headers:whole?undefined:{Range:'bytes='+part.start+'-'},cache:whole?'no-store':'default'});
       if(new URL(part.url).origin!==origin && response.type!=='cors')
         fail('Safari bu MP4 için CORS izni vermedi.','cors-not-verified');
       if(![200,206].includes(response.status))
@@ -86,21 +121,33 @@ const browserMedia = (() => {
       if(!response.body || !/^(video\/mp4|application\/octet-stream)(?:;|$)/i.test(get('Content-Type')||'') ||
           (get('Content-Encoding') && get('Content-Encoding')!=='identity'))
         fail('Geçerli MP4 yanıtı alınamadı.','format');
+      // A browser-readable 206 may hide Content-Range under CORS. Discard
+      // that response before sending any bytes. Request the exact same URL
+      // once as a whole file. Never retry an HTTP denial or a later range.
+      if(response.status===206 && !part.start && !whole && get('Content-Range')===null){
+        close();
+        await response.body.cancel().catch(()=>{});
+        return mp4Response(part,signal,true);
+      }
       const length=Number(get('Content-Length'));
       let size=length,total=length;
       if(response.status===206){
-        const range=get('Content-Range')?.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
-        if(!range || Number(range[1])!==part.start)
-          fail('MP4 bayt aralığı doğrulanamadı.','range');
+        const range=get('Content-Range')?.trim().match(/^bytes +([0-9]+)-([0-9]+)\/([0-9]+)$/i);
+        if(whole || !range || Number(range[1])!==part.start)
+          fail('MP4 bayt aralığı doğrulanamadı.','range',206);
         size=Number(range[2])-part.start+1;
         total=Number(range[3]);
       }else if(part.start!==0 || get('Content-Range')){
-        fail('Sunucu MP4 aralığını değiştirdi.','range');
+        fail('Sunucu MP4 aralığını değiştirdi.','range',200);
       }
-      if(!Number.isSafeInteger(total) || total<=0 || total>8*1024**3 ||
+      if(response.status===200 && get('Content-Length')===null){
+        clearTimeout(timer);
+        return {response,size:null,total:null,boxes:mp4Boxes(),reset,idle:()=>clearTimeout(timer),close};
+      }
+      if(!Number.isSafeInteger(total) || total<=0 || total>maxMP4Bytes ||
          !Number.isSafeInteger(size) || size<1 || part.start+size>total ||
          (get('Content-Length')!==null && length!==size))
-        fail('MP4 dosya boyutu veya aralığı geçersiz.','range');
+        fail('MP4 dosya boyutu veya aralığı geçersiz.','range',response.status);
       const etag=get('ETag');
       if(part.start && (etag!==part.etag || total!==part.total))
         fail('MP4 aktarım sırasında değişti.','partial');
@@ -350,8 +397,9 @@ const browserMedia = (() => {
               const {done,value}=await during(phase,()=>reader.read());
               file?.idle();
               if(done)break;
-              if(file && size+used+value.length>file.size)
+              if(file && size+used+value.length>(file.size ?? maxMP4Bytes))
                 throw Object.assign(Error('MP4 yanıtı beklenen boyutu aştı.'),{phase,reason:'partial'});
+              if(file?.boxes)await during(phase,()=>file.boxes.push(value));
               for(let offset=0;offset<value.length;){
                 const take=Math.min(value.length-offset,block.length-used);
                 block.set(value.subarray(offset,offset+take),used);
@@ -359,10 +407,11 @@ const browserMedia = (() => {
                 if(used===block.length)await flush();
               }
             }
+            if(file?.boxes)await during(phase,()=>file.boxes.finish());
             if(used)await flush();
           }finally{file?.close();await reader.cancel().catch(()=>{});}
           if(file){
-            if(size!==file.size || bytes!==part.start+size)
+            if((file.size!==null && size!==file.size) || bytes!==part.start+size)
               throw Object.assign(Error('Eksik MP4 yanıtı alındı.'),{phase,reason:'partial'});
             if(file.next)parts.push(file.next);
             continue;

@@ -65,6 +65,14 @@
   await expectFailure(()=>media.transfer('00000000-0000-4000-8000-000000000005',
     {video:location.origin+'/missing-segment.m3u8'},signal,()=>{}),'mediaSegment',404);
   if(globalThis.verifyCrossOrigin){
+    const url=await (await fetch(base+'mp4-fixture.json')).json();
+    let streamed=0;
+    await media.transfer('00000000-0000-4000-8000-000000000012',
+      {...direct,video:url},signal,(done,total,bytes)=>{
+        assert(total===null && done===bytes && done>streamed);
+        streamed=done;
+      });
+    assert(streamed>1024*1024);
     const cors=await media.formats(location.origin+'/cors.m3u8',signal);
     await media.transfer('00000000-0000-4000-8000-000000000006',cors[0],signal,()=>{});
     const denied=await media.formats(location.origin+'/cors-denied.m3u8',signal);

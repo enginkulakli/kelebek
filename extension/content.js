@@ -314,7 +314,7 @@
           await browserMedia.transfer(attempt.id,choice,controller.signal,(done,total,bytes)=>{
             if(current!==sequence)return;
             note.textContent=choice.directMP4?
-              `Safari MP4 · %${Math.floor(100*done/total)} · ${(bytes/1048576).toFixed(1)} MB`:
+              `Safari MP4 · ${total?'%'+Math.floor(100*done/total)+' · ':''}${(bytes/1048576).toFixed(1)} MB`:
               `Safari aktarımı: ${done}/${total} segment · ${(bytes/1048576).toFixed(1)} MB`;
           },record);
           if(current!==sequence)return;
