@@ -51,6 +51,8 @@ import AppKit
             store.erase(j.id,files:files);try wait{!store.jobs.contains{$0.id==j.id}}
             precondition((partial(j)>0) != files)
         }
+        let transient=job("transient");store.add(transient)
+        try wait{current(transient).status=="Tamamlananlar"}
         let offline=job("disconnect");store.add(offline);try wait{current(offline).status=="Yarım Kaldı"}
         precondition(partial(offline)>0);store.resume(offline.id);try wait{current(offline).status=="Tamamlananlar"}
         let nr=job("norange");store.add(nr);try wait{partial(nr)>32768};store.pause(nr.id)

@@ -136,5 +136,40 @@ for(const f of ['source','content'])vm.runInContext(fs.readFileSync('extension/'
   await button.onclick({isTrusted:true});
   assert(save.hidden && !link.href);
   console.log('SAFARI_NATIVE_SAVE_LINK_OK');
+  const pauseButton={setAttribute(){}},cancelButton={};
+  shadow.querySelectorAll=()=>[button,close,submit,{},pauseButton,cancelButton];
+  ctx.location=new URL('https://www.threads.net/@a/post/fixture');tick();
+  let saved,status='Devam Edenler',count=0;
+  ctx.chrome.runtime.sendMessage=async m=>{
+    switch(m.action){
+      case 'watch-job':saved=m.jobId;return;
+      case 'restore-job':return {jobId:saved};
+      case 'sources':return [];
+      case 'probe':return {title:'Video',formats:[{id:'threads-0',label:'Video 1'},{id:'threads-1',label:'Video 2'}]};
+      case 'enqueue':count++;assert.equal(m.format,'threads-1');return {ok:true,jobId:m.jobId};
+      case 'pause':status='Duraklatıldı';break;
+      case 'resume':status='Devam Edenler';break;
+      case 'cancel':status='İptal edildi';break;
+    }
+    return {status,progress:.47};
+  };
+  const idle=()=>new Promise(resolve=>setImmediate(resolve));
+  panel.hidden=true;
+  listeners.playing({target:new Video()});await idle();
+  await button.onclick({isTrusted:true});
+  select.value='threads-1';
+  await submit.onclick({isTrusted:true});await idle();
+  assert(saved);assert.equal(pauseButton.textContent,'⏸');
+  pauseButton.onclick({isTrusted:true});await idle();
+  assert.equal(pauseButton.textContent,'▶');
+  panel.hidden=true;
+  listeners.playing({target:new Video()});await idle();
+  assert(!panel.hidden && note.textContent.includes('47'));
+  pauseButton.onclick({isTrusted:true});await idle();
+  assert.equal(pauseButton.textContent,'⏸');
+  cancelButton.onclick({isTrusted:true});await idle();
+  assert(!saved && cancelButton.hidden && note.textContent.includes('İptal'));
+  assert.equal(count,1);
+  console.log('SAFARI_CONTROLS_REATTACH_THREADS_OK');
   console.log('Sentetik dinamik HTML5 oynatıcı, düğme, kalite seçimi ve kuyruğa gönderme geçti.');
 })().catch(e=>{console.error(e);process.exit(1)});

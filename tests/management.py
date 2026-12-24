@@ -3,7 +3,7 @@ import os, socket, subprocess, tempfile, threading, time
 from pathlib import Path
 class Server(BaseHTTPRequestHandler):
     ranges=[]
-    disconnected=False
+    disconnects={}
     def respond(self, head):
         if self.path in ('/403.mp4','/404.mp4'):
             self.send_error(int(self.path[1:4]))
@@ -22,8 +22,12 @@ class Server(BaseHTTPRequestHandler):
         try:
             for pos in range(offset,length,8192):
                 self.wfile.write(b"A"*min(8192,length-pos));self.wfile.flush()
-                if self.path=="/disconnect.mp4" and pos>=65536 and not Server.disconnected:
-                    Server.disconnected=True;self.connection.shutdown(socket.SHUT_RDWR);return
+                failures={"/disconnect.mp4":3,"/transient.mp4":1}.get(self.path,0)
+                attempts=Server.disconnects.get(self.path,0)
+                if pos>=offset+65536 and attempts<failures:
+                    Server.disconnects[self.path]=attempts+1
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    return
                 time.sleep(.012)
         except (BrokenPipeError,ConnectionResetError):pass
     def do_GET(self):self.respond(False)
@@ -33,5 +37,5 @@ if __name__=="__main__":
         threading.Thread(target=srv.serve_forever,daemon=True).start()
         subprocess.run(["build/management","http://127.0.0.1:"+str(srv.server_port),tmp],check=True,timeout=160,
                        env=dict(os.environ,HOME=tmp,CFFIXED_USER_HOME=tmp))
-        assert all(any(p=="/"+name+".mp4" and n>0 for p,n in Server.ranges) for name in ("range","disconnect"))
+        assert all(any(p=="/"+name+".mp4" and n>0 for p,n in Server.ranges) for name in ("range","disconnect","transient"))
         srv.shutdown()

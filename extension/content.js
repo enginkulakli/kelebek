@@ -51,7 +51,7 @@
     const root=document.createElement('div');
     root.style.cssText='all:initial!important;position:fixed!important;z-index:2147483647!important;pointer-events:none!important';
     const shadow=root.attachShadow({mode:'closed'});
-    shadow.innerHTML='<style>:host{color-scheme:light}section{font:13px system-ui;color:#192a2b;text-align:right}button,select{font:600 13px system-ui;pointer-events:auto;cursor:pointer;padding:7px 11px;border:0;border-radius:9px}button{background:#163d38;color:white}button:disabled{opacity:.65}aside{pointer-events:auto;max-width:260px;background:white;padding:9px;border-radius:10px;margin-top:4px;box-shadow:0 3px 18px #0003}select{max-width:100%}p{margin:4px}.save{border-bottom:1px solid #cddad5;margin:0 0 9px;padding:0 0 8px;text-align:left}.save a{display:block;color:#09584d;font-weight:700;padding:5px 0}.save small{display:block;line-height:1.4}</style><section><button type="button">🦋 Videoyu İndir</button> <button type="button" aria-label="İndirme çubuğunu kapat">×</button><aside hidden><div class="save" hidden><a target="_blank" rel="noopener"></a><small></small></div><p role="status"></p><select class="source" aria-label="Video kaynağı" hidden></select><select aria-label="Kalite ve format" hidden></select> <button type="button" hidden>İndir</button><button type="button" hidden>Bu işlem için tanılama raporu oluştur</button><button type="button" hidden aria-label="Duraklat">⏸</button> <button type="button" hidden style="background:#96372e">İptal</button></aside></section>';
+    shadow.innerHTML='<style>:host{color-scheme:light}section{font:13px system-ui;color:#192a2b;text-align:right}button,select{font:600 13px system-ui;pointer-events:auto;cursor:pointer;padding:7px 11px;border:0;border-radius:9px}button{background:#163d38;color:white}button:disabled{opacity:.65}aside{pointer-events:auto;max-width:260px;background:white;padding:9px;border-radius:10px;margin-top:4px;box-shadow:0 3px 18px #0003}select{max-width:100%}p{margin:4px}.save{border-bottom:1px solid #cddad5;margin:0 0 9px;padding:0 0 8px;text-align:left}.save a{display:block;color:#09584d;font-weight:700;padding:5px 0}.save small{display:block;line-height:1.4}</style><section><button type="button">🦋 Videoyu İndir</button> <button type="button" aria-label="İndirme çubuğunu kapat">×</button><aside hidden><p role="status"></p><select class="source" aria-label="Video kaynağı" hidden></select><select aria-label="Kalite ve format" hidden></select> <button type="button" hidden>İndir</button><button type="button" hidden>Bu işlem için tanılama raporu oluştur</button><button type="button" hidden aria-label="Duraklat">⏸</button> <button type="button" hidden style="background:#96372e">İptal</button><div class="save" hidden><a target="_blank" rel="noopener"></a><small></small></div></aside></section>';
     const [open,close,send,report,toggle,cancel]=shadow.querySelectorAll('button');
     close.onclick=e=>{if(e.isTrusted){e.stopPropagation();browserTransfer?.abort();dismiss();}};
     const panel=shadow.querySelector('aside'), note=shadow.querySelector('p'), select=shadow.querySelector('select:not(.source)'), sourceMenu=shadow.querySelector('.source');
@@ -249,10 +249,25 @@
         if(managed && /(^|\.)threads\.(net|com)$/i.test(location.hostname)){
           if(video.controlsList?.contains('nodownload')){failure('Bu video için indirmeye izin verilmiyor.');return;}
           const post=video.closest('article,[role="article"]')?.querySelector('a[href*="/post/"]')?.href || page;
-          if(parseHttpUrl(post)?.pathname.includes('/post/')){
+          if(/\/(post|t)\//.test(parseHttpUrl(post)?.pathname || '')){
             const info=await chrome.runtime.sendMessage({action:'probe',url:post,jobId:op,traceSession,events:batch()});
             if(current!==sequence)return;
             if(info?.formats?.length){show(post,info);return;}
+            // A public post can expose its progressive videos only to the player.
+            const group=video.closest('article,[role="article"]');
+            const clips=[...new Set(Array.from(group?.querySelectorAll('video') || [video])
+              .filter(v=>!v.mediaKeys && !protectedVideos.has(v) && !v.controlsList?.contains('nodownload'))
+              .map(v=>v.currentSrc || v.src).filter(url=>parseHttpUrl(url)?.pathname.toLowerCase().endsWith('.mp4')))];
+            if(clips.length){
+              const choose=i=>show(clips[i],{title:'Threads video '+(i+1),formats:[{id:'best',label:'Oynatıcı MP4'}]});
+              if(clips.length>1){
+                sourceMenu.replaceChildren(...clips.map((_,i)=>new Option('Video '+(i+1),String(i))));
+                sourceMenu.hidden=false;
+                sourceMenu.value=String(Math.max(0,clips.indexOf(src)));
+                sourceMenu.onchange=()=>{if(sequence===current)choose(Number(sourceMenu.value))};
+              }
+              choose(Math.max(0,clips.indexOf(src)));return;
+            }
             if(!parseHttpUrl(src)){failure(info?.error || 'Threads videosuna erişilemedi.');return;}
             candidates.clear();candidates.add(src);
           }
@@ -446,11 +461,15 @@
         finally{if(current===sequence)send.disabled=sourceMenu.disabled=select.disabled=false;}
         return;
       }
-      const sendingPage=route();
+      const sendingPage=route(),sendingKey=managed?keyForVideo():null;
+      const sentSequence=sequence;
       jobId=jobId||op;mark('queue','sent',{url:target});
       const submitted=jobId;
       try {const r=await chrome.runtime.sendMessage({action:'enqueue',url:target,format:select.value,title,jobId,traceSession,events:batch(),quality:select.selectedOptions[0]?.text});
-        if(sendingPage!==route())return;
+        if(sendingPage!==route() || sequence!==sentSequence){
+          if(managed && r?.ok)void remember('watch-job',sendingKey,submitted);
+          return;
+        }
         if(!r?.ok || typeof r.jobId!=="string" || r.jobId.replace(/-/g,"").toLowerCase()!==submitted.replace(/-/g,"").toLowerCase()){stage=r?.stage || stage;failure(r?.error||'Kelebek kuyruğu görevi onaylamadı.');return;}
         if(managed)monitor(submitted);else dismiss();
       } catch {stage='Masaüstüne aktarım';failure('Kelebek bağlantısı kesildi.');} finally {send.disabled=false;}
