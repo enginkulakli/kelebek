@@ -76,6 +76,26 @@ with tempfile.TemporaryDirectory() as directory:
             super().end_headers()
 
         def do_GET(self):
+            if self.path=='/managed.mp4':
+                self.server.attempts += 1
+                if self.server.attempts==1:
+                    self.send_error(503)
+                    return
+                raw=(root/'managed.mp4').read_bytes()
+                start=int(self.headers.get('Range','bytes=0-')[6:-1])
+                self.server.offsets.append(start)
+                self.send_response(206 if start else 200)
+                self.send_header('Content-Type','video/mp4')
+                self.send_header('Last-Modified',self.date_time_string((root/'managed.mp4').stat().st_mtime))
+                if start:self.send_header('Content-Range',f'bytes {start}-{len(raw)-1}/{len(raw)}')
+                self.send_header('Content-Length',str(len(raw)-start))
+                self.end_headers()
+                try:
+                    for i in range(start,len(raw),8192):
+                        self.wfile.write(raw[i:i+8192])
+                        time.sleep(.04)
+                except (BrokenPipeError,ConnectionResetError):pass
+                return
             if self.path == '/sync/observed.m3u8?fixture=a%2Fb':
                 # The player reads 200, the menu gets a cacheable 404, then
                 # revalidation of exactly the same URL recovers the master.
@@ -186,6 +206,9 @@ with tempfile.TemporaryDirectory() as directory:
         first,second,third=[str(uuid.uuid4()) for _ in range(3)]
         assert transfer('begin', first, tracks=['ts'])['ok']
         assert transfer('begin', first, tracks=['ts'])['reason']=='duplicate-job'
+        assert native(dict(action='status',jobId=first,progress=.37))['progress']==.37
+        assert native(dict(action='pause',jobId=first))['status']=='Duraklatıldı'
+        assert native(dict(action='resume',jobId=first))['status']=='Aktarılıyor'
         assert transfer('begin', second, tracks=['ts'])['ok']
         assert transfer('begin', third, tracks=['ts'])['reason']=='busy'
         assert transfer('chunk', first, index=1, track=0, data='AQID')['reason']=='out-of-order'
@@ -214,6 +237,34 @@ with tempfile.TemporaryDirectory() as directory:
             (root/'denied'/'sound').symlink_to(root/'sound',target_is_directory=True)
             threading.Thread(target=cdn.serve_forever,daemon=True).start()
             threading.Thread(target=server.serve_forever, daemon=True).start()
+            (root/'managed.mp4').write_bytes(b'0'*4000000)
+            server.attempts=0
+            server.offsets=[]
+            managed=str(uuid.uuid4())
+            request=dict(action='enqueue',jobId=managed,url=origin+'/managed.mp4',format='best',title='Managed')
+            assert native(request)['ok'] and native(request)['ok']
+            def control(action):
+                return native(dict(action=action,jobId=managed))
+            def wait_for(predicate):
+                for _ in range(100):
+                    reply=control('status')
+                    if predicate(reply):return reply
+                    time.sleep(.1)
+                raise AssertionError(reply)
+            wait_for(lambda r:r['progress']>.01)
+            control('pause')
+            paused=wait_for(lambda r:r['status']=='Duraklatıldı')
+            assert paused['progress']>0
+            # New native client per call, as after a page reload.
+            assert control('status')['progress']==paused['progress']
+            control('resume')
+            wait_for(lambda r:r['progress']>paused['progress']+.02)
+            assert server.attempts==3 and server.offsets[1]>0, server.offsets
+            control('cancel')
+            wait_for(lambda r:r['status']=='İptal edildi')
+            history=json.loads((root/'Library/Application Support/Kelebek/indirilenler.json').read_text())
+            assert sum(j['id'].lower()==managed for j in history)==1
+            print('MANAGED_RETRY_PAUSE_RANGE_CANCEL_OK',flush=True)
             begin = time.monotonic()
             js = [os.environ.get('KELEBEK_NODE','node')]
             if js[0].endswith('deno'):

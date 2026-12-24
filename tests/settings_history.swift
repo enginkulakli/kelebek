@@ -49,5 +49,16 @@ import Foundation
         _=store.command(queued.id,"pause")
         precondition(store.command(queued.id,"cancel")["status"] as? String=="İptal edildi")
         print("SETTINGS_HISTORY_OK THREADS_CONTROL_OK")
+        if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"]=="true" {
+            for page in ["https://www.threads.com/@djloversclub/post/DKP5-rFPSuL","https://www.threads.net/t/CuYrF4qpuJa/"] {
+                do {
+                    let info=try probe(checked(page))
+                    guard let format=info.formats.first else{throw Problem("Video bulunamadı.")}
+                    let live=Job(url:page,format:format.id,quality:format.label,title:"Threads test",autoContainer:true)
+                    let out=try download(live,folder:root){_,_ in}
+                    print("THREADS_LIVE_OK",page,out.bytes ?? 0,out.dimensions ?? "")
+                } catch {print("THREADS_LIVE_UNVERIFIED",page,(error as? Problem)?.message ?? "Ağ hatası")}
+            }
+        }
     }
 }

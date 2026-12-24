@@ -9,6 +9,7 @@ import Foundation
         let bridge=try SafariBridge(secret:CommandLine.arguments[2])
         bridge.start(ready:{},failed:{_ in exit(3)})
         let store=Store(root:support,integrate:false)
+        safariCommand={ id,action,progress in store.command(id,action,progress) }
         let timer=Timer.scheduledTimer(withTimeInterval:0.15,repeats:true){_ in store.tick()}
         withExtendedLifetime((timer,bridge,store)){RunLoop.main.run()}
     }

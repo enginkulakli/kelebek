@@ -121,7 +121,7 @@ func nativeHost() {
 
 // Safari sends bounded chunks over the existing authenticated channel.
 // Uncommitted transfers expire even if the browser disappears.
-private final class BrowserTransfers: @unchecked Sendable {
+final class BrowserTransfers: @unchecked Sendable {
     static let shared=BrowserTransfers()
     private struct Transfer {
         let tracks:[String]

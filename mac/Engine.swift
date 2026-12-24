@@ -213,6 +213,11 @@ private func verifyMedia(_ file:URL,_ job:Job,_ control:TransferControl,
             check.quietTail=delta
         }
     }
+    if job.format.hasPrefix("threads-"),let first=audio.start {
+        guard !video.interrupted,!audio.interrupted,abs(first-start)<=0.25,abs(audio.end-video.end)<=0.75 else{
+            throw Problem("Threads ses ve görüntü zamanları uyuşmuyor.",reason:"partial")
+        }
+    }
     return check
 }
 
@@ -435,7 +440,7 @@ enum ThreadsPost {
     static func code(_ u:URL)->String? {
         guard ["threads.net","www.threads.net","threads.com","www.threads.com"].contains(u.host?.lowercased() ?? "") else{return nil}
         let parts=u.pathComponents
-        guard let i=parts.firstIndex(of:"post"),i+1<parts.count,
+        guard let i=parts.firstIndex(of:"post") ?? parts.firstIndex(of:"t"),i+1<parts.count,
               parts[i+1].range(of:#"^[A-Za-z0-9_-]{1,100}$"#,options:.regularExpression) != nil else{return nil}
         return parts[i+1]
     }
