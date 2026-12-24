@@ -299,7 +299,13 @@ private func publishBrowserTransfer(_ job:Job,_ tracks:[String],_ folder:URL,_ c
         let output=work.appendingPathComponent("video.kelebek."+ext), process=Process()
         process.executableURL=URL(fileURLWithPath:tool)
         let maps=["-map","0:v:0","-map",audio,"-c","copy"]
-        process.arguments=["-v","error","-xerror","-nostdin","-y"] + inputs + clock + maps + tags + [output.path]
+        var arguments=["-v","error","-xerror","-nostdin","-y"]
+        arguments.append(contentsOf:inputs)
+        arguments.append(contentsOf:clock)
+        arguments.append(contentsOf:maps)
+        arguments.append(contentsOf:tags)
+        arguments.append(output.path)
+        process.arguments=arguments
         process.standardError=FileHandle.nullDevice
         process.standardInput=lease.file
         try control.start(process);process.waitUntilExit();try control.check()
@@ -444,7 +450,13 @@ enum ThreadsPost {
               parts[i+1].range(of:#"^[A-Za-z0-9_-]{1,100}$"#,options:.regularExpression) != nil else{return nil}
         return parts[i+1]
     }
-    static func videos(_ html:String,_ code:String)throws -> [URL] {
+    static func mediaURL(_ s:String)->URL? {
+        guard let u=try? checked(s),u.scheme=="https",
+              let host=u.host?.lowercased(),host.hasSuffix(".cdninstagram.com") || host.hasSuffix(".fbcdn.net"),
+              u.pathExtension.lowercased()=="mp4" else{return nil}
+        return u
+    }
+    static func videos(_ html:String,_ code:String,embedded:Bool=false)throws -> [URL] {
         var videos=[URL]()
         func visit(_ value:Any,_ depth:Int){
             guard depth<64,videos.count<32 else{return}
@@ -455,9 +467,7 @@ enum ThreadsPost {
                 guard media["has_drm"] as? Bool != true,let versions=media["video_versions"] as? [[String:Any]] else{continue}
                 var best:URL?,area = -1.0
                 for v in versions {
-                    guard let s=v["url"] as? String,let u=try? checked(s),u.scheme=="https",
-                          let host=u.host?.lowercased(),host.hasSuffix(".cdninstagram.com") || host.hasSuffix(".fbcdn.net"),
-                          u.pathExtension.lowercased()=="mp4", v["has_drm"] as? Bool != true else{continue}
+                    guard let s=v["url"] as? String,let u=mediaURL(s),v["has_drm"] as? Bool != true else{continue}
                     let size=(v["height"] as? Double ?? 0)*(v["width"] as? Double ?? 0)
                     if size>area {best=u;area=size}
                 }
@@ -471,15 +481,37 @@ enum ThreadsPost {
             visit(obj,0)
             if !videos.isEmpty{break}
         }
+        if videos.isEmpty {
+            // Read explicit preview metadata only. A normal feed may also contain replies.
+            let tags=try NSRegularExpression(pattern:#"(?is)<(?:meta|video)\b[^>]*>"#)
+            let attr=try NSRegularExpression(pattern:#"(?is)\s(property|content|src)\s*=\s*["']([^"']+)["']"#)
+            for m in tags.matches(in:html,range:NSRange(html.startIndex...,in:html)) {
+                guard let r=Range(m.range,in:html) else{continue}
+                let tag=String(html[r])
+                var attrs=[String:String]()
+                for field in attr.matches(in:tag,range:NSRange(tag.startIndex...,in:tag)){
+                    guard let k=Range(field.range(at:1),in:tag),let v=Range(field.range(at:2),in:tag) else{continue}
+                    attrs[tag[k].lowercased()]=String(tag[v])
+                }
+                let preview=["og:video","og:video:url","og:video:secure_url"].contains(attrs["property"] ?? "")
+                let source=preview ? attrs["content"] : (embedded && tag.lowercased().hasPrefix("<video") ? attrs["src"]:nil)
+                if let src=source,let url=mediaURL(src.replacingOccurrences(of:"&amp;",with:"&")),!videos.contains(url){
+                    videos.append(url)
+                }
+            }
+        }
         return videos
     }
     static func resolve(_ u:URL,_ code:String)throws -> [URL] {
-        let page="https://www.threads.com"+u.path
+        let page="https://www.threads.com/"+u.path.trimmingCharacters(in:CharacterSet(charactersIn:"/"))
         let data:Data
         do {
             data=try run("/usr/bin/curl",["-q","-fsSL","--compressed","--max-time","18","--max-filesize","16777216","--retry","1","--proto","=https","--proto-redir","=https","--",page])
         }catch{throw Problem("Threads gönderisine erişilemedi. Bağlantıyı ve gönderinin herkese açık olduğunu kontrol edin.")}
-        let urls=try videos(String(decoding:data,as:UTF8.self),code)
+        var urls=try videos(String(decoding:data,as:UTF8.self),code)
+        if urls.isEmpty,let preview=try? run("/usr/bin/curl",["-q","-fsSL","--compressed","--max-time","10","--max-filesize","8388608","--proto","=https","--proto-redir","=https","--",page+"/embed"]){
+            urls=try videos(String(decoding:preview,as:UTF8.self),code,embedded:true)
+        }
         guard !urls.isEmpty else{throw Problem("Threads indirilebilir bir video sunmadı. Gönderi oturum gerektirebilir. Safari’de videoyu açıp tekrar deneyin.")}
         return urls
     }

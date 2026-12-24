@@ -33,6 +33,8 @@ import Foundation
             precondition(ThreadsPost.code(link)=="abc")
         }
         let html=#"<script type="application/json">[{"code":"other","video_versions":[{"url":"https://x.fbcdn.net/other.mp4"}]},{"code":"abc","carousel_media":[{"video_versions":[{"width":120,"height":90,"url":"https://x.fbcdn.net/low.mp4"},{"width":1920,"height":1080,"url":"https://x.fbcdn.net/high.mp4"}]},{"video_versions":[{"url":"https://a.cdninstagram.com/next.mp4"}]}]}]</script>"#
+        let preview=try ThreadsPost.videos(#"<meta property="og:video" content="https://x.fbcdn.net/a.mp4?x=1&amp;y=2"><video src="https://x.fbcdn.net/b.mp4">"#,"abc")
+        precondition(preview.map{$0.absoluteString}==["https://x.fbcdn.net/a.mp4?x=1&y=2"])
         let urls=try ThreadsPost.videos(html,"abc")
         precondition(urls.map{$0.lastPathComponent}==["high.mp4","next.mp4"])
         let id=UUID()
