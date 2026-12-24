@@ -216,7 +216,7 @@
     });
     const blocked=()=>video.mediaKeys || protectedVideos.has(video);
     open.onclick=async e=>{
-      if (!e.isTrusted || (browserChoices && send.disabled && !browserTransfer?.signal.aborted)) return;
+      if (!e.isTrusted || (!tracking && send.disabled && !browserTransfer?.signal.aborted)) return;
       if(tracking){panel.hidden=!panel.hidden;return;}
       if(managed)send.textContent='Kelebek ile indir';
       clearSave();panel.hidden=!panel.hidden;
@@ -447,10 +447,12 @@
               `Safari aktarımı: ${done}/${total} segment · ${(bytes/1048576).toFixed(1)} MB`;
           },record);
           if(current!==sequence)return;
+          if(managed && !tracking)return;
           note.textContent='Safari aktarımı tamamlandı. Dosya Kelebek kuyruğunda hazırlanıyor.';
           send.hidden=true;target=null;
         }catch(error){
           if(current!==sequence)return;
+          if(managed && !tracking && controller.signal.aborted)return;
           if(managed){stopWatch();void remember('watch-job',keyForVideo(),null);}
           if(controller.signal.aborted)failure('Safari aktarımı iptal edildi.','cancelled',false);
           else {

@@ -174,10 +174,12 @@ final class BrowserTransfers: @unchecked Sendable {
         lock.lock();defer{lock.unlock()}
         if transfers[id] != nil {transfers[id]?.updated=Date()}
     }
-    private func accepted(_ id:UUID)throws -> Bool {
+    private func accepted(_ id:UUID,requireCommit:Bool=false)throws -> Bool {
         let entry=inbox.appendingPathComponent(id.uuidString+".json")
         if fm.fileExists(atPath:entry.path){return true}
-        return try persistedJob(id) != nil
+        guard let job=try persistedJob(id) else{return false}
+        // Interrupted history rows reserve their UUID but never acknowledge a commit.
+        return !requireCommit || job.browserTracks != nil
     }
     func handle(_ action:String,_ id:UUID,_ message:[String:Any]) throws -> [String:Any] {
         lock.lock();defer{lock.unlock()}
@@ -265,12 +267,12 @@ final class BrowserTransfers: @unchecked Sendable {
             transfer.bytes[track]+=data.count;transfer.next+=1;transfer.lastTrack=track;transfer.updated=Date()
             transfers[id]=transfer
         case "browser-hls-abort":
-            if transfers[id]==nil,try accepted(id) {
+            if transfers[id]==nil,try accepted(id,requireCommit:true) {
                 return ["ok":true,"jobId":id.uuidString,"committed":true]
             }
             try discard(id)
         case "browser-hls-commit":
-            if transfers[id]==nil,try accepted(id) {
+            if transfers[id]==nil,try accepted(id,requireCommit:true) {
                 return ["ok":true,"jobId":id.uuidString,"committed":true]
             }
             guard cancelled[id]==nil,let transfer=transfers[id],message["index"] as? Int==transfer.next,

@@ -219,6 +219,8 @@ with tempfile.TemporaryDirectory() as directory:
         assert transfer('abort', first)['ok']
         assert transfer('abort', first)['ok']
         assert transfer('begin', first, tracks=['ts'])['reason']=='duplicate-job'
+        assert not transfer('abort', first).get('committed')
+        assert transfer('commit', first, index=1)['reason']=='incomplete'
         assert transfer('begin', third, tracks=['ts'])['ok']
         assert transfer('chunk', first, index=1, track=0, data='AQID')['reason']=='missing-job'
         for job in (second,third):
@@ -250,8 +252,10 @@ with tempfile.TemporaryDirectory() as directory:
                     reply=control('status')
                     if predicate(reply):return reply
                     time.sleep(.1)
-                raise AssertionError(reply)
-            wait_for(lambda r:r['progress']>.01)
+                raise AssertionError((reply,server.attempts,server.offsets,[p.stat().st_size for p in dest.glob('.kelebek-*/veri')]))
+            # Require two updates from the same process, not just a non-zero first sample.
+            initial=wait_for(lambda r:r['progress']>0)
+            wait_for(lambda r:r['progress']>initial['progress']+.01)
             control('pause')
             paused=wait_for(lambda r:r['status']=='Duraklatıldı')
             assert paused['progress']>0

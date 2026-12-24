@@ -760,7 +760,12 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
         let h=try? run("/usr/bin/curl",["-fsIL","--max-time","8","--proto","=http,https","--proto-redir","=http,https","--",u.absoluteString])
         let current=headers(String(decoding:h ?? Data(),as:UTF8.self))
         let total=current["content-length"].flatMap(Double.init)
-        let existing=(try? tmp.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0
+        // Foundation can cache resourceValues on the same URL while curl is writing.
+        func receivedBytes()->Int {
+            let attrs=try? fm.attributesOfItem(atPath:tmp.path)
+            return (attrs?[.size] as? NSNumber)?.intValue ?? 0
+        }
+        let existing=receivedBytes()
         let p=Process(),pipe=Pipe()
         p.executableURL=URL(fileURLWithPath:"/usr/bin/curl")
         var args=["-fsSL","--proto","=http,https","--proto-redir","=http,https","--connect-timeout","15","--speed-time","30","--speed-limit","1","-D",headFile.path,"-o",tmp.path,"-w","%{content_type}"]
@@ -778,7 +783,7 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
         p.standardInput=lease.file;try control.start(p)
         let start=Date()
         while p.isRunning {
-            let bytes=(try? tmp.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0
+            let bytes=receivedBytes()
             let speed=Double(max(0,bytes-existing))/max(0.1,Date().timeIntervalSince(start))
             let eta=total.flatMap{speed>0 ? Int(max(0,$0-Double(bytes))/speed):nil}
             if bytes>existing {progress(total.map{$0>0 ? min(0.99,Double(bytes)/$0):0} ?? 0,String(format:"%.1f MB · %.1f KB/sn",Double(bytes)/1e6,speed/1000)+(eta.map{" · "+String($0)+" sn"} ?? ""))}
@@ -800,7 +805,7 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
             throw Problem("Sunucu geçici olarak yanıt veremiyor (HTTP \(code)).",reason:"direct-network")
         }
         if existing>0 && [22,33,36].contains(p.terminationStatus){throw Problem("Kaynak devam isteğini reddetti. Kısmi dosya korundu. Yeniden Başlat seçeneğini kullanın.")}
-        guard p.terminationStatus==0,!mime.contains("text/"),!mime.contains("json"),(try? tmp.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0 > 0 else{
+        guard p.terminationStatus==0,!mime.contains("text/"),!mime.contains("json"),receivedBytes()>0 else{
             if !fm.fileExists(atPath:tmp.path){try? cleanWork(work)}
             // Some curl versions return a transport code after receiving
             // error headers. Report the final response, even without tracing.
