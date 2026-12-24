@@ -431,7 +431,60 @@ func probe(_ u:URL,operation:String?=nil,events:[[String:Any]] = [],context:Safa
     do {let result=try probeSource(u,trace,context);trace?.finish("probe");return result}
     catch {trace?.finish("probe",error);throw error}
 }
+enum ThreadsPost {
+    static func code(_ u:URL)->String? {
+        guard ["threads.net","www.threads.net","threads.com","www.threads.com"].contains(u.host?.lowercased() ?? "") else{return nil}
+        let parts=u.pathComponents
+        guard let i=parts.firstIndex(of:"post"),i+1<parts.count,
+              parts[i+1].range(of:#"^[A-Za-z0-9_-]{1,100}$"#,options:.regularExpression) != nil else{return nil}
+        return parts[i+1]
+    }
+    static func videos(_ html:String,_ code:String)throws -> [URL] {
+        var videos=[URL]()
+        func visit(_ value:Any,_ depth:Int){
+            guard depth<64,videos.count<32 else{return}
+            if let list=value as? [Any] {for x in list{visit(x,depth+1)};return}
+            guard let obj=value as? [String:Any] else{return}
+            guard obj["code"] as? String == code else{for x in obj.values{visit(x,depth+1)};return}
+            for media in (obj["carousel_media"] as? [[String:Any]]) ?? [obj] {
+                guard media["has_drm"] as? Bool != true,let versions=media["video_versions"] as? [[String:Any]] else{continue}
+                var best:URL?,area = -1.0
+                for v in versions {
+                    guard let s=v["url"] as? String,let u=try? checked(s),u.scheme=="https",
+                          let host=u.host?.lowercased(),host.hasSuffix(".cdninstagram.com") || host.hasSuffix(".fbcdn.net"),
+                          u.pathExtension.lowercased()=="mp4", v["has_drm"] as? Bool != true else{continue}
+                    let size=(v["height"] as? Double ?? 0)*(v["width"] as? Double ?? 0)
+                    if size>area {best=u;area=size}
+                }
+                if let u=best,!videos.contains(u){videos.append(u)}
+            }
+        }
+        let regex=try NSRegularExpression(pattern:#"(?is)<script\b[^>]*>(.*?)</script>"#)
+        for m in regex.matches(in:html,range:NSRange(html.startIndex...,in:html)) {
+            guard let r=Range(m.range(at:1),in:html),html[r].contains("video_versions"),
+                  let obj=try? JSONSerialization.jsonObject(with:Data(html[r].utf8)) else{continue}
+            visit(obj,0)
+            if !videos.isEmpty{break}
+        }
+        return videos
+    }
+    static func resolve(_ u:URL,_ code:String)throws -> [URL] {
+        let page="https://www.threads.com"+u.path
+        let data:Data
+        do {
+            data=try run("/usr/bin/curl",["-q","-fsSL","--compressed","--max-time","18","--max-filesize","16777216","--retry","1","--proto","=https","--proto-redir","=https","--",page])
+        }catch{throw Problem("Threads gönderisine erişilemedi. Bağlantıyı ve gönderinin herkese açık olduğunu kontrol edin.")}
+        let urls=try videos(String(decoding:data,as:UTF8.self),code)
+        guard !urls.isEmpty else{throw Problem("Threads indirilebilir bir video sunmadı. Gönderi oturum gerektirebilir. Safari’de videoyu açıp tekrar deneyin.")}
+        return urls
+    }
+}
 private func probeSource(_ u:URL,_ trace:MediaTrace?,_ context:SafariRequestContext?)throws ->Info {
+    if let code=ThreadsPost.code(u){
+        let urls=try ThreadsPost.resolve(u,code)
+        let formats=urls.indices.map{Format(id:"threads-"+String($0),label:"Video "+String($0+1)+" · En iyi MP4")}
+        return Info(title:"Threads "+code,formats:formats,thumbnail:nil)
+    }
     if direct(u){return Info(title:u.deletingPathExtension().lastPathComponent,formats:[Format(id:"best",label:"Otomatik (En iyi kalite)")],thumbnail:nil)}
     trace?.add("yt-dlp","start")
     let data:Data
@@ -606,12 +659,29 @@ private func checkExtractorResume(_ work:URL, _ url:URL, _ format:String,_ conte
 @discardableResult
 func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),progress:@escaping(Double,String)->Void)throws -> SavedFile {
     let trace=MediaTrace(job.id.uuidString,job.url);trace?.add("download","start")
-    do {let out=try performDownload(job,folder:folder,control:control,trace:trace,progress:progress);trace?.finish("download");return out}
+    do {
+        var retries=0
+        while true {
+            try control.check()
+            do {
+                let out=try performDownload(job,folder:folder,control:control,trace:trace,progress:progress)
+                trace?.finish("download");return out
+            } catch let e as Problem where e.reason=="direct-network" && retries<2 {
+                retries+=1
+                for _ in 0..<(10*retries){try control.check();Thread.sleep(forTimeInterval:0.1)}
+            }
+        }
+    }
     catch {trace?.finish("download",error);throw error}
 }
 private func performDownload(_ job:Job,folder:URL,control:TransferControl=TransferControl(),trace:MediaTrace?,progress:@escaping(Double,String)->Void)throws -> SavedFile {
     if let tracks=job.browserTracks {return try publishBrowserTransfer(job,tracks,folder,control,progress)}
-    let u=try checked(job.url)
+    var u=try checked(job.url)
+    if let code=ThreadsPost.code(u),job.format.hasPrefix("threads-"){
+        let urls=try ThreadsPost.resolve(u,code)
+        guard let index=Int(job.format.dropFirst(8)),urls.indices.contains(index) else{throw Problem("Threads videosu değişti. Kaliteleri yeniden getirin.")}
+        u=urls[index]
+    }
     guard validID(job.format) else{throw Problem("Kalite seçimi geçersiz.")}
     try mkdir(folder)
     guard let work=try partialDirectory(job,folder,create:true) else{throw Problem("Çalışma klasörü oluşturulamadı.")}
@@ -689,6 +759,9 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
         }
         let mime=String(decoding:pipe.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self).lowercased()
         if p.terminationStatus != 0 {logDetail("curl","Çıkış: \(p.terminationStatus) "+((try? String(contentsOf:errFile,encoding:.utf8)) ?? ""))}
+        if let code=lastHTTP,[408,429,500,502,503,504].contains(code),p.terminationStatus != 0 {
+            throw Problem("Sunucu geçici olarak yanıt veremiyor (HTTP \(code)).",reason:"direct-network")
+        }
         if existing>0 && [22,33,36].contains(p.terminationStatus){throw Problem("Kaynak devam isteğini reddetti. Kısmi dosya korundu. Yeniden Başlat seçeneğini kullanın.")}
         guard p.terminationStatus==0,!mime.contains("text/"),!mime.contains("json"),(try? tmp.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0 > 0 else{
             if !fm.fileExists(atPath:tmp.path){try? cleanWork(work)}
@@ -696,7 +769,7 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
             // error headers. Report the final response, even without tracing.
             if let code=lastHTTP,let problem=mediaHTTPFailure(code){throw problem}
             switch p.terminationStatus {
-            case 5,6,7,18,28,52,55,56: throw Problem("Ağ aktarımı kesildi veya bağlantı kurulamadı.")
+            case 5,6,7,18,28,52,55,56: throw Problem("Ağ aktarımı kesildi. Bağlantınızı kontrol edip devam ettirin.",reason:"direct-network")
             case 22: throw Problem("Sunucu medya isteğini reddetti. Güncel bağlantıyı kontrol edin.")
             case 23: throw Problem("Dosya yazılamadı. İndirme klasörünü ve boş alanı kontrol edin.")
             case 0: throw Problem("Kaynak video yerine boş dosya, metin veya giriş sayfası gönderdi.")

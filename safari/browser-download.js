@@ -355,6 +355,10 @@ const browserMedia = (() => {
     const total=tracks.reduce((n,t)=>n+t.parts.length,0);
     let complete=0, index=0, bytes=0;
     let lifetime;
+    const checkpoint=async()=>{
+      while(choice.paused?.() && !signal.aborted)await new Promise(resolve=>setTimeout(resolve,150));
+      if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
+    };
     const relay=(action,fields={})=>during({begin:'nativeBegin',chunk:'nativeChunk',commit:'nativeCommit',abort:'nativeAbort'}[action],async()=>{
       let result;
       // Release races a new click when a frame closes. Retry only an
@@ -379,10 +383,12 @@ const browserMedia = (() => {
         directMP4:choice.directMP4===true,
         width:choice.width||0,turkish:choice.turkish===true,
         expectsAudio:!!choice.expectsAudio || tracks.length===2});
+      choice.started?.();
       try{lifetime=browser.runtime.connect?.({name:'kelebek-transfer:'+jobId});}catch{}
       for(const [track,{parts,extension}] of tracks.entries()){
         for(const [partIndex,part] of parts.entries()){
           if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
+          await checkpoint();
           const phase=part.mp4?'directMP4':partIndex===0 && extension==='mp4'?'initSegment':'mediaSegment';
           const result=await during(phase,()=>part.mp4?mp4Response(part,signal):request(part.url,signal,part.range)).catch(error=>{
             throw Object.assign(error,{requestUrl:part.url,track,segmentIndex:partIndex});
@@ -404,6 +410,7 @@ const browserMedia = (() => {
           }
           try {
             while(true){
+              await checkpoint();
               file?.reset();
               const {done,value}=await during(phase,()=>reader.read());
               file?.idle();
@@ -433,6 +440,7 @@ const browserMedia = (() => {
         }
       }
       if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
+      await checkpoint();
       return await relay('commit',{index});
     } catch(error){
       if(!signal.aborted)record(error);

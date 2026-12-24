@@ -26,7 +26,14 @@ func exact(_ n:Int)->Data? {
     while d.count<n {let part=FileHandle.standardInput.readData(ofLength:n-d.count);if part.isEmpty{return nil};d.append(part)}
     return d
 }
+// Installed by the app only. Native messaging helpers keep their disk fallback.
+var safariCommand: ((UUID,String,Double?) -> [String:Any])?
 func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
+    if !wake,let action=m["action"] as? String,["status","pause","resume","cancel"].contains(action),
+       let raw=m["jobId"] as? String,let id=UUID(uuidString:raw),let command=safariCommand {
+        let fraction=m["progress"] as? Double
+        return DispatchQueue.main.sync { command(id,action,fraction) }
+    }
     if !wake,let action=m["action"] as? String,action.hasPrefix("browser-hls-"),
        let raw=m["jobId"] as? String,let id=UUID(uuidString:raw){
         let reply=try BrowserTransfers.shared.handle(action,id,m)
@@ -161,6 +168,11 @@ private final class BrowserTransfers: @unchecked Sendable {
         let folder=browserTransferFolder(id)
         if fm.fileExists(atPath:folder.path){try fm.removeItem(at:folder)}
         transfers.removeValue(forKey:id)
+        DispatchQueue.main.async { _=safariCommand?(id,"interrupted",nil) }
+    }
+    func heartbeat(_ id:UUID){
+        lock.lock();defer{lock.unlock()}
+        if transfers[id] != nil {transfers[id]?.updated=Date()}
     }
     private func accepted(_ id:UUID)throws -> Bool {
         let entry=inbox.appendingPathComponent(id.uuidString+".json")
@@ -215,6 +227,7 @@ private final class BrowserTransfers: @unchecked Sendable {
                 reply["blockStream"]=descriptor
             }
             transfers[id]=transfer
+            DispatchQueue.main.async { _=safariCommand?(id,"receiving",nil) }
             return reply
         case "browser-hls-chunk":
             guard cancelled[id]==nil,var transfer=transfers[id] else{throw Problem("Safari aktarımı artık etkin değil.",reason:"missing-job")}

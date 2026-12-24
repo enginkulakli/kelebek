@@ -28,6 +28,26 @@ import Foundation
         try Data().write(to:blocked)
         let issues=register(root:root,executable:URL(fileURLWithPath:"/Applications/Kelebek.app/Contents/MacOS/Kelebek"),chromiumID:"fixture")
         precondition(issues.count==1 && issues[0].contains("Firefox"))
-        print("SETTINGS_HISTORY_OK")
+        for suffix in ["net","com"] {
+            let link=try checked("https://www.threads."+suffix+"/@a/post/abc?x=y")
+            precondition(ThreadsPost.code(link)=="abc")
+        }
+        let html=#"<script type="application/json">[{"code":"other","video_versions":[{"url":"https://x.fbcdn.net/other.mp4"}]},{"code":"abc","carousel_media":[{"video_versions":[{"width":120,"height":90,"url":"https://x.fbcdn.net/low.mp4"},{"width":1920,"height":1080,"url":"https://x.fbcdn.net/high.mp4"}]},{"video_versions":[{"url":"https://a.cdninstagram.com/next.mp4"}]}]}]</script>"#
+        let urls=try ThreadsPost.videos(html,"abc")
+        precondition(urls.map{$0.lastPathComponent}==["high.mp4","next.mp4"])
+        let id=UUID()
+        _=store.command(id,"receiving")
+        _=store.command(id,"receiving")
+        _=store.command(id,"status",0.42)
+        precondition(store.receiving.count==1 && store.receiving.first?.fraction==0.42)
+        precondition(store.command(id,"pause")["status"] as? String=="Duraklatıldı")
+        precondition(store.command(id,"resume")["status"] as? String=="Aktarılıyor")
+        _=store.command(id,"interrupted")
+        precondition(store.receiving.isEmpty && store.jobs.first?.status=="Kesildi")
+        let queued=Job(url:"https://example.invalid/a.mp4",format:"best",quality:"MP4",title:"Test")
+        store.jobs.append(queued)
+        _=store.command(queued.id,"pause")
+        precondition(store.command(queued.id,"cancel")["status"] as? String=="İptal edildi")
+        print("SETTINGS_HISTORY_OK THREADS_CONTROL_OK")
     }
 }

@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 app=build/root/Kelebek.app/Contents
-export KELEBEK_MAC_VERSION=0.3.5 KELEBEK_MAC_BUILD=21
+export KELEBEK_MAC_VERSION=0.3.5 KELEBEK_MAC_BUILD=22
 export KELEBEK_GIT_COMMIT="$(git rev-parse HEAD)"
 export KELEBEK_SIGN_ID="${KELEBEK_SIGN_ID:--}"
 if [[ -n ${KELEBEK_NOTARY_PROFILE:-} && ( $KELEBEK_SIGN_ID != 'Developer ID Application:'* || ${KELEBEK_INSTALLER_ID:-} != 'Developer ID Installer:'* ) ]]; then
@@ -51,7 +51,7 @@ PY
 args=()
 if [[ -n ${KELEBEK_INSTALLER_ID:-} ]]; then args+=(--sign "$KELEBEK_INSTALLER_ID"); fi
 pkgbuild --root build/root --component-plist build/components.plist --install-location /Applications \
-    --identifier tr.kelebek.indir.pkg --version "$KELEBEK_MAC_VERSION" ${args[@]+"${args[@]}"} "$pkg"
+    --identifier tr.kelebek.indir.pkg --version "$KELEBEK_MAC_VERSION.$KELEBEK_MAC_BUILD" ${args[@]+"${args[@]}"} "$pkg"
 if [[ -n ${KELEBEK_NOTARY_PROFILE:-} ]]; then
     xcrun notarytool submit "$pkg" --keychain-profile "$KELEBEK_NOTARY_PROFILE" --wait
     xcrun stapler staple "$pkg"

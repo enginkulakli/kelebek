@@ -62,13 +62,28 @@ browser.runtime.onConnect?.addListener(port=>transferBlocks.watch(port,abortAban
 browser.tabs?.onRemoved?.addListener(id=>transferBlocks.tabClosed(id,abortAbandoned));
 let sources=()=>[];
 try {sources=observeMedia(browser,true);} catch { /* Resource Timing remains available in the frame. */ }
+// Only store opaque task IDs for the lifetime of this tab.
+const tabJobs=new Map();
+browser.tabs?.onRemoved?.addListener(id=>tabJobs.delete(id));
 browser.runtime.onMessage.addListener((message,sender)=>{
   if(!sender.tab || !parseHttpUrl(sender.url || sender.tab.url)) return;
+  if(message.action==='watch-job' || message.action==='restore-job'){
+    const id=sender.tab.id;
+    if(id==null || typeof message.key!=='string')return;
+    const key=new URL(sender.url || sender.tab.url).origin+'|'+message.key;
+    const jobs=tabJobs.get(id) || new Map();
+    if(message.action==='watch-job'){
+      if(message.jobId)jobs.set(key,message.jobId);else jobs.delete(key);
+      if(jobs.size>48)jobs.delete(jobs.keys().next().value);
+      tabJobs.set(id,jobs);
+    }
+    return Promise.resolve({jobId:jobs.get(key)});
+  }
   if(message.action==='sources')return Promise.resolve(sources(sender));
   if(message.action==='browser-hls-chunk' && transferBlocks.hasStream(message.jobId))
     return transferBlocks(message,sendBlockFallback).catch(nativeFailure);
   if(!message.action?.startsWith('browser-hls-') && !['trace-state','trace','trace-open'].includes(message.action))
-  if(message.action==='status' ? typeof message.jobId!=='string' : (!['probe','enqueue'].includes(message.action) || !parseHttpUrl(message.url))) return;
+  if(['status','pause','resume','cancel'].includes(message.action) ? typeof message.jobId!=='string' : (!['probe','enqueue'].includes(message.action) || !parseHttpUrl(message.url))) return;
   return browser.storage.local.get('pairKey').then(async ({pairKey})=>{
     if(message.action==='browser-hls-begin')
       await browser.storage.local.get(null).then(retryAborts).catch(scheduleRecovery);
