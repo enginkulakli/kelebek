@@ -11,7 +11,7 @@ permissions:
 jobs:
   packages:
     name: macOS ARM64 PKG
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -24,6 +24,9 @@ jobs:
       - run: scripts/package-mac.sh
       - run: python3 tests/packaged-trace.py
       - run: python3 -m pip install imageio-ffmpeg==0.6.0
+      - run: swiftc -swift-version 5 -target arm64-apple-macos13 -module-cache-path build/cache -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/browser-host.swift -o build/browser-host
+      - run: swiftc -swift-version 5 -target arm64-apple-macos13 -module-cache-path build/cache -parse-as-library safari/{Channel,Handler}.swift tests/safari-client.swift -o build/browser-client
+      - run: KELEBEK_LONG_HLS=1 python3 tests/browser-context.py
       - run: KELEBEK_LOCAL_MP4=1 python3 tests/packaged-media.py
       - run: node tests/extension.cjs
       - run: node tests/overlay.cjs
@@ -37,9 +40,6 @@ jobs:
           build/settings_history
       - run: swiftc -swift-version 5 -target arm64-apple-macos13 -module-cache-path build/cache -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/safari-referer.swift -o build/safari-referer
       - run: python3 tests/safari-referer.py
-      - run: swiftc -swift-version 5 -target arm64-apple-macos13 -module-cache-path build/cache -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/browser-host.swift -o build/browser-host
-      - run: swiftc -swift-version 5 -target arm64-apple-macos13 -module-cache-path build/cache -parse-as-library safari/{Channel,Handler}.swift tests/safari-client.swift -o build/browser-client
-      - run: KELEBEK_LONG_HLS=1 python3 tests/browser-context.py
       - run: python3 -m pip install playwright==1.55.0
       - run: python3 -m playwright install webkit
       - run: KELEBEK_WEBKIT=1 python3 tests/browser-context.py
