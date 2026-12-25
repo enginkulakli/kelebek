@@ -36,6 +36,7 @@ private struct Home:View {
     @Environment(\.scenePhase) private var phase
     @LocalState private var tab=0
     @LocalState private var inbox=[(URL,URL)]()
+    @FocusState private var editingLink:Bool
     @LocalState private var text=""
     @LocalState private var choices=[MediaChoice]()
     @LocalState private var selected:URL?
@@ -63,7 +64,9 @@ private struct Home:View {
                     Section {
                         TextField("Video veya gönderi bağlantısı",text:$text,axis:.vertical)
                             .keyboardType(.URL).autocorrectionDisabled().textInputAutocapitalization(.never).lineLimit(1...3)
-                            .onChange(of:text) { _,value in
+                            .focused($editingLink)
+                            .onChange(of:text) { old,value in
+                                if editingLink, value.count > old.count+1, (try? SocialLink.input(value)) != nil {editingLink=false}
                                 if value != inspected {request?.cancel();busy=false;choices=[];message=""}
                             }
                         HStack {
@@ -92,6 +95,13 @@ private struct Home:View {
                             description:Text("Bir bağlantı yapıştırın veya Safari’de Paylaş menüsünden Kelebek’i seçin."))
                             .listRowBackground(Color.clear)
                     } else {Section("İndirmeler"){ForEach(active){row in transfer(row)}}}
+                }
+                .scrollDismissesKeyboard(.immediately)
+                .toolbar {
+                    ToolbarItemGroup(placement:.keyboard) {
+                        Spacer()
+                        Button("Bitti"){editingLink=false}
+                    }
                 }
                 .navigationTitle("Kelebek")
             }.tabItem{Label("İndirmeler",systemImage:"arrow.down.circle")}.tag(0)
@@ -164,6 +174,7 @@ private struct Home:View {
         inbox=Inbox.pending().filter{seen.insert($0.1).inserted}
     }
     private func inspect(_ raw:String) {
+        editingLink=false
         request?.cancel();inspected=raw;choices=[];busy=true;message=""
         request=Task{
             defer {if !Task.isCancelled {busy=false}}

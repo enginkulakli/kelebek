@@ -13,6 +13,18 @@ private final class Redirects:NSObject,URLSessionTaskDelegate {
 }
 
 enum Resolver {
+    static func request(_ url:URL,source:URL?=nil)->URLRequest {
+        var request=URLRequest(url:url)
+        let site=SocialLink.site(source ?? url)
+        if site == .youtube || site == .instagram {
+            request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",forHTTPHeaderField:"User-Agent")
+            if source != nil,site?.acceptsMedia(url)==true {
+                request.setValue(site == .youtube ? "https://www.youtube.com/" : "https://www.instagram.com/",forHTTPHeaderField:"Referer")
+            }
+        }
+        return request
+    }
+
     static func resolve(_ raw:String) async throws -> [MediaChoice] {
         let url=SocialLink.normalized(Inbox.canonical(try SocialLink.input(raw)))
         guard url.scheme=="https" else {throw Problem("HTTPS bağlantısı gerekli.")}
@@ -41,7 +53,7 @@ enum Resolver {
         defer {session.invalidateAndCancel()}
         var resolved=url
         func page(_ url:URL,embed:Bool) async throws -> [MediaChoice] {
-            let (stream,response)=try await session.bytes(from:url)
+            let (stream,response)=try await session.bytes(for:Self.request(url))
             guard let http=response as? HTTPURLResponse,let final=http.url, (200...299).contains(http.statusCode) else{
                 throw Problem("\(site.rawValue) gönderiye erişim vermedi. Herkese açık bağlantıyı kontrol edin.")
             }
@@ -61,8 +73,13 @@ enum Resolver {
                 return urls.enumerated().map{MediaChoice(url:$0.element,label:"Video \($0.offset+1) · En iyi MP4",height:0)}
             }
             if host == .instagram {
+                if let requested=ProgressiveMedia.identifier(url,host), ProgressiveMedia.identifier(final,host) != requested {return []}
                 let parts=final.pathComponents
                 if let i=parts.firstIndex(where:{["reel","reels","p","tv"].contains($0)}),i+1<parts.count {
+                    if embed, parts[i+1]==ProgressiveMedia.identifier(url,host) {
+                        let items=try ProgressiveMedia.instagramEmbed(html,id:parts[i+1])
+                        if !items.isEmpty {return items}
+                    }
                     let urls=try ThreadsPost.videos(html,parts[i+1],embedded:embed)
                     if !urls.isEmpty {return urls.enumerated().map{MediaChoice(url:$0.element,label:"Video \($0.offset+1) · MP4",height:0)}}
                 }
@@ -71,7 +88,12 @@ enum Resolver {
             if !streams.isEmpty {return streams}
             return try MediaChoice.previews(html,site:host)
         }
-        var choices=try await page(url,embed:false)
+        var choices=[MediaChoice]()
+        do {choices=try await page(url,embed:false)}
+        catch let e as Problem where site == .instagram && e.reason=="unknown" && ProgressiveMedia.identifier(url,site) != nil {
+            // An Instagram login redirect can leave the public embed available.
+            resolved=url
+        }
         if choices.isEmpty,site == .threads,let code=ThreadsPost.code(url) {
             let pageView=await RenderedPost(code:code)
             let rendered=await pageView.load(url)
@@ -80,10 +102,10 @@ enum Resolver {
             if choices.isEmpty {choices=try await page(url.appendingPathComponent("embed"),embed:true)}
         }
         if choices.isEmpty,site == .instagram,let id=ProgressiveMedia.identifier(url,site),
-           ProgressiveMedia.identifier(resolved,site)==id,SocialLink.site(resolved)==site {
+           !id.isEmpty, SocialLink.site(resolved)==site {
             let original=resolved
             do {choices=try await page(url.appendingPathComponent("embed/"),embed:true)}
-            catch let error as Problem where error.reason=="drm" {throw error}
+            catch let error as Problem where ["drm","restricted"].contains(error.reason) {throw error}
             catch {try Task.checkCancellation()}
             resolved=original
         }
@@ -91,6 +113,32 @@ enum Resolver {
            let id=ProgressiveMedia.identifier(resolved,host),!id.isEmpty {
             let player=await PublicPlayer(site:host,id:id)
             choices=await player.resolve(resolved)
+        }
+        if site == .youtube {
+            var verified=[MediaChoice]()
+            var forbidden=false
+            var tested=[URL:Bool]()
+            for choice in choices {
+                try Task.checkCancellation()
+                for media in [choice.url,choice.audioURL].compactMap({$0}) where tested[media]==nil {
+                    var probe=Self.request(media,source:url)
+                    probe.setValue("bytes=0-1023",forHTTPHeaderField:"Range")
+                    do {
+                        let (bytes,response)=try await session.bytes(for:probe)
+                        defer {bytes.task.cancel()}
+                        if (response as? HTTPURLResponse)?.statusCode==403 {forbidden=true}
+                        let type=response.mimeType ?? ""
+                        tested[media]=[200,206].contains((response as? HTTPURLResponse)?.statusCode ?? 0)
+                            && (type=="video/mp4" || type=="audio/mp4" || type=="application/octet-stream")
+                    } catch {try Task.checkCancellation();tested[media]=false}
+                }
+                if tested[choice.url]==true && (choice.audioURL.map{tested[$0]==true} ?? true) {verified.append(choice)}
+            }
+            guard !verified.isEmpty else {
+                if forbidden {throw Problem("YouTube indirme isteğini reddetti (HTTP 403). Erişilebilir MP4 bulunamadı.")}
+                throw Problem(choices.isEmpty ? "YouTube bu video için doğrudan MP4 adresi sunmadı." : "YouTube medya isteğini doğrulamadı. Kaliteleri yeniden getirin.")
+            }
+            return verified
         }
         if choices.isEmpty,site == .instagram {
             throw Problem("Instagram bu gönderinin video dosyasını paylaşmadı. Safari’de Reel’i oynatıp Kelebek menüsünde varsa doğrudan videoyu seçin.")
@@ -126,6 +174,34 @@ enum ProgressiveMedia {
         }
     }
 
+    // Polaris places a JSON-encoded string inside a ServerJS call.
+    // Decode only the literal, never evaluate the surrounding JavaScript.
+    static func instagramEmbed(_ html:String,id:String)throws->[MediaChoice] {
+        let marker=try NSRegularExpression(pattern:#""contextJSON"\s*:\s*""#)
+        let bytes=Array(html.utf8)
+        for m in marker.matches(in:html,range:NSRange(html.startIndex...,in:html)).prefix(12) {
+            guard let r=Range(m.range,in:html) else{continue}
+            let start=html.utf8.distance(from:html.startIndex,to:r.upperBound)-1
+            var i=start+1
+            while i<bytes.count && bytes[i] != 34 {i += bytes[i]==92 ? 2:1}
+            guard i<bytes.count,
+                  let json=try? JSONDecoder().decode(String.self,from:Data(bytes[start...i])),
+                  let root=try? JSONSerialization.jsonObject(with:Data(json.utf8)) as? Object,
+                  let context=root["context"] as? Object,context["shortcode"] as? String==id,
+                  let media=(root["gql_data"] as? Object)?["shortcode_media"] as? Object,
+                  media["shortcode"] as? String==id else{continue}
+            guard context["copyright_blocked"] as? Bool != true,media["has_drm"] as? Bool != true,
+                  media["is_private"] as? Bool != true,media["downloadable"] as? Bool != false,
+                  (media["owner"] as? Object)?["is_private"] as? Bool != true else{
+                throw Problem("Instagram bu videoya erişim izni vermedi.",reason:"restricted")
+            }
+            if let raw=media["video_url"] as? String,let u=ThreadsPost.mediaURL(raw),u.port==nil {
+                return [MediaChoice(url:u,label:"Reel · MP4",height:0)]
+            }
+        }
+        return []
+    }
+
     static func choices(_ html:String,url:URL,site:SocialLink) throws ->[MediaChoice] {
         guard SocialLink.site(url)==site,let id=identifier(url,site),!id.isEmpty else{return []}
         let denied=Problem("Bu gönderi için doğrudan indirme izni yok veya video korumalı.",reason:"restricted")
@@ -149,6 +225,26 @@ enum ProgressiveMedia {
                           v["audioQuality"] != nil || v["audioChannels"] != nil,
                           v["drmFamilies"]==nil,v["signatureCipher"]==nil,v["cipher"]==nil else{continue}
                     add(v["url"],height:v["height"] as? Int ?? 0)
+                }
+                let adaptive=(streams["adaptiveFormats"] as? [Object] ?? []).filter {
+                    $0["drmFamilies"]==nil && $0["signatureCipher"]==nil && $0["cipher"]==nil &&
+                    $0["url"] is String && $0["targetDurationSec"]==nil
+                }
+                let audio=adaptive.filter {
+                    let mime=$0["mimeType"] as? String ?? ""
+                    let track=$0["audioTrack"] as? Object
+                    return mime.hasPrefix("audio/mp4") && mime.contains("mp4a") &&
+                        (track==nil || track?["audioIsDefault"] as? Bool==true)
+                }.sorted{($0["bitrate"] as? Int ?? 0)>($1["bitrate"] as? Int ?? 0)}
+                if let raw=audio.first?["url"] as? String,let sound=try? checked(raw),site.acceptsMedia(sound) {
+                    for v in adaptive {
+                        let mime=v["mimeType"] as? String ?? ""
+                        guard mime.hasPrefix("video/mp4"),mime.contains("avc1") || mime.contains("hvc1"),
+                              let h=v["height"] as? Int,h>0,!choices.contains(where:{$0.height==h}) else{continue}
+                        let count=choices.count
+                        add(v["url"],height:h)
+                        if choices.count>count {choices[count].audioURL=sound}
+                    }
                 }
             case .facebook:
                 add(item["browser_native_hd_url"] ?? item["playable_url_quality_hd"],label:"HD · MP4")

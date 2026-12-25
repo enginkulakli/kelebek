@@ -25,6 +25,18 @@ import Foundation
             do { _=try parse(u,s);preconditionFailure("restricted source") }
             catch let e as Problem {precondition(e.reason=="restricted")}
         }
+        let paired=try parse(youtube,#"{"videoDetails":{"videoId":"target"},"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"mimeType":"video/mp4; codecs=avc1","height":1080,"url":"https://a.googlevideo.com/hd"},{"mimeType":"video/mp4; codecs=avc1","height":720,"signatureCipher":"protected","url":"https://a.googlevideo.com/blocked"},{"mimeType":"audio/mp4; codecs=mp4a","url":"https://a.googlevideo.com/audio"}]}}"#)
+        precondition(paired.count==1 && paired[0].height==1080 && paired[0].audioURL?.path=="/audio")
+        let noAudio=try parse(youtube,#"{"videoDetails":{"videoId":"target"},"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"mimeType":"video/mp4; codecs=avc1","height":1080,"url":"https://a.googlevideo.com/hd"}]}}"#)
+        precondition(noAudio.isEmpty)
+        let embed=#"<script>s.handle({"contextJSON":"{\"context\":{\"shortcode\":\"Test_1\",\"copyright_blocked\":false},\"gql_data\":{\"shortcode_media\":{\"shortcode\":\"Test_1\",\"video_url\":\"https://a.cdninstagram.com/v.mp4?token=test\"}}}"})</script>"#
+        let matched=try ProgressiveMedia.instagramEmbed(embed,id:"Test_1")
+        let other=try ProgressiveMedia.instagramEmbed(embed,id:"Other")
+        precondition(matched.first?.url==signed && other.isEmpty)
+        do {
+            _=try ProgressiveMedia.instagramEmbed(embed.replacingOccurrences(of:"false",with:"true"),id:"Test_1")
+            preconditionFailure("blocked embed")
+        } catch let e as Problem {precondition(e.reason=="restricted")}
         print("IOS_PROGRESSIVE_ID_AUDIO_AND_AUTHORIZATION_OK")
     }
 }

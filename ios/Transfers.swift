@@ -10,7 +10,15 @@ enum Phase:String,Codable {
 struct Download:Identifiable,Codable {
     var id=UUID()
     let source:URL
-    let url:URL
+    var url:URL
+    var audioURL:URL?
+    var fetchingAudio:Bool?
+    var videoPart:URL {file.appendingPathExtension("video.mp4")}
+    var audioPart:URL {file.appendingPathExtension("audio.m4a")}
+    var merged:URL {file.appendingPathExtension("merged.mp4")}
+    func cleanParts() {
+        for path in [videoPart,audioPart,merged] {try? FileManager.default.removeItem(at:path)}
+    }
     let quality:String
     let height:Int
     var title:String
@@ -122,7 +130,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             warning="Bu indirme zaten listede.";return
         }
         let name=SocialLink.site(source)?.rawValue ?? source.deletingPathExtension().lastPathComponent
-        let job=Download(source:source,url:choice.url,quality:choice.label,height:choice.height,title:name.isEmpty ? "Video" : String(name.prefix(90)))
+        let job=Download(source:source,url:choice.url,audioURL:choice.audioURL,quality:choice.label,height:choice.height,title:name.isEmpty ? "Video" : String(name.prefix(90)))
         jobs.insert(job,at:0)
         guard save() else {jobs.removeFirst();return}
         start(job.id)
@@ -135,7 +143,8 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         if let data=try? Data(contentsOf:row.resumeFile), !data.isEmpty {
             task=session.downloadTask(withResumeData:data)
         } else {
-            task=session.downloadTask(with:row.url)
+            let target=row.fetchingAudio==true ? (row.audioURL ?? row.url):row.url
+            task=session.downloadTask(with:Resolver.request(target,source:row.source))
             jobs[i].sample=TransferSample(bytes:0,total:nil,speed:0)
         }
         task.taskDescription=id.uuidString
@@ -167,11 +176,32 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     func resume(_ id:UUID) {
         guard let i=index(id),[.paused,.failed].contains(jobs[i].phase),!stopping.contains(id) else{return}
         jobs[i].attempts=0
+        let row=jobs[i]
+        if row.phase == .failed && row.note.contains("403") && SocialLink.site(row.source) == .youtube {
+            jobs[i].phase = .retry
+            jobs[i].note="Video bağlantısı yenileniyor…"
+            Task { @MainActor in
+                let options=try? await Resolver.resolve(row.source.absoluteString)
+                guard let j=index(id),jobs[j].phase == .retry else{return}
+                guard let pick=options?.first(where:{$0.height==row.height}) else {
+                    failure(j,"HTTP 403 · YouTube bu kalite için erişilebilir adres vermedi.",transient:false)
+                    return
+                }
+                row.cleanParts()
+                record(nil,id)
+                jobs[j].url=pick.url
+                jobs[j].audioURL=pick.audioURL
+                jobs[j].fetchingAudio=false
+                start(id)
+            }
+            return
+        }
         start(id)
     }
     func cancel(_ id:UUID) {
         guard let i=index(id),![.checking,.done].contains(jobs[i].phase) else{return}
         jobs[i].phase = .cancelled;jobs[i].note=""
+        jobs[i].cleanParts()
         tasks.removeValue(forKey:id)?.cancel()
         meters[id]=nil
         try? fm.removeItem(at:jobs[i].resumeFile)
@@ -205,7 +235,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         guard let i=current(task) else{return}
         let id=jobs[i].id
         jobs[i].phase = .active
-        jobs[i].note=""
+        jobs[i].note=jobs[i].audioURL==nil ? "" : (jobs[i].fetchingAudio==true ? "Ses · 2/2":"Görüntü · 1/2")
         jobs[i].sample=meters[id,default:RateMeter()].update(bytes,total:total)
         if lastSave.timeIntervalSinceNow < -1 {save()}
     }
@@ -237,6 +267,10 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         let row=jobs[i]
         tasks[row.id]=nil;meters[row.id]=nil
         guard [200,206].contains(http.statusCode) else {
+            if http.statusCode==403,SocialLink.site(row.source) == .youtube {
+                failure(i,"YouTube erişimi reddetti (HTTP 403). Devam et ile bağlantıyı yenileyebilirsiniz.",transient:false)
+                return
+            }
             failure(i,"Sunucu HTTP \(http.statusCode) döndürdü. Bağlantıyı kontrol edin.",transient:Recovery.retryable.contains(http.statusCode))
             return
         }
@@ -246,8 +280,15 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             let start=http.statusCode==206 ? Int64(headers["content-range"]?.split(separator:" ").last?.split(separator:"-").first ?? "") ?? -1:0
             guard Recovery.complete(status:http.statusCode,headers:headers,size:size,start:start),
                   !(http.mimeType ?? "").hasPrefix("text/") else{throw Problem("Dosya eksik veya sunucu video göndermedi.")}
-            if fm.fileExists(atPath:row.file.path) {try fm.removeItem(at:row.file)}
-            try fm.moveItem(at:location,to:row.file)
+            let target=row.audioURL==nil ? row.file : (row.fetchingAudio==true ? row.audioPart:row.videoPart)
+            if fm.fileExists(atPath:target.path) {try fm.removeItem(at:target)}
+            try fm.moveItem(at:location,to:target)
+            if row.audioURL != nil && row.fetchingAudio != true {
+                jobs[i].fetchingAudio=true
+                record(nil,row.id)
+                self.start(row.id)
+                return
+            }
             jobs[i].sample=TransferSample(bytes:size,total:size,speed:0)
             jobs[i].phase = .checking
             record(nil,row.id);save()
@@ -275,7 +316,12 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             self.finishEvents()
         }
         verificationTasks[id]=Task { @MainActor in
-            let valid=await Self.verify(row)
+            var merged=true
+            if row.audioURL != nil && !fm.fileExists(atPath:row.file.path) {
+                jobs[i].note="Ses ve görüntü birleştiriliyor…"
+                do {try await Self.combine(row)} catch {merged=false}
+            }
+            let valid=merged ? await Self.verify(row):false
             guard !Task.isCancelled else{return}
             defer {
                 verificationTasks[id]=nil
@@ -284,7 +330,13 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             guard let i=index(id),jobs[i].phase == .checking else{return}
             guard valid else {
                 try? fm.removeItem(at:row.file)
+                row.cleanParts()
+                jobs[i].fetchingAudio=false
                 failure(i,"Video eksik, korumalı veya oynatılamıyor.",transient:false);return
+            }
+            row.cleanParts()
+            if let size=try? row.file.resourceValues(forKeys:[.fileSizeKey]).fileSize {
+                jobs[i].sample=TransferSample(bytes:Int64(size),total:Int64(size),speed:0)
             }
             jobs[i].phase = .done;jobs[i].completed=Date();jobs[i].note=""
             save()
@@ -293,6 +345,32 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:id.uuidString,content:c,trigger:nil))
         }
     }
+    static func combine(_ row:Download) async throws {
+        let composition=AVMutableComposition()
+        var duration:Double?
+        for (url,type) in [(row.videoPart,AVMediaType.video),(row.audioPart,AVMediaType.audio)] {
+            let asset=AVURLAsset(url:url)
+            guard try await !asset.load(.hasProtectedContent),
+                  let track=try await asset.loadTracks(withMediaType:type).first,
+                  let output=composition.addMutableTrack(withMediaType:type,preferredTrackID:kCMPersistentTrackID_Invalid)
+            else {throw Problem("Medya izi eksik.")}
+            let range=try await track.load(.timeRange)
+            if let duration,abs(duration-range.duration.seconds)>0.75 {throw Problem("Ses ve görüntü süreleri uyuşmuyor.")}
+            duration=range.duration.seconds
+            try output.insertTimeRange(range,of:track,at:.zero)
+            if type == .video {output.preferredTransform=try await track.load(.preferredTransform)}
+        }
+        try? FileManager.default.removeItem(at:row.merged)
+        guard let export=AVAssetExportSession(asset:composition,presetName:AVAssetExportPresetPassthrough)
+        else {throw Problem("MP4 oluşturulamadı.")}
+        export.outputURL=row.merged
+        export.outputFileType = .mp4
+        await withTaskCancellationHandler(operation:{await export.export()},onCancel:{export.cancelExport()})
+        try Task.checkCancellation()
+        guard export.status == .completed else {throw Problem("MP4 birleştirme başarısız.")}
+        try FileManager.default.moveItem(at:row.merged,to:row.file)
+    }
+
     static func verify(_ row:Download) async ->Bool {
         let asset=AVURLAsset(url:row.file)
         do {
@@ -303,6 +381,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             let size=try await video.load(.naturalSize)
             guard size.width>0,size.height>0,row.height==0 || Int(size.height)==row.height else{return false}
             let tracks=[video]+Array(try await asset.loadTracks(withMediaType:.audio).prefix(1))
+            if (row.audioURL != nil || SocialLink.site(row.source) == .youtube) && tracks.count<2 {return false}
             var range:(Double,Double)?
             for track in tracks {
                 let reader=try AVAssetReader(asset:asset)

@@ -187,6 +187,7 @@ struct MediaChoice: Hashable, Identifiable {
     let url:URL
     let label:String
     let height:Int
+    var audioURL:URL? = nil
     var id:URL {url}
     static func previews(_ html:String, site:SocialLink) throws -> [MediaChoice] {
         let tags=try NSRegularExpression(pattern:#"(?is)<meta\b[^>]{1,20000}>"#)
