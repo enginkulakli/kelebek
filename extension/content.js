@@ -58,7 +58,7 @@
     let target, title, jobId, sequence=0, browserChoices, browserTransfer, browserCandidate;
     const save=shadow.querySelector('.save'), link=shadow.querySelector('.save a'), hint=shadow.querySelector('.save small');
     const managed=typeof browserMedia!=='undefined' && !!cancel;
-    let watch=0, paused=false, transferred=0, streaming=false, tracking=false;
+    let watch=0, paused=false, transferred=0, streamTotal, streaming=false, tracking=false;
     const keyForVideo=()=>{
       const src=video.currentSrc || '';
       const media=src.startsWith('blob:') ? 'player'+Array.from(document.querySelectorAll('video')).indexOf(video) : parseHttpUrl(src)?.pathname;
@@ -78,7 +78,7 @@
       async function update(action='status'){
         const n=++revision;
         toggle.disabled=cancel.disabled=action!=='status';
-        const r=await chrome.runtime.sendMessage({action,jobId:id,progress:streaming?transferred:undefined}).catch(()=>null);
+        const r=await chrome.runtime.sendMessage({action,jobId:id,progress:streaming?transferred:undefined,streamTotal:streaming?streamTotal:undefined}).catch(()=>null);
         if(token!==watch || revision!==n)return;
         toggle.disabled=cancel.disabled=false;
         if(!r?.status){
@@ -253,6 +253,7 @@
           if(/\/(post|t)\//.test(parseHttpUrl(post)?.pathname || '')){
             const info=await chrome.runtime.sendMessage({action:'probe',url:post,jobId:op,traceSession,events:batch()});
             if(current!==sequence)return;
+            if(info?.protected || info?.reason==='drm'){failure(info.error || 'Bu video DRM ile korunuyor.');return;}
             if(info?.formats?.length){show(post,info);return;}
             // A public post can expose its progressive videos only to the player.
             const group=video.closest('article,[role="article"]');
@@ -327,22 +328,25 @@
               target=url;browserChoices=choices;
               select.replaceChildren(...choices.map((choice,i)=>new Option((choice.height?choice.height+'p':'Özgün kalite')+(choice.turkish?' · Türkçe':''),String(i))));
               note.textContent='Safari aktarımında sekmeyi açık tutun.';
-              // A separate audio group must keep the exact rendition chosen by the player.
-              if(managed && choices.some(c=>!c.audio && !c.turkish)){
+              if(managed && choices.some(c=>c.height && (c.audio || !c.turkish))){
                 const selected=choices;
+                const renditions=choices.slice(0,16).map(({video,audio,height,turkish})=>({video,audio,height,turkish}));
                 note.textContent='Kelebek erişimi kontrol ediliyor…';
-                chrome.runtime.sendMessage({action:'probe',url,jobId:op,traceSession,events:batch()}).then(info=>{
+                chrome.runtime.sendMessage({action:'probe',url,jobId:op,traceSession,events:batch(),renditions}).then(info=>{
                   if(sequence!==current || browserChoices!==selected || tracking || send.disabled || select.disabled)return;
                   note.textContent='Safari aktarımında sekmeyi açık tutun.';
-                  if(!info?.formats?.length || info.protected)return;
-                  const native=[];
-                  for(const c of choices){
-                    if(c.audio || c.turkish || !c.height)continue;
-                    const format=info.formats.find(f=>f.label?.split(' ')[0]===c.height+'p' && !f.id.includes('+'));
-                    if(format)native.push(new Option('Kelebek · '+format.label,'desktop:'+format.id));
+                  if(info?.protected || info?.reason==='drm'){
+                    target=null;select.hidden=send.hidden=true;failure('Bu video DRM ile korunuyor.');return;
                   }
-                  if(native.length && select.value==='0' && native[0].text?.startsWith('Kelebek · '+choices[0].height+'p')){
-                    select.replaceChildren(...native,...choices.map((c,i)=>new Option('Safari · '+(c.height?c.height+'p':'Özgün kalite')+(c.turkish?' · Türkçe':''),String(i))));
+                  if(!info?.matches || select.value!=='0')return;
+                  const label=c=>(c.height?c.height+'p':'Özgün kalite')+(c.turkish?' · Türkçe':'');
+                  const options=[];
+                  for(const [i,c] of choices.entries()){
+                    if(info.matches[i])options.push(new Option('Kelebek · '+label(c),'desktop:'+i+':'+info.matches[i]));
+                    options.push(new Option('Safari · '+label(c),String(i)));
+                  }
+                  if(Object.keys(info.matches).length){
+                    select.replaceChildren(...options);
                     note.textContent='Kelebek ile sekmeyi kapatabilirsiniz. Safari seçeneği sekme gerektirir.';
                   }
                 }).catch(()=>{if(current===sequence && browserChoices===selected)note.textContent='Safari aktarımında sekmeyi açık tutun.';});
@@ -452,7 +456,7 @@
           playerDuration:Number.isFinite(video.duration) && video.duration>0 ? video.duration : null};
         if(managed){
           choice.paused=()=>paused;
-          choice.started=()=>{if(!controller.signal.aborted){streaming=true;transferred=0;monitor(jobId)}};
+          choice.started=()=>{if(!controller.signal.aborted){streaming=true;transferred=0;streamTotal=undefined;monitor(jobId)}};
         }
         if(jobId)op=operationId();
         jobId=op;
@@ -465,6 +469,7 @@
           await browserMedia.transfer(attempt.id,choice,controller.signal,(done,total,bytes)=>{
             if(current!==sequence)return;
             transferred=total?done/total:0;
+            if(choice.directMP4 && total>0)streamTotal=total;
             if(tracking)return;
             note.textContent=choice.directMP4?
               `Safari MP4 · ${total?'%'+Math.floor(100*done/total)+' · ':''}${(bytes/1048576).toFixed(1)} MB`:
@@ -491,7 +496,13 @@
       const sentSequence=sequence;
       jobId=jobId||op;mark('queue','sent',{url:target});
       const submitted=jobId;
-      try {const r=await chrome.runtime.sendMessage({action:'enqueue',url:target,format:select.value.replace(/^desktop:/,''),title:title || 'Safari videosu',jobId,traceSession,events:batch(),quality:select.selectedOptions[0]?.text?.replace(/^Kelebek · /,''),expectsAudio:!!(video.audioTracks?.length || video.webkitAudioDecodedByteCount>0 || browserChoices?.some(c=>c.expectsAudio))});
+      const match=select.value.match(/^desktop:(\d+):(.+)$/);
+      const choice=match?browserChoices?.[Number(match[1])]:null;
+      const metadata=choice?{matchedHLS:true,height:choice.height,width:choice.width,
+        duration:Number.isFinite(video.duration)?video.duration:undefined}:{};
+      try {const r=await chrome.runtime.sendMessage({action:'enqueue',url:target,format:match?match[2]:select.value,
+        title:title || 'Safari videosu',jobId,traceSession,events:batch(),quality:select.selectedOptions[0]?.text?.replace(/^Kelebek · /,''),
+        expectsAudio:!!(video.audioTracks?.length || video.webkitAudioDecodedByteCount>0 || choice?.expectsAudio),...metadata});
         if(sendingPage!==route() || sequence!==sentSequence){
           if(managed && r?.ok)void remember('watch-job',sendingKey,submitted);
           return;

@@ -57,6 +57,13 @@ enum Resolver {
                 let urls=try ThreadsPost.videos(html,code,embedded:embed)
                 return urls.enumerated().map{MediaChoice(url:$0.element,label:"Video \($0.offset+1) · En iyi MP4",height:0)}
             }
+            if host == .instagram {
+                let parts=final.pathComponents
+                if let i=parts.firstIndex(where:{["reel","reels","p","tv"].contains($0)}),i+1<parts.count {
+                    let urls=try ThreadsPost.videos(html,parts[i+1])
+                    if !urls.isEmpty {return urls.enumerated().map{MediaChoice(url:$0.element,label:"Video \($0.offset+1) · MP4",height:0)}}
+                }
+            }
             return try MediaChoice.previews(html,site:host)
         }
         var choices=try await page(url,embed:false)

@@ -31,6 +31,7 @@ var safariCommand: ((UUID,String,Double?) -> [String:Any])?
 func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
     if !wake,let action=m["action"] as? String,["status","pause","resume","cancel"].contains(action),
        let raw=m["jobId"] as? String,let id=UUID(uuidString:raw),let command=safariCommand {
+        if action=="status",let total=m["streamTotal"] as? Int64 {BrowserTransfers.shared.total(id,total)}
         let fraction=m["progress"] as? Double
         return DispatchQueue.main.sync { command(id,action,fraction) }
     }
@@ -84,6 +85,7 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
             return ["accessible":mime.contains("content-type: video/mp4")]
         }
         let info=try probe(u,operation:m["jobId"] as? String,events:events,context:context)
+        if !wake,let choices=m["renditions"] as? [[String:Any]] {return ["matches":info.handoff(choices)]}
         if !info.sources.isEmpty{return ["sources":info.sources]}
         return ["title":info.title,"formats":info.formats.map{["id":$0.id,"label":$0.label]}]
     case "enqueue":
@@ -92,6 +94,11 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
         var job=Job(url:u.absoluteString,format:f,quality:String((m["quality"] as? String ?? f).prefix(150)),title:String((m["title"] as? String ?? u.lastPathComponent).prefix(200)))
         job.autoContainer=true
         job.expectsAudio=m["expectsAudio"] as? Bool
+        if !wake, m["matchedHLS"] as? Bool==true,let height=m["height"] as? Int,(1...16384).contains(height) {
+            job.matchedHLS=true;job.expectedHeight=height
+            if let width=m["width"] as? Int,(1...32768).contains(width){job.expectedWidth=width}
+            if let length=m["duration"] as? Double,length.isFinite,length>0 {job.expectedDuration=length}
+        }
         if let raw=m["jobId"] as? String,let id=UUID(uuidString:raw){job.id=id}
         let trace=MediaTrace(job.id.uuidString,u.absoluteString)
         trace?.events=events
@@ -138,6 +145,7 @@ final class BrowserTransfers: @unchecked Sendable {
         let expectsAudio:Bool
         let directMP4:Bool
         var stream:SafariBlockStream?
+        var totalBytes:Int64?
         var lastDigest:SHA256.Digest?
         var next=0, lastTrack=0
         var bytes=[Int](repeating:0,count:2)
@@ -176,10 +184,15 @@ final class BrowserTransfers: @unchecked Sendable {
         transfers.removeValue(forKey:id)
         DispatchQueue.main.async { _=safariCommand?(id,"interrupted",nil) }
     }
-    func heartbeat(_ id:UUID)->Int64?{
+    func total(_ id:UUID,_ value:Int64){
+        lock.lock();defer{lock.unlock()}
+        guard value>0,value<=8*1024*1024*1024,transfers[id]?.directMP4==true else{return}
+        transfers[id]?.totalBytes=value
+    }
+    func heartbeat(_ id:UUID)->(Int64,Int64?)?{
         lock.lock();defer{lock.unlock()}
         transfers[id]?.updated=Date()
-        return transfers[id].map{Int64($0.bytes.reduce(0,+))}
+        return transfers[id].map{(Int64($0.bytes.reduce(0,+)),$0.totalBytes)}
     }
     private func accepted(_ id:UUID,requireCommit:Bool=false)throws -> Bool {
         let entry=inbox.appendingPathComponent(id.uuidString+".json")

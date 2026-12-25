@@ -58,6 +58,7 @@ struct Job: Codable, Identifiable {
     var turkishAudio:Bool?
     var expectedDuration:Double?
     var expectsAudio:Bool?
+    var matchedHLS:Bool?
 }
 func browserTransferFolder(_ id:UUID)->URL {
     support.appendingPathComponent("SafariAktarim",isDirectory:true).appendingPathComponent(id.uuidString,isDirectory:true)
@@ -177,7 +178,7 @@ private func verifyMedia(_ file:URL,_ job:Job,_ control:TransferControl,
     // A 1920x1080 HLS entry can contain a full-width cinema image without
     // letterbox bars. Only accept a consistent, full-width scope rendition
     // with an independent duration check. Report the decoded size as-is.
-    let scope=job.format=="browser-hls" && job.browserTracks != nil && job.expectedDuration != nil &&
+    let scope=((job.format=="browser-hls" && job.browserTracks != nil) || job.matchedHLS==true) && job.expectedDuration != nil &&
         job.expectedWidth==1920 && selected==1080 && width==1920 &&
         (768...960).contains(height) && height.isMultiple(of:2)
     let expectedWidth=job.expectedWidth ?? 0
@@ -198,7 +199,7 @@ private func verifyMedia(_ file:URL,_ job:Job,_ control:TransferControl,
             if aligned && abs(delta)<=0.25 && abs(audio.end-first-duration)<=0.75 {
                 return check
             }
-            guard aligned,job.browserTracks?.count==2,delta>0.25,delta<=30,
+            guard aligned,(job.browserTracks?.count==2 || (job.matchedHLS==true && job.format.contains("+"))),delta>0.25,delta<=30,
                   try quietAudioTail(file,from:video.end-min(first,start),seconds:delta,control:control) else {
                 let difference=String(format:"%+.3f",delta)
                 throw Problem("Ses ve görüntü zamanları uyuşmuyor. Ölçülen bitiş farkı \(difference) sn. İzler kesilmedi.",reason:"partial")
@@ -424,7 +425,37 @@ let common=["--ignore-config","--no-cache-dir","--no-playlist","--socket-timeout
     + (toolPath("deno").map{["--js-runtimes","deno:"+$0]} ?? [])
 func direct(_ u:URL)->Bool {["mp4","webm","mov","m4v"].contains(u.pathExtension.lowercased())}
 func validID(_ s:String)->Bool {s.range(of:#"\A[A-Za-z0-9_.-]{1,100}(\+[A-Za-z0-9_.-]{1,100})?\z"#,options:.regularExpression) != nil}
-struct Info {let title:String;let formats:[Format];let thumbnail:String?;var sources:[String]=[]}
+struct PlaylistTrack {
+    let id:String, address:String
+    let height:Int, audioOnly:Bool, videoOnly:Bool
+    init?(_ row:[String:Any]){
+        guard row["has_drm"] as? Bool != true,let id=row["format_id"] as? String,validID(id),!id.contains("+"),
+              let address=row["url"] as? String,(try? checked(address)) != nil else{return nil}
+        self.id=id;self.address=address;self.height=row["height"] as? Int ?? 0
+        audioOnly=row["vcodec"] as? String=="none"
+        videoOnly=row["acodec"] as? String=="none"
+    }
+}
+struct Info {
+    let title:String;let formats:[Format];let thumbnail:String?
+    var sources:[String]=[]
+    var tracks:[PlaylistTrack]=[]
+    // Keep media addresses local. Return only exact matches and safe extractor IDs.
+    func handoff(_ choices:[[String:Any]])->[String:String] {
+        var result=[String:String]()
+        for (i,c) in choices.prefix(16).enumerated() {
+            guard let url=c["video"] as? String,let height=c["height"] as? Int,height>0,
+                  let video=tracks.last(where:{!$0.audioOnly && $0.address==url && $0.height==height}) else{continue}
+            if let audio=c["audio"] as? String,!audio.isEmpty {
+                guard let track=tracks.last(where:{$0.audioOnly && !$0.videoOnly && $0.address==audio}) else{continue}
+                result[String(i)]=video.id+"+"+track.id
+            } else if !video.videoOnly && c["turkish"] as? Bool != true {
+                result[String(i)]=video.id
+            }
+        }
+        return result
+    }
+}
 func probe(_ u:URL,operation:String?=nil,events:[[String:Any]] = [],context:SafariRequestContext?=nil)throws ->Info {
     let trace=MediaTrace(operation,u.absoluteString)
     trace?.events=Array(events.prefix(72));trace?.add("probe","start")
@@ -433,6 +464,7 @@ func probe(_ u:URL,operation:String?=nil,events:[[String:Any]] = [],context:Safa
 }
 extension ThreadsPost {
     static func resolve(_ u:URL,_ code:String)throws -> [URL] {
+        guard u.scheme=="https",u.port==nil else{throw Problem("Threads için HTTPS gönderi adresi kullanın.")}
         let page=SocialLink.normalized(u).absoluteString
         let data:Data
         do {
@@ -455,7 +487,7 @@ private func resolveShare(_ link:URL)throws ->URL {
         let data=try run("/usr/bin/curl",["-q","-sSI","--max-time","8","--proto","=https","--",target.absoluteString])
         let response=headers(String(decoding:data,as:UTF8.self))
         guard let location=response["location"],let next=URL(string:location,relativeTo:target)?.absoluteURL else{break}
-        guard next.scheme=="https",next.port==nil, next.user==nil,next.password==nil,SocialLink.site(next) != nil else{
+        guard next.scheme=="https",next.port==nil, next.user==nil,next.password==nil,SocialLink.site(next) != nil || SocialLink.site(target)?.acceptsMedia(next)==true else{
             throw Problem("Paylaşım başka bir siteye yönlendirdi. Asıl gönderi adresini kullanın.")
         }
         if next==target {break}
@@ -527,7 +559,7 @@ private func probeSource(_ raw:URL,_ trace:MediaTrace?,_ context:SafariRequestCo
         if merger==nil && audio != nil {throw Problem("Paket içindeki FFmpeg bulunamadı.")}
         throw Problem("Kaynak indirilebilir bir video formatı sunmadı.", reason:"format")
     }
-    return Info(title:item["title"] as? String ?? "Video",formats:formats,thumbnail:item["thumbnail"] as? String)
+    return Info(title:item["title"] as? String ?? "Video",formats:formats,thumbnail:item["thumbnail"] as? String,tracks:rows.compactMap(PlaylistTrack.init))
 }
 func filename(_ s:String)->String {
     let name=s.components(separatedBy:CharacterSet(charactersIn:"/:\\%").union(.controlCharacters)).joined(separator:"_").trimmingCharacters(in:CharacterSet(charactersIn:". "))
@@ -690,12 +722,13 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
     let lease=try TransferLease(work)
     defer {withExtendedLifetime(lease){}}
     let name=filename(job.title)
+    var validated:MediaCheck?
     func publish(_ source:URL,_ ext:String)throws -> URL {
         guard job.autoContainer==true else{return try place(source,folder,name,ext)}
         guard let tool=ffmpeg() else{throw Problem("Paket içindeki FFmpeg bulunamadı.")}
         for container in ["mkv","mp4"] {
             if ext.lowercased()==container {
-                try verifyMedia(source,job,control,progress)
+                validated=try verifyMedia(source,job,control,progress)
                 return try place(source,folder,name,container)
             }
             let temp=work.appendingPathComponent("video.kelebek."+container)
@@ -708,7 +741,7 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
             process.waitUntilExit();try control.check()
             trace?.add("ffmpeg",process.terminationStatus==0 ? "ok":"fail",["durationMs":Int(-conversion.timeIntervalSinceNow*1000),"exit":Int(process.terminationStatus)])
             if process.terminationStatus==0 {
-                try verifyMedia(temp,job,control,progress)
+                validated=try verifyMedia(temp,job,control,progress)
                 return try place(temp,folder,name,container)
             }
             logDetail("FFmpeg "+container,detail)
@@ -774,6 +807,16 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
             throw Problem("Sunucu geçici olarak yanıt veremiyor (HTTP \(code)).",reason:"direct-network")
         }
         if existing>0 && [22,33,36].contains(p.terminationStatus){throw Problem("Kaynak devam isteğini reddetti. Kısmi dosya korundu. Yeniden Başlat seçeneğini kullanın.")}
+        if p.terminationStatus != 0,existing>0,receivedBytes()>existing,
+           let raw=try? String(contentsOf:headFile,encoding:.isoLatin1){
+            let interrupted=headers(raw)
+            if lastHTTP != 206 || interrupted["content-range"]?.lowercased().hasPrefix("bytes \(existing)-") != true ||
+                (validator(interrupted) != nil && validator(interrupted) != prior) {
+                let file=try FileHandle(forWritingTo:tmp);defer{try? file.close()}
+                try file.truncate(atOffset:UInt64(existing))
+                throw Problem("Devam aralığı uyuşmadı. Önceki kısım korundu. Yeniden Başlat seçeneğini kullanın.",reason:"partial")
+            }
+        }
         guard p.terminationStatus==0,!mime.contains("text/"),!mime.contains("json"),receivedBytes()>0 else{
             if !fm.fileExists(atPath:tmp.path){try? cleanWork(work)}
             // Some curl versions return a transport code after receiving
@@ -849,7 +892,8 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
             output=try publish(products[0],products[0].pathExtension)
         }
     }
-    let file=try SavedFile(output)
+    var file=try SavedFile(output)
+    file.dimensions=validated?.dimensions;file.quietTail=validated?.quietTail
     try? cleanWork(work)
     progress(1,"Tamamlandı")
     return file

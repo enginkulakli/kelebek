@@ -62,10 +62,10 @@ class Store: ObservableObject {
                 jobs.insert(j,at:0);persist()
             case "status":
                 if let f=progress,f.isFinite {
-                    if let bytes=BrowserTransfers.shared.heartbeat(id),receiving[i].status=="Aktarılıyor" {
-                        let sample=meters[id,default:RateMeter()].update(bytes,total:nil)
+                    if let (bytes,total)=BrowserTransfers.shared.heartbeat(id),receiving[i].status=="Aktarılıyor" {
+                        let sample=meters[id,default:RateMeter()].update(bytes,total:total)
                         var text=sample.detail
-                        if f>0,f<1,sample.speed>0 {
+                        if total==nil,f>0,f<1,sample.speed>0 {
                             let eta=ceil(Double(bytes)*(1/f-1)/sample.speed)
                             if eta>0,eta<31536000{text+=" · Yaklaşık "+String(Int(eta))+" sn"}
                         }

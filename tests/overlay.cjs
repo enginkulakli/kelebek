@@ -171,5 +171,44 @@ for(const f of ['source','content'])vm.runInContext(fs.readFileSync('extension/'
   assert(!saved && cancelButton.hidden && note.textContent.includes('İptal'));
   assert.equal(count,1);
   console.log('SAFARI_CONTROLS_REATTACH_THREADS_OK');
+  ctx.location=new URL('https://fixture.test/independent');tick();
+  const player2=new Video();
+  player2.currentSrc=active;player2.videoWidth=1920;player2.videoHeight=1080;player2.duration=120;
+  const actions=[];
+  let hls=false;
+  ctx.chrome.runtime.sendMessage=async m=>{
+    actions.push(m);
+    if(m.action==='sources')return [{url:hls?urls[2]:active,method:'network',http:hls?200:206,at:Date.now()/1000}];
+    if(m.action==='probe' && m.checkAccess)return {accessible:true};
+    if(m.action==='probe' && m.renditions){
+      assert.equal(m.renditions[0].audio,urls[0]);
+      return {matches:{0:'1080+tur'}};
+    }
+    if(m.action==='enqueue')return {ok:true,jobId:m.jobId};
+    if(m.action==='status')return {status:'Devam Edenler',progress:.52,detail:'2.60 MB / 5.00 MB · 1.20 MB/s · Kalan 00:02'};
+    return {};
+  };
+  doc.querySelectorAll=()=>[player2];
+  panel.hidden=true;
+  listeners.playing({target:player2});await idle();
+  await button.onclick({isTrusted:true});
+  assert.equal(select.value,'best');
+  await submit.onclick({isTrusted:true});await idle();
+  assert.match(note.textContent,/1.20 MB\/s/);
+  assert.match(note.textContent,/Sekmeyi kapatabilirsiniz/);
+  player2.handlers.loadstart();
+  assert(!actions.some(m=>m.action==='cancel'||m.action==='browser-hls-abort'));
+  hls=true;player2.currentSrc='blob:second';
+  ctx.fetch=async url=>new Response('#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="tr",LANGUAGE="tr",URI="'+urls[0]+'"\n#EXT-X-STREAM-INF:RESOLUTION=1920x1080,AUDIO="tr"\n'+urls[1]);
+  panel.hidden=true;
+  await button.onclick({isTrusted:true});await idle();
+  assert.equal(select.value,'desktop:0:1080+tur');
+  await submit.onclick({isTrusted:true});await idle();
+  const queue=actions.filter(m=>m.action==='enqueue');
+  assert.equal(queue.length,2);
+  assert.equal(queue[1].format,'1080+tur');assert.equal(queue[1].height,1080);
+  assert(!actions.some(m=>m.action==='browser-hls-begin'));
+  player2.handlers.loadstart();
+  console.log('SAFARI_MP4_HLS_NATIVE_HANDOFF_OK');
   console.log('Sentetik dinamik HTML5 oynatıcı, düğme, kalite seçimi ve kuyruğa gönderme geçti.');
 })().catch(e=>{console.error(e);process.exit(1)});

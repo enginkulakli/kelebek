@@ -3,6 +3,7 @@ name: Kelebek Apple
 on:
   push:
     branches: [experiment/browser-context-download, feature/kelebek-apple-040]
+    paths-ignore: ["docs/**", "README.md"]
   workflow_dispatch:
 
 permissions:
@@ -20,7 +21,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: node --check ios/Safari/popup.js
+      - run: node tests/ios-popup.cjs
       - run: |
           xcodebuild -quiet -project ios/Kelebek.xcodeproj -scheme Kelebek -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build/ios CODE_SIGNING_ALLOWED=NO build
           xcodebuild -quiet -project ios/Kelebek.xcodeproj -scheme Kelebek -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath build/ios build
@@ -51,11 +52,12 @@ jobs:
       - run: scripts/package-mac.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-0.4.0-23-macOS-arm64
+          name: Kelebek-0.4.0-24-macOS-arm64
           path: build/Kelebek-0.4.0-macOS-arm64.pkg
           if-no-files-found: error
       - run: swiftc -swift-version 5 -parse-as-library shared/*.swift tests/shared.swift -o build/shared && build/shared
       - run: swiftc -swift-version 5 shared/*.swift mac/Engine.swift tests/main.swift -o build/test-transfer && python3 tests/live-links.py
+      - run: python3 tests/native.py
       - run: python3 tests/packaged-trace.py
       - run: python3 -m pip install imageio-ffmpeg==0.6.0
       - run: swiftc -swift-version 5 -target arm64-apple-macos13 -module-cache-path build/cache -parse-as-library shared/*.swift mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/browser-host.swift -o build/browser-host
@@ -72,6 +74,7 @@ jobs:
           done
           python3 tests/management.py
           python3 tests/browser-integrity.py
+          python3 tests/offline-integrity.py
           build/settings_history
       - run: swiftc -swift-version 5 -target arm64-apple-macos13 -module-cache-path build/cache -parse-as-library shared/*.swift mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/safari-referer.swift -o build/safari-referer
       - run: python3 tests/safari-referer.py

@@ -37,6 +37,15 @@ import Foundation
         precondition(preview.map{$0.absoluteString}==["https://x.fbcdn.net/a.mp4?x=1&y=2"])
         let urls=try ThreadsPost.videos(html,"abc")
         precondition(urls.map{$0.lastPathComponent}==["high.mp4","next.mp4"])
+        let rows:[[String:Any]]=[
+            ["url":"https://a.test/p.m3u8","format_id":"1080","height":1080,"acodec":"none"],
+            ["url":"https://a.test/tr.m3u8","format_id":"tur","vcodec":"none"],
+            ["url":"https://a.test/en.m3u8","format_id":"eng","vcodec":"none"]]
+        let m=Info(title:"Test",formats:[],thumbnail:nil,tracks:rows.compactMap(PlaylistTrack.init))
+        let common:[String:Any]=["video":"https://a.test/p.m3u8","height":1080,"turkish":true]
+        let matched=m.handoff([common,common.merging(["audio":"https://a.test/tr.m3u8"]){_,n in n},common.merging(["audio":"https://a.test/missing"]){_,n in n}])
+        precondition(matched==["1":"1080+tur"])
+        print("HLS_EXACT_PAIR_OK")
         let id=UUID()
         _=store.command(id,"receiving")
         _=store.command(id,"receiving")

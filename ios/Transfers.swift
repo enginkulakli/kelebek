@@ -104,7 +104,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     func flush(){save()}
     func add(_ source:URL,_ choice:MediaChoice) {
         guard ready,writable else{return}
-        if jobs.contains(where:{ $0.phase != .cancelled && $0.phase != .done && ($0.url==choice.url || ($0.source==source && $0.quality==choice.label))}) {
+        if jobs.contains(where:{$0.phase != .cancelled && $0.phase != .done && ($0.url==choice.url || ($0.source==source && $0.quality==choice.label))}) {
             warning="Bu indirme zaten listede.";return
         }
         let name=SocialLink.site(source)?.rawValue ?? source.deletingPathExtension().lastPathComponent
@@ -216,7 +216,10 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         failure(i,temporary ? "Bağlantı kesildi. Devam ettirmeyi deneyin.":"İndirme tamamlanamadı (\(e.code)).",transient:temporary)
     }
     func urlSession(_ session:URLSession,downloadTask task:URLSessionDownloadTask,didFinishDownloadingTo location:URL) {
-        guard let i=current(task),let http=task.response as? HTTPURLResponse else{return}
+        guard let i=current(task) else{return}
+        guard let http=task.response as? HTTPURLResponse else{
+            failure(i,"Medya yanıtı doğrulanamadı.",transient:false);return
+        }
         let row=jobs[i]
         tasks[row.id]=nil;meters[row.id]=nil
         guard [200,206].contains(http.statusCode) else {
