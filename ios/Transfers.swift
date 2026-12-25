@@ -348,6 +348,31 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:id.uuidString,content:c,trigger:nil))
         }
     }
+    // Fragmented MP4s can report the movie duration plus the fragments.
+    // Bound the composition to actual presentation samples, including reordered frames.
+    static func measuredRange(_ asset:AVAsset,_ track:AVAssetTrack) throws ->CMTimeRange {
+        let reader=try AVAssetReader(asset:asset)
+        let output=AVAssetReaderTrackOutput(track:track,outputSettings:nil)
+        output.alwaysCopiesSampleData=false
+        let failure=Problem("Medya süresi doğrulanamadı.")
+        guard reader.canAdd(output) else{throw failure}
+        reader.add(output)
+        guard reader.startReading() else{throw failure}
+        var first=CMTime.positiveInfinity
+        var last=CMTime.negativeInfinity
+        while let sample=output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+            if sample.numSamples==0 && sample.totalSampleSize==0 {continue}
+            let pts=sample.presentationTimeStamp
+            guard pts.isNumeric,sample.totalSampleSize>0 else{throw failure}
+            let d=sample.duration
+            first=min(first,pts)
+            last=max(last,pts+(d.isNumeric && d > .zero ? d:.zero))
+        }
+        guard reader.status == .completed,first.isNumeric,last.isNumeric,last>first else{throw failure}
+        return CMTimeRange(start:first,end:last)
+    }
+
     static func combine(_ row:Download) async throws {
         let composition=AVMutableComposition()
         var duration:Double?
@@ -357,7 +382,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
                   let track=try await asset.loadTracks(withMediaType:type).first,
                   let output=composition.addMutableTrack(withMediaType:type,preferredTrackID:kCMPersistentTrackID_Invalid)
             else {throw Problem("Medya izi eksik.")}
-            let range=try await track.load(.timeRange)
+            let range=try measuredRange(asset,track)
             if let duration,abs(duration-range.duration.seconds)>0.75 {throw Problem("Ses ve görüntü süreleri uyuşmuyor.")}
             duration=range.duration.seconds
             try output.insertTimeRange(range,of:track,at:.zero)
