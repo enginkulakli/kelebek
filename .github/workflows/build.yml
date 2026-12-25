@@ -1,7 +1,7 @@
 name: Kelebek paketleri
 on:
   push:
-    branches-ignore: [fix/v0.3.6-hls-root-cause, experiment/browser-context-download]
+    branches-ignore: [feature/kelebek-apple-040, fix/v0.3.6-hls-root-cause, experiment/browser-context-download]
   workflow_dispatch:
 env:
   PYTHONUTF8: "1"
@@ -24,10 +24,10 @@ jobs:
       - run: build/runtime-env/bin/python tests/diagnostics.py
       - run: python3 tests/packaged-trace.py
       - run: python3 tests/native.py
-      - run: swiftc -swift-version 5 mac/Engine.swift tests/main.swift -o build/test-transfer && python3 tests/transfer.py
-      - run: swiftc -swift-version 5 -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/management.swift -o build/management && python3 tests/management.py
-      - run: swiftc -swift-version 5 -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/finder-click.swift -o build/finder-click && build/finder-click
-      - run: swiftc -swift-version 5 -parse-as-library mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/settings_history.swift -o build/settings-history && build/settings-history
+      - run: swiftc -swift-version 5 shared/*.swift mac/Engine.swift tests/main.swift -o build/test-transfer && python3 tests/transfer.py
+      - run: swiftc -swift-version 5 -parse-as-library shared/*.swift mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/management.swift -o build/management && python3 tests/management.py
+      - run: swiftc -swift-version 5 -parse-as-library shared/*.swift mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/finder-click.swift -o build/finder-click && build/finder-click
+      - run: swiftc -swift-version 5 -parse-as-library shared/*.swift mac/{App,Engine,Host,SafariBridge,SafariStatus}.swift safari/Channel.swift tests/settings_history.swift -o build/settings-history && build/settings-history
       - run: python -m pip install imageio-ffmpeg==0.6.0
       - run: python tests/streams.py
       - uses: denoland/setup-deno@v2
@@ -40,8 +40,8 @@ jobs:
           path: build/public-media.json
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-0.3.5-macOS-arm64
-          path: build/Kelebek-0.3.5-macOS-arm64.pkg
+          name: Kelebek-0.4.0-macOS-arm64
+          path: build/Kelebek-0.4.0-macOS-arm64.pkg
       - uses: actions/upload-artifact@v4
         with:
           name: Kelebek-Chrome-Edge-0.3.5
@@ -192,7 +192,7 @@ jobs:
           pluginkit -m -A -i tr.kelebek.indir.Safari | grep -F tr.kelebek.indir.Safari
       - name: Validate the shipped bundle with WebKit and query Safari
         run: |
-          pkgutil --expand-full build/Kelebek-0.3.5-macOS-arm64.pkg build/expanded
+          pkgutil --expand-full build/Kelebek-0.4.0-macOS-arm64.pkg build/expanded
           app="$PWD/build/expanded/Payload/Kelebek.app"
           codesign --verify --deep --strict "$app"
           swiftc -parse-as-library tests/safari-bundle.swift -o build/safari-bundle

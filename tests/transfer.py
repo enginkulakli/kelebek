@@ -37,7 +37,7 @@ class Transfer(unittest.TestCase):
                     self.assertEqual((pathlib.Path(temp)/name).read_bytes(),payload)
                 failed=run('/yok.mp4')
                 self.assertNotEqual(failed.returncode,0)
-                self.assertIn('Sunucu medya isteğini reddetti',failed.stderr.decode())
+                self.assertIn('HTTP 404',failed.stderr.decode())
                 self.assertEqual(len(list(pathlib.Path(temp).iterdir())),2)
                 web=run('/watch')
                 self.assertEqual(web.returncode,0,web.stderr.decode())

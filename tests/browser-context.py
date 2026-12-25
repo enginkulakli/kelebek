@@ -255,7 +255,12 @@ with tempfile.TemporaryDirectory() as directory:
                 raise AssertionError((reply,server.attempts,server.offsets,[p.stat().st_size for p in dest.glob('.kelebek-*/veri')]))
             # Require two updates from the same process, not just a non-zero first sample.
             initial=wait_for(lambda r:r['progress']>0)
-            wait_for(lambda r:r['progress']>initial['progress']+.01)
+            second=wait_for(lambda r:r['progress']>initial['progress']+.01)
+            assert '/s' in second['detail'] and '4.00 MB' in second['detail'] and 'Kalan' in second['detail'],second
+            # The client exits after every native message. No polling or open port while downloading.
+            time.sleep(.45)
+            assert control('status')['progress']>second['progress']
+            print('CLIENT_EXIT_PROGRESS_OK',flush=True)
             control('pause')
             paused=wait_for(lambda r:r['status']=='Duraklatıldı')
             assert paused['progress']>0

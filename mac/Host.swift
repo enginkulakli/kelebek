@@ -78,6 +78,11 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
     }
     switch m["action"] as? String {
     case "probe":
+        if !wake,m["checkAccess"] as? Bool==true,direct(u){
+            let result=try? run("/usr/bin/curl",["-q","-fsIL","--max-time","5","--proto","=http,https","--proto-redir","=http,https","--",u.absoluteString])
+            let mime=result.map{String(decoding:$0,as:UTF8.self).lowercased().components(separatedBy:"http/").last ?? ""} ?? ""
+            return ["accessible":mime.contains("content-type: video/mp4")]
+        }
         let info=try probe(u,operation:m["jobId"] as? String,events:events,context:context)
         if !info.sources.isEmpty{return ["sources":info.sources]}
         return ["title":info.title,"formats":info.formats.map{["id":$0.id,"label":$0.label]}]
@@ -86,6 +91,7 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
         guard validID(f) else{throw Problem("Geçersiz format.")}
         var job=Job(url:u.absoluteString,format:f,quality:String((m["quality"] as? String ?? f).prefix(150)),title:String((m["title"] as? String ?? u.lastPathComponent).prefix(200)))
         job.autoContainer=true
+        job.expectsAudio=m["expectsAudio"] as? Bool
         if let raw=m["jobId"] as? String,let id=UUID(uuidString:raw){job.id=id}
         let trace=MediaTrace(job.id.uuidString,u.absoluteString)
         trace?.events=events
@@ -170,9 +176,10 @@ final class BrowserTransfers: @unchecked Sendable {
         transfers.removeValue(forKey:id)
         DispatchQueue.main.async { _=safariCommand?(id,"interrupted",nil) }
     }
-    func heartbeat(_ id:UUID){
+    func heartbeat(_ id:UUID)->Int64?{
         lock.lock();defer{lock.unlock()}
-        if transfers[id] != nil {transfers[id]?.updated=Date()}
+        transfers[id]?.updated=Date()
+        return transfers[id].map{Int64($0.bytes.reduce(0,+))}
     }
     private func accepted(_ id:UUID,requireCommit:Bool=false)throws -> Bool {
         let entry=inbox.appendingPathComponent(id.uuidString+".json")

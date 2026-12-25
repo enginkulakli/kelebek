@@ -2,15 +2,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 app=build/root/Kelebek.app/Contents
-export KELEBEK_MAC_VERSION=0.3.5 KELEBEK_MAC_BUILD=22
-export KELEBEK_GIT_COMMIT="$(git rev-parse HEAD)"
+export KELEBEK_MAC_VERSION=0.4.0 KELEBEK_MAC_BUILD=23
+export KELEBEK_GIT_COMMIT="${KELEBEK_GIT_COMMIT:-$(git rev-parse HEAD)}"
 export KELEBEK_SIGN_ID="${KELEBEK_SIGN_ID:--}"
 if [[ -n ${KELEBEK_NOTARY_PROFILE:-} && ( $KELEBEK_SIGN_ID != 'Developer ID Application:'* || ${KELEBEK_INSTALLER_ID:-} != 'Developer ID Installer:'* ) ]]; then
     echo 'Noter onayı için Developer ID Application ve Developer ID Installer kimlikleri gerekli.' >&2
     exit 1
 fi
 mkdir -p "$app"/{Resources,MacOS} build/cache
-swiftc -swift-version 5 -O -target arm64-apple-macos13 -module-cache-path build/cache mac/*.swift safari/Channel.swift -o "$app/MacOS/Kelebek"
+swiftc -swift-version 5 -O -target arm64-apple-macos13 -module-cache-path build/cache shared/*.swift mac/*.swift safari/Channel.swift -o "$app/MacOS/Kelebek"
 cp -R extension "$app/Resources/"
 cp extension-id.txt LICENSE assets/Kelebek.icns "$app/Resources/"
 cat > "$app/Info.plist" <<PLIST

@@ -1,2 +1,6 @@
 build/
 __pycache__/
+.code-review-graph/
+DerivedData/
+xcuserdata/
+*.xcuserstate

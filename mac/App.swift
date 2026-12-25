@@ -37,14 +37,17 @@ class Store: ObservableObject {
     }
     @Published var receiving=[Job]()
     private var cancelling=Set<UUID>()
+    private var meters=[UUID:RateMeter]()
     func command(_ id:UUID,_ action:String,_ progress:Double?=nil)->[String:Any] {
         if action=="receiving", !receiving.contains(where:{$0.id==id}), !jobs.contains(where:{$0.id==id}) {
+            meters[id]=RateMeter()
+            _=meters[id]?.update(0,total:nil)
             receiving.append(Job(id:id,url:"",format:"incoming",quality:"Safari",title:"Safari videosu",status:"Aktarılıyor",detail:"Sekmeyi açık tutun."))
         }
         if let i=receiving.firstIndex(where:{$0.id==id}){
             switch action {
-            case "pause":receiving[i].status="Duraklatıldı"
-            case "resume":receiving[i].status="Aktarılıyor"
+            case "pause":receiving[i].status="Duraklatıldı";receiving[i].detail="Sekmeyi açık tutun."
+            case "resume":receiving[i].status="Aktarılıyor";meters[id]=RateMeter()
             case "cancel","interrupted":
                 if action=="cancel" {
                     do {
@@ -52,13 +55,22 @@ class Store: ObservableObject {
                         if reply["committed"] as? Bool == true {return ["status":"Hazırlanıyor"]}
                     }catch{return ["error":"Aktarım iptal edilemedi."]}
                 }
+                meters[id]=nil
                 var j=receiving.remove(at:i)
                 j.status=action=="cancel" ? "İptal edildi":"Kesildi"
                 j.detail=action=="cancel" ? "Safari aktarımı iptal edildi.":"Sekme veya bağlantı kapandı. Bu akış devam edemez. Videoyu Safari’den yeniden gönderin."
                 jobs.insert(j,at:0);persist()
             case "status":
                 if let f=progress,f.isFinite {
-                    BrowserTransfers.shared.heartbeat(id)
+                    if let bytes=BrowserTransfers.shared.heartbeat(id),receiving[i].status=="Aktarılıyor" {
+                        let sample=meters[id,default:RateMeter()].update(bytes,total:nil)
+                        var text=sample.detail
+                        if f>0,f<1,sample.speed>0 {
+                            let eta=ceil(Double(bytes)*(1/f-1)/sample.speed)
+                            if eta>0,eta<31536000{text+=" · Yaklaşık "+String(Int(eta))+" sn"}
+                        }
+                        receiving[i].detail=text+" · Sekmeyi açık tutun."
+                    }
                     receiving[i].fraction=min(0.99,max(0,f))
                 }
             default:break
@@ -119,6 +131,7 @@ class Store: ObservableObject {
     }
     func persist(){do {try save()}catch{warning="İndirme geçmişi kaydedilemedi."}}
     @discardableResult func add(_ job:Job)->Bool{
+        if jobs.contains(where:{$0.id==job.id}) {return true}
         jobs.insert(job,at:0)
         do{try save();tick();return true}catch{jobs.removeFirst();warning="İndirme görevi kaydedilemedi.";logFailure("Kuyruk",error);return false}
     }
@@ -182,6 +195,7 @@ class Store: ObservableObject {
                 if let deadline=job.requestDeadline,deadline<Date(){try fm.removeItem(at:file);continue}
                 job.requestDeadline=nil
                 if !jobs.contains(where:{$0.id==job.id}){
+                    meters[job.id]=nil
                     receiving.removeAll{$0.id==job.id}
                     jobs.insert(job,at:0)
                     do{try save()}catch{jobs.removeFirst();throw error}
@@ -398,7 +412,10 @@ struct Panel:View {
     }
     func inspect(){
         let operation=UUID();attempt=operation
-        let input=url.trimmingCharacters(in:.whitespacesAndNewlines);url=input;busy=true;message="";info=nil
+        let input:String
+        do {input=try SocialLink.input(url).absoluteString}
+        catch {message=error.localizedDescription;return}
+        url=input;busy=true;message="";info=nil
         DispatchQueue.global().async{
             let result=Result{try probe(checked(input),operation:operation.uuidString,events:[["stage":"discovery","result":"seen","method":"direct","browser":"Desktop","url":input]])}
             DispatchQueue.main.async{busy=false;guard url==input else{return}

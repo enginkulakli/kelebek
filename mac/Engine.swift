@@ -2,12 +2,6 @@ import Foundation
 import CryptoKit
 import Darwin
 
-struct Problem: LocalizedError {
-    let message: String
-    let reason: String
-    init(_ message: String, reason: String = "unknown") { self.message = message; self.reason = reason }
-    var errorDescription: String? { message }
-}
 let fm = FileManager.default
 let resources = Bundle.main.resourceURL!
 let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Kelebek")
@@ -44,7 +38,6 @@ func legacyFile(_ job:Job,defaultFolder:URL)throws -> URL {
     }
     return match
 }
-struct Format: Codable, Hashable { let id, label: String }
 struct Job: Codable, Identifiable {
     var id = UUID()
     let url, format, quality: String
@@ -213,9 +206,9 @@ private func verifyMedia(_ file:URL,_ job:Job,_ control:TransferControl,
             check.quietTail=delta
         }
     }
-    if job.format.hasPrefix("threads-"),let first=audio.start {
+    if job.expectedDuration==nil,job.autoContainer==true,let first=audio.start {
         guard !video.interrupted,!audio.interrupted,abs(first-start)<=0.25,abs(audio.end-video.end)<=0.75 else{
-            throw Problem("Threads ses ve görüntü zamanları uyuşmuyor.",reason:"partial")
+            throw Problem("Ses ve görüntü zamanları uyuşmuyor.",reason:"partial")
         }
     }
     return check
@@ -320,10 +313,6 @@ private func publishBrowserTransfer(_ job:Job,_ tracks:[String],_ folder:URL,_ c
         }
     }
     throw Problem("Safari aktarımı oynatılabilir dosyaya dönüştürülemedi.")
-}
-func checked(_ s:String) throws -> URL {
-    guard s.utf8.count <= 16384, let u=URL(string:s), ["http","https"].contains(u.scheme?.lowercased() ?? ""), u.host != nil, u.user == nil, u.password == nil else { throw Problem("Geçerli bir HTTP veya HTTPS bağlantısı girin.") }
-    return u
 }
 func mkdir(_ u:URL) throws {try fm.createDirectory(at:u,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])}
 func mediaHTTPFailure(_ code:Int)->Problem? {
@@ -433,7 +422,7 @@ func ffmpeg()->String? {toolPath("ffmpeg")}
 let common=["--ignore-config","--no-cache-dir","--no-playlist","--socket-timeout","20","--retries","2"]
     + (ffmpeg().map{["--ffmpeg-location",$0]} ?? [])
     + (toolPath("deno").map{["--js-runtimes","deno:"+$0]} ?? [])
-func direct(_ u:URL)->Bool {["mp4","webm"].contains(u.pathExtension.lowercased())}
+func direct(_ u:URL)->Bool {["mp4","webm","mov","m4v"].contains(u.pathExtension.lowercased())}
 func validID(_ s:String)->Bool {s.range(of:#"\A[A-Za-z0-9_.-]{1,100}(\+[A-Za-z0-9_.-]{1,100})?\z"#,options:.regularExpression) != nil}
 struct Info {let title:String;let formats:[Format];let thumbnail:String?;var sources:[String]=[]}
 func probe(_ u:URL,operation:String?=nil,events:[[String:Any]] = [],context:SafariRequestContext?=nil)throws ->Info {
@@ -442,68 +431,9 @@ func probe(_ u:URL,operation:String?=nil,events:[[String:Any]] = [],context:Safa
     do {let result=try probeSource(u,trace,context);trace?.finish("probe");return result}
     catch {trace?.finish("probe",error);throw error}
 }
-enum ThreadsPost {
-    static func code(_ u:URL)->String? {
-        guard ["threads.net","www.threads.net","threads.com","www.threads.com"].contains(u.host?.lowercased() ?? "") else{return nil}
-        let parts=u.pathComponents
-        guard let i=parts.firstIndex(of:"post") ?? parts.firstIndex(of:"t"),i+1<parts.count,
-              parts[i+1].range(of:#"^[A-Za-z0-9_-]{1,100}$"#,options:.regularExpression) != nil else{return nil}
-        return parts[i+1]
-    }
-    static func mediaURL(_ s:String)->URL? {
-        guard let u=try? checked(s),u.scheme=="https",
-              let host=u.host?.lowercased(),host.hasSuffix(".cdninstagram.com") || host.hasSuffix(".fbcdn.net"),
-              u.pathExtension.lowercased()=="mp4" else{return nil}
-        return u
-    }
-    static func videos(_ html:String,_ code:String,embedded:Bool=false)throws -> [URL] {
-        var videos=[URL]()
-        func visit(_ value:Any,_ depth:Int){
-            guard depth<64,videos.count<32 else{return}
-            if let list=value as? [Any] {for x in list{visit(x,depth+1)};return}
-            guard let obj=value as? [String:Any] else{return}
-            guard obj["code"] as? String == code else{for x in obj.values{visit(x,depth+1)};return}
-            for media in (obj["carousel_media"] as? [[String:Any]]) ?? [obj] {
-                guard media["has_drm"] as? Bool != true,let versions=media["video_versions"] as? [[String:Any]] else{continue}
-                var best:URL?,area = -1.0
-                for v in versions {
-                    guard let s=v["url"] as? String,let u=mediaURL(s),v["has_drm"] as? Bool != true else{continue}
-                    let size=(v["height"] as? Double ?? 0)*(v["width"] as? Double ?? 0)
-                    if size>area {best=u;area=size}
-                }
-                if let u=best,!videos.contains(u){videos.append(u)}
-            }
-        }
-        let regex=try NSRegularExpression(pattern:#"(?is)<script\b[^>]*>(.*?)</script>"#)
-        for m in regex.matches(in:html,range:NSRange(html.startIndex...,in:html)) {
-            guard let r=Range(m.range(at:1),in:html),html[r].contains("video_versions"),
-                  let obj=try? JSONSerialization.jsonObject(with:Data(html[r].utf8)) else{continue}
-            visit(obj,0)
-            if !videos.isEmpty{break}
-        }
-        if videos.isEmpty {
-            // Read explicit preview metadata only. A normal feed may also contain replies.
-            let tags=try NSRegularExpression(pattern:#"(?is)<(?:meta|video)\b[^>]*>"#)
-            let attr=try NSRegularExpression(pattern:#"(?is)\s(property|content|src)\s*=\s*["']([^"']+)["']"#)
-            for m in tags.matches(in:html,range:NSRange(html.startIndex...,in:html)) {
-                guard let r=Range(m.range,in:html) else{continue}
-                let tag=String(html[r])
-                var attrs=[String:String]()
-                for field in attr.matches(in:tag,range:NSRange(tag.startIndex...,in:tag)){
-                    guard let k=Range(field.range(at:1),in:tag),let v=Range(field.range(at:2),in:tag) else{continue}
-                    attrs[tag[k].lowercased()]=String(tag[v])
-                }
-                let preview=["og:video","og:video:url","og:video:secure_url"].contains(attrs["property"] ?? "")
-                let source=preview ? attrs["content"] : (embedded && tag.lowercased().hasPrefix("<video") ? attrs["src"]:nil)
-                if let src=source,let url=mediaURL(src.replacingOccurrences(of:"&amp;",with:"&")),!videos.contains(url){
-                    videos.append(url)
-                }
-            }
-        }
-        return videos
-    }
+extension ThreadsPost {
     static func resolve(_ u:URL,_ code:String)throws -> [URL] {
-        let page="https://www.threads.com/"+u.path.trimmingCharacters(in:CharacterSet(charactersIn:"/"))
+        let page=SocialLink.normalized(u).absoluteString
         let data:Data
         do {
             data=try run("/usr/bin/curl",["-q","-fsSL","--compressed","--max-time","18","--max-filesize","16777216","--retry","1","--proto","=https","--proto-redir","=https","--",page])
@@ -516,7 +446,29 @@ enum ThreadsPost {
         return urls
     }
 }
-private func probeSource(_ u:URL,_ trace:MediaTrace?,_ context:SafariRequestContext?)throws ->Info {
+private func resolveShare(_ link:URL)throws ->URL {
+    guard SocialLink.isShort(link),link.scheme=="https" else{return SocialLink.normalized(link)}
+    // Stop after each redirect. Never pass credentials or follow a short link into an unrelated site.
+    var target=link
+    for _ in 0..<5 {
+        let data=try run("/usr/bin/curl",["-q","-sSI","--max-time","8","--proto","=https","--",target.absoluteString])
+        let response=headers(String(decoding:data,as:UTF8.self))
+        guard let location=response["location"],let next=URL(string:location,relativeTo:target)?.absoluteURL else{break}
+        guard next.scheme=="https",next.port==nil, next.user==nil,next.password==nil,SocialLink.site(next) != nil else{
+            throw Problem("Paylaşım başka bir siteye yönlendirdi. Asıl gönderi adresini kullanın.")
+        }
+        if next==target {break}
+        target=next
+    }
+    return SocialLink.normalized(target)
+}
+private func socialPreviews(_ url:URL)throws ->[MediaChoice] {
+    guard let site=SocialLink.site(url),url.scheme=="https" else{return []}
+    let data=try run("/usr/bin/curl",["-q","-fsS","--compressed","--max-time","15","--max-filesize","8388608","--proto","=https","--",url.absoluteString])
+    return try MediaChoice.previews(String(decoding:data,as:UTF8.self),site:site)
+}
+private func probeSource(_ raw:URL,_ trace:MediaTrace?,_ context:SafariRequestContext?)throws ->Info {
+    let u=try resolveShare(raw)
     if let code=ThreadsPost.code(u){
         let urls=try ThreadsPost.resolve(u,code)
         let formats=urls.indices.map{Format(id:"threads-"+String($0),label:"Video "+String($0+1)+" · En iyi MP4")}
@@ -526,7 +478,14 @@ private func probeSource(_ u:URL,_ trace:MediaTrace?,_ context:SafariRequestCont
     trace?.add("yt-dlp","start")
     let data:Data
     do {data=try run(try engine(),common+["--dump-single-json","--",u.absoluteString],extractor:true,trace:trace,context:context)}
-    catch {trace?.add("yt-dlp","fail");throw error}
+    catch {
+        trace?.add("yt-dlp","fail")
+        if let e=error as? Problem,["unsupported","format"].contains(e.reason),let site=SocialLink.site(u),
+           let choices=try? socialPreviews(u),!choices.isEmpty {
+            return Info(title:site.rawValue,formats:choices.enumerated().map{Format(id:"preview-"+String($0.offset),label:$0.element.label+" · MP4")},thumbnail:nil)
+        }
+        throw error
+    }
     guard let item=try JSONSerialization.jsonObject(with:data) as? [String:Any] else{throw Problem("Çıkarıcı geçerli video bilgisi döndürmedi.")}
     trace?.add("yt-dlp","ok",["extractor":item["extractor_key"] as? String ?? "other"])
     guard item["has_drm"] as? Bool != true else{throw Problem("Video DRM ile korunuyor.", reason:"drm")}
@@ -703,9 +662,9 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
             do {
                 let out=try performDownload(job,folder:folder,control:control,trace:trace,progress:progress)
                 trace?.finish("download");return out
-            } catch let e as Problem where e.reason=="direct-network" && retries<2 {
+            } catch let e as Problem where ["direct-network","network"].contains(e.reason) && retries<Recovery.delays.count {
                 retries+=1
-                for _ in 0..<(10*retries){try control.check();Thread.sleep(forTimeInterval:0.1)}
+                for _ in 0..<(10*Recovery.delays[retries-1]){try control.check();Thread.sleep(forTimeInterval:0.1)}
             }
         }
     }
@@ -713,7 +672,12 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
 }
 private func performDownload(_ job:Job,folder:URL,control:TransferControl=TransferControl(),trace:MediaTrace?,progress:@escaping(Double,String)->Void)throws -> SavedFile {
     if let tracks=job.browserTracks {return try publishBrowserTransfer(job,tracks,folder,control,progress)}
-    var u=try checked(job.url)
+    var u=try resolveShare(checked(job.url))
+    if job.format.hasPrefix("preview-"),SocialLink.site(u) != nil {
+        let choices=try socialPreviews(u)
+        guard let i=Int(job.format.dropFirst(8)),choices.indices.contains(i) else{throw Problem("Önizleme değişti. Kaliteleri yeniden getirin.")}
+        u=choices[i].url
+    }
     if let code=ThreadsPost.code(u),job.format.hasPrefix("threads-"){
         let urls=try ThreadsPost.resolve(u,code)
         guard let index=Int(job.format.dropFirst(8)),urls.indices.contains(index) else{throw Problem("Threads videosu değişti. Kaliteleri yeniden getirin.")}
@@ -759,7 +723,7 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
         let prior=(try? String(contentsOf:meta,encoding:.utf8)) ?? validator(headers((try? String(contentsOf:headFile,encoding:.isoLatin1)) ?? ""))
         let h=try? run("/usr/bin/curl",["-fsIL","--max-time","8","--proto","=http,https","--proto-redir","=http,https","--",u.absoluteString])
         let current=headers(String(decoding:h ?? Data(),as:UTF8.self))
-        let total=current["content-length"].flatMap(Double.init)
+        var total=current["content-length"].flatMap(Int64.init)
         // Foundation can cache resourceValues on the same URL while curl is writing.
         func receivedBytes()->Int {
             let attrs=try? fm.attributesOfItem(atPath:tmp.path)
@@ -781,12 +745,16 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
         let err=try FileHandle(forWritingTo:errFile);defer{try? err.close()}
         p.standardError=err
         p.standardInput=lease.file;try control.start(p)
-        let start=Date()
+        var meter=RateMeter()
+        _=meter.update(Int64(existing),total:total)
         while p.isRunning {
             let bytes=receivedBytes()
-            let speed=Double(max(0,bytes-existing))/max(0.1,Date().timeIntervalSince(start))
-            let eta=total.flatMap{speed>0 ? Int(max(0,$0-Double(bytes))/speed):nil}
-            if bytes>existing {progress(total.map{$0>0 ? min(0.99,Double(bytes)/$0):0} ?? 0,String(format:"%.1f MB · %.1f KB/sn",Double(bytes)/1e6,speed/1000)+(eta.map{" · "+String($0)+" sn"} ?? ""))}
+            if total==nil,let raw=try? String(contentsOf:headFile,encoding:.isoLatin1),
+               let n=headers(raw)["content-length"].flatMap(Int64.init),n>0,n<Int64.max-Int64(existing) {
+                total=n+Int64(existing)
+            }
+            let sample=meter.update(Int64(bytes),total:total)
+            if bytes>existing {progress(min(0.99,sample.fraction ?? 0),sample.detail)}
             Thread.sleep(forTimeInterval:0.12)
         }
         p.waitUntilExit();try control.check()
@@ -801,7 +769,7 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
         }
         let mime=String(decoding:pipe.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self).lowercased()
         if p.terminationStatus != 0 {logDetail("curl","Çıkış: \(p.terminationStatus) "+((try? String(contentsOf:errFile,encoding:.utf8)) ?? ""))}
-        if let code=lastHTTP,[408,429,500,502,503,504].contains(code),p.terminationStatus != 0 {
+        if let code=lastHTTP,Recovery.retryable.contains(code),p.terminationStatus != 0 {
             throw Problem("Sunucu geçici olarak yanıt veremiyor (HTTP \(code)).",reason:"direct-network")
         }
         if existing>0 && [22,33,36].contains(p.terminationStatus){throw Problem("Kaynak devam isteğini reddetti. Kısmi dosya korundu. Yeniden Başlat seçeneğini kullanın.")}
@@ -818,6 +786,15 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
             default: throw Problem("Aktarım işlemi başarısız oldu (kod \(p.terminationStatus)).")
             }
         }
+        let finalHeaders=headers(try String(contentsOf:headFile,encoding:.isoLatin1))
+        let size=Int64(receivedBytes())
+        guard let status=lastHTTP, Recovery.complete(status:status,headers:finalHeaders,size:size,start:Int64(existing)),
+              existing==0 || validator(finalHeaders)==nil || validator(finalHeaders)==prior else {
+            if existing>0,let handle=try? FileHandle(forWritingTo:tmp){
+                try handle.truncate(atOffset:UInt64(existing));try handle.close()
+            }
+            throw Problem("Dosya boyutu veya devam aralığı doğrulanamadı. Yeniden Başlat seçeneğini kullanın.",reason:"partial")
+        }
         output=try publish(tmp,u.pathExtension.lowercased())
     } else {
         let context=SafariRequestContext.jobs.object(forKey:job.id as NSUUID)
@@ -826,7 +803,7 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
         let p=Process(),pipe=Pipe()
         p.executableURL=URL(fileURLWithPath:try engine())
         let started=Date();trace?.add("yt-dlp","start")
-        let args=common+["--abort-on-unavailable-fragments","-f",job.format,"--newline","--no-color","--progress","--progress-template","download:K|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s","--concurrent-fragments","4","--print","after_move:KELEBEK_PATH:%(filepath)s","-P",work.path,"-o","video.%(ext)s"]
+        let args=common+["--abort-on-unavailable-fragments","-f",job.format,"--newline","--no-color","--progress","--progress-template","download:K|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress._percent_str)s","--concurrent-fragments","4","--print","after_move:KELEBEK_PATH:%(filepath)s","-P",work.path,"-o","video.%(ext)s"]
         trace?.configure(p)
         context?.configure(p,for:u)
         p.arguments=args+["--",u.absoluteString];p.standardOutput=pipe;p.standardError=pipe;p.standardInput=lease.file;try control.start(p)
@@ -842,9 +819,12 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
                 buffer.removeSubrange(...end)
                 if parts.count==1,parts[0].hasPrefix("KELEBEK_PATH:") {
                     reportedPath=String(parts[0].dropFirst("KELEBEK_PATH:".count))
-                }else if parts.count==4,parts[0]=="K" {
-                    let pct=Double(parts[1].trimmingCharacters(in:CharacterSet(charactersIn:" %"))) ?? 0
-                    progress(pct/100,parts[2]+" · Kalan "+parts[3])
+                }else if parts.count==6,parts[0]=="K",let bytes=Int64(parts[1]) {
+                    let total=Int64(parts[2]) ?? Int64(parts[3])
+                    let sample=TransferSample(bytes:bytes,total:total,speed:Double(parts[4]) ?? 0)
+                    let pct=Double(parts[5].trimmingCharacters(in:CharacterSet(charactersIn:" %"))) ?? 0
+                    let f=sample.fraction ?? (pct.isFinite ? pct/100 : 0)
+                    progress(max(0,min(0.99,f)),sample.detail+(Int64(parts[2])==nil && total != nil ? " · tahmini":""))
                 }else{diagnostic=String((diagnostic+parts.joined(separator:"|")+"\n").suffix(12000))}
             }
         }
