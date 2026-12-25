@@ -18,13 +18,34 @@ try:
     subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),"-y","-v","error","-f","lavfi","-i","testsrc2=size=640x360:rate=25","-f","lavfi","-i","anullsrc=r=44100:cl=stereo","-t","12","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac",file],check=True)
     raw=file.read_bytes()
     class Server(BaseHTTPRequestHandler):
+        retries=0
+        ranges=[]
         def do_GET(self):
-            self.send_response(200)
+            if self.path=="/retry.mp4" and not Server.retries:
+                Server.retries+=1
+                self.send_error(503)
+                return
+            if self.path=="/corrupt.mp4":
+                self.send_response(200)
+                self.send_header("Content-Type","video/mp4")
+                self.send_header("Content-Length","4096")
+                self.end_headers()
+                self.wfile.write(bytes(4096))
+                return
+            start=int(self.headers.get("Range","bytes=0-").split("=")[1].split("-")[0])
+            if start:Server.ranges.append(start)
+            self.send_response(206 if start else 200)
+            self.send_header("ETag",'"fixture"')
+            self.send_header("Accept-Ranges","bytes")
+            if start:self.send_header("Content-Range",f"bytes {start}-{len(raw)-1}/{len(raw)}")
             self.send_header("Content-Type","video/mp4")
-            self.send_header("Content-Length",str(len(raw)))
+            self.send_header("Content-Length",str(len(raw)-start))
             self.end_headers()
-            for i in range(0,len(raw),8192):
-                self.wfile.write(raw[i:i+8192]);self.wfile.flush();time.sleep(.075)
+            try:
+                for i in range(start,len(raw),8192):
+                    self.wfile.write(raw[i:i+8192]);self.wfile.flush()
+                    time.sleep(.075 if self.path=="/check.mp4" else .025)
+            except (ConnectionResetError,BrokenPipeError):pass
     with ThreadingHTTPServer(("127.0.0.1",0),Server) as srv:
         threading.Thread(target=srv.serve_forever,daemon=True).start()
         fixture=f"http://127.0.0.1:{srv.server_port}/check.mp4"
@@ -60,6 +81,30 @@ try:
         sim("launch",uid,app)
         time.sleep(3)
         sim("io",uid,"screenshot","build/screen-dark.png")
+        def check(name,phase):
+            url=fixture.replace("check.mp4",name+".mp4")
+            sim("terminate",uid,app)
+            sim("launch",uid,app,env=dict(os.environ,SIMCTL_CHILD_KELEBEK_SIM_TEST=url))
+            for _ in range(90):
+                time.sleep(1)
+                rows=json.loads((root/"history.json").read_text())
+                assert sum(r["source"]==fixture and r["phase"]=="Tamamlandı" for r in rows)==1
+                match=[r for r in rows if r["source"]==url]
+                if len(match)==1 and match[0]["phase"]==phase and match[0]["note"]!="Durduruluyor…":break
+            else:raise AssertionError((name,match))
+            row=match[0]
+            file=root/(row["id"]+".mp4")
+            if phase=="Tamamlandı":assert file.read_bytes()==raw
+            else:assert not file.exists()
+            print("SIMULATOR_CONTROL_OK",name,phase,row["sample"]["bytes"],row["attempts"],flush=True)
+            return row
+        paused=check("controls","Duraklatıldı")
+        assert paused["sample"]["bytes"]>0
+        assert check("controls","Tamamlandı")["id"]==paused["id"]
+        print("SIMULATOR_RESUME_OFFSETS",Server.ranges,flush=True)
+        check("cancel","İptal edildi")
+        check("corrupt","Yarım kaldı")
+        assert check("retry","Tamamlandı")["attempts"]==1
         srv.shutdown()
 finally:
     sim("shutdown",uid)

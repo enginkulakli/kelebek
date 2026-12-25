@@ -1,0 +1,26 @@
+import Foundation
+
+@main struct MobileProbes {
+    static func main() throws {
+        func parse(_ input:String,_ script:String) throws -> [MediaChoice] {
+            let url=try SocialLink.input(input)
+            return try ProgressiveMedia.choices("<script>"+script+"</script>",url:url,site:SocialLink.site(url)!)
+        }
+        let youtube="https://www.youtube.com/shorts/target"
+        let mp4=try parse(youtube,#"var ytInitialPlayerResponse = {"videoDetails":{"videoId":"target"},"playabilityStatus":{"status":"OK"},"streamingData":{"formats":[{"mimeType":"video/mp4","height":720,"audioChannels":2,"url":"https://a.googlevideo.com/v"},{"mimeType":"video/mp4","height":1080,"url":"https://a.googlevideo.com/onlyVideo"},{"mimeType":"video/mp4","audioQuality":"A","url":"https://example.org/foo.mp4"},{"mimeType":"video/mp4","audioQuality":"A","signatureCipher":"protected"}]}};"#)
+        precondition(mp4.map{$0.height}==[720])
+        let fb=try parse("https://www.facebook.com/c/videos/123/",#"[{"id":"999","playable_url":"https://a.fbcdn.net/other.mp4"},{"id":"123","browser_native_sd_url":"https://a.fbcdn.net/s.mp4","browser_native_hd_url":"https://a.fbcdn.net/h.mp4"}]"#)
+        precondition(fb.map{$0.url.path}==["/h.mp4","/s.mp4"])
+        let x=try parse("https://x.com/u/status/331",#"{"rest_id":"331","legacy":{"extended_entities":{"media":[{"type":"video","video_info":{"variants":[{"content_type":"application/x-mpegURL","url":"https://video.twimg.com/v.m3u8"},{"content_type":"video/mp4","url":"https://video.twimg.com/x.mp4","bitrate":900000}]}}]}}}"#)
+        precondition(x.count==1 && x[0].label.contains("900 kb/s"))
+        let tik="https://www.tiktok.com/@abc/video/42"
+        let tk=try parse(tik,#"{"itemStruct":{"id":"42","video":{"downloadAddr":"https://a.tiktokcdn.com/my-video","playAddr":"https://a.tiktokcdn.com/v.mp4"}}}"#)
+        precondition(tk.count==1 && tk[0].url.path=="/my-video")
+        for (u,s) in [(youtube,#"{"videoDetails":{"videoId":"target"},"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"#),
+                      (tik,#"{"id":"42","downloadEnabled":false,"video":{"downloadAddr":"https://a.tiktokcdn.com/a.mp4"}}"#)] {
+            do { _=try parse(u,s);preconditionFailure("restricted source") }
+            catch let e as Problem {precondition(e.reason=="restricted")}
+        }
+        print("IOS_PROGRESSIVE_ID_AUDIO_AND_AUTHORIZATION_OK")
+    }
+}

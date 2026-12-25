@@ -88,8 +88,20 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         save()
         #if DEBUG && targetEnvironment(simulator)
         if let fixture=ProcessInfo.processInfo.environment["KELEBEK_SIM_TEST"],let url=URL(string:fixture),
-           url.host=="127.0.0.1",jobs.isEmpty {
-            add(url,MediaChoice(url:url,label:"Simülatör",height:0))
+           url.host=="127.0.0.1",url.scheme=="http",url.user==nil,url.password==nil {
+            if !jobs.contains(where:{$0.source==url}) {add(url,MediaChoice(url:url,label:"Simülatör",height:0))}
+            if let row=jobs.first(where:{$0.source==url}),url.lastPathComponent=="controls.mp4" {
+                if row.phase == .paused {resume(row.id)}
+                else if row.phase == .active && row.sample.bytes==0 {
+                    Task { @MainActor in
+                        while let i=index(row.id),jobs[i].phase == .active {
+                            if jobs[i].sample.bytes > 64*1024 {pause(row.id);break}
+                            try? await Task.sleep(nanoseconds:100_000_000)
+                        }
+                    }
+                }
+            }
+            if url.lastPathComponent=="cancel.mp4",let row=jobs.first(where:{$0.source==url}) {cancel(row.id)}
         }
         #endif
     }
@@ -278,7 +290,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             save()
             let c=UNMutableNotificationContent()
             c.title="İndirme tamamlandı";c.body=row.title;c.sound = .default
-            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:id.uuidString,content:c,trigger:nil),withCompletionHandler:nil)
+            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:id.uuidString,content:c,trigger:nil))
         }
     }
     static func verify(_ row:Download) async ->Bool {
@@ -302,6 +314,9 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
                 var first=Double.infinity,end=0.0
                 while let sample=output.copyNextSampleBuffer() {
                     if Task.isCancelled {reader.cancelReading();return false}
+                    // AVFoundation emits empty timing markers at edit boundaries.
+                    // Only media samples count towards the required playable interval.
+                    if sample.numSamples==0 && sample.totalSampleSize==0 {continue}
                     let t=sample.presentationTimeStamp.seconds
                     let d=sample.duration.seconds
                     guard t.isFinite,sample.totalSampleSize>0 else{return false}
