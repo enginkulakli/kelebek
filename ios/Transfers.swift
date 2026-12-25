@@ -97,6 +97,9 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         #if DEBUG && targetEnvironment(simulator)
         if let fixture=ProcessInfo.processInfo.environment["KELEBEK_SIM_TEST"],let url=URL(string:fixture),
            url.host=="127.0.0.1",url.scheme=="http",url.user==nil,url.password==nil {
+            #if KELEBEK_ENGINE
+            if url.lastPathComponent=="check.mp4" {Resolver.testEmbeddedEngine(Self.root)}
+            #endif
             if !jobs.contains(where:{$0.source==url}) {add(url,MediaChoice(url:url,label:"Simülatör",height:0))}
             if let row=jobs.first(where:{$0.source==url}),url.lastPathComponent=="controls.mp4" {
                 if row.phase == .paused {resume(row.id)}

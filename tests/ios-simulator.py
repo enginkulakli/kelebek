@@ -51,6 +51,11 @@ try:
         fixture=f"http://127.0.0.1:{srv.server_port}/check.mp4"
         sim("launch",uid,app,env=dict(os.environ,SIMCTL_CHILD_KELEBEK_SIM_TEST=fixture))
         root=Path(sim("get_app_container",uid,app,"data"))/"Library/Application Support/Kelebek"
+        for _ in range(60):
+            if (root/"engine-check").exists():break
+            time.sleep(0.25)
+        assert (root/"engine-check").read_text()=="OK"
+        print("SIMULATOR_EMBEDDED_YTDLP_OK",flush=True)
         background=False
         state=None
         foreground=False

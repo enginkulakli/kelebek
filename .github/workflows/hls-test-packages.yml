@@ -21,16 +21,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: bash ios/prepare-engine.sh
       - run: node tests/ios-popup.cjs
       - run: swiftc -parse-as-library shared/*.swift ios/Inbox.swift ios/Resolver.swift tests/mobile.swift -o "$RUNNER_TEMP/mobile" && "$RUNNER_TEMP/mobile"
       - run: |
           xcodebuild -quiet -project ios/Kelebek.xcodeproj -scheme Kelebek -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build/ios CODE_SIGNING_ALLOWED=NO build
           xcodebuild -quiet -project ios/Kelebek.xcodeproj -scheme Kelebek -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath build/ios build
-          ditto -c -k --keepParent build/ios/Build/Products/Debug-iphonesimulator/Kelebek.app build/Kelebek-0.1.1-Simulator.zip
+          ditto -c -k --keepParent build/ios/Build/Products/Debug-iphonesimulator/Kelebek.app build/Kelebek-0.1.3-Simulator.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-iOS-0.1.1-Simulator
-          path: build/Kelebek-0.1.1-Simulator.zip
+          name: Kelebek-iOS-0.1.3-Simulator
+          path: build/Kelebek-0.1.3-Simulator.zip
       - run: python3 -m pip install imageio-ffmpeg==0.6.0
       - run: python3 tests/ios-simulator.py
       - uses: actions/upload-artifact@v4

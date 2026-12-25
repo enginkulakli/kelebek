@@ -113,7 +113,13 @@ enum Resolver {
             return try MediaChoice.previews(html,site:host)
         }
         var choices=[MediaChoice]()
-        do {choices=try await page(url,embed:false)}
+        #if KELEBEK_ENGINE
+        if site == .youtube, let id=ProgressiveMedia.identifier(url,site) {
+            choices=await BundledYouTube.extract(id)
+            try Task.checkCancellation()
+        }
+        #endif
+        do {if choices.isEmpty {choices=try await page(url,embed:false)}}
         catch let e as Problem where site == .instagram && e.reason=="unknown" && ProgressiveMedia.identifier(url,site) != nil {
             // An Instagram login redirect can leave the public embed available.
             resolved=url
@@ -392,3 +398,64 @@ enum ProgressiveMedia {
         return []
     }
 }
+
+#if KELEBEK_ENGINE
+import VideoToolbox
+
+private enum BundledYouTube {
+    struct Track:Decodable {
+        let url:URL
+        let height:Int
+        let rate:Double
+        let preference:Int?
+        let codec:String
+    }
+    static let queue=DispatchQueue(label:"tr.kelebek.youtube",qos:.userInitiated)
+    static func extract(_ id:String) async ->[MediaChoice] {
+        guard id.range(of:#"^[A-Za-z0-9_-]{11}$"#,options:.regularExpression) != nil,
+              let executable=Bundle.main.executablePath else{return []}
+        return await withCheckedContinuation { done in
+            queue.async {
+                let home=Bundle.main.bundleURL.appendingPathComponent("python").path
+                guard let result=KelebekExtract(home,executable,id) else{done.resume(returning:[]);return}
+                defer {free(result)}
+                let data=Data(bytes:result,count:strlen(result))
+                let tracks=((try? JSONDecoder().decode([Track].self,from:data)) ?? []).filter {
+                    SocialLink.youtube.acceptsMedia($0.url) && $0.url.host?.hasSuffix(".googlevideo.com")==true
+                }
+                let audio=tracks.filter{$0.codec.hasPrefix("mp4a")}.sorted {
+                    ($0.preference ?? 0,$0.rate) > ($1.preference ?? 0,$1.rate)
+                }
+                guard let sound=audio.first else{done.resume(returning:[]);return}
+                let av1=VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
+                let videos=tracks.filter {
+                    (1...4320).contains($0.height) && ($0.codec.hasPrefix("avc1") || $0.codec.hasPrefix("hvc1") || (av1 && $0.codec.hasPrefix("av01")))
+                }.sorted { ($0.height,$0.rate) > ($1.height,$1.rate) }
+                var options=[MediaChoice]()
+                for a in audio.prefix(2) where a.preference==sound.preference {
+                    for v in videos.prefix(16) {
+                        options.append(MediaChoice(url:v.url,label:"\(v.height)p · MP4",height:v.height,audioURL:a.url))
+                    }
+                }
+                done.resume(returning:options)
+            }
+        }
+    }
+}
+#endif
+
+#if KELEBEK_ENGINE && DEBUG && targetEnvironment(simulator)
+extension Resolver {
+    static func testEmbeddedEngine(_ root:URL) {
+        BundledYouTube.queue.async {
+            guard let executable=Bundle.main.executablePath else{return}
+            let home=Bundle.main.bundleURL.appendingPathComponent("python").path
+            guard let value=KelebekExtract(home,executable,"") else{return}
+            defer {free(value)}
+            if String(cString:value)=="[]" {
+                try? Data("OK".utf8).write(to:root.appendingPathComponent("engine-check"))
+            }
+        }
+    }
+}
+#endif
