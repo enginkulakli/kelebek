@@ -1,10 +1,10 @@
-# Kelebek 🦋 · macOS 0.4.0 (24) ve iOS 0.1.0 (1)
+# Kelebek 🦋 · macOS 0.4.0 (24) ve iOS 0.1.3 (4) geliştirme sürümü
 
 [Kurulum, gerçek bağlantılar ve test tablosu](docs/kelebek-040-ios.md) · [Mac paketi](https://github.com/enginkulakli/kelebek/actions/runs/51807497527/artifacts/17858190010) · [iPhone simülatörü](https://github.com/enginkulakli/kelebek/actions/runs/51807497527/artifacts/17857950432) · [Xcode projesi](ios/Kelebek.xcodeproj)
 
 Mac’te **Kelebek** seçeneğiyle kuyruğa kabul edilen işi sekmeyi kapattıktan sonra da takip edebilirsiniz. **Safari** seçeneğinin sekme uyarısını dikkate alın. Mac paketi Apple Silicon içindir ve noter onayı yoktur.
 
-iPhone için depoyu bir bütün olarak indirip **ios/Kelebek.xcodeproj** dosyasını açın. Fiziksel cihaz için üç hedefin imzalanması ve ortak uygulama grubu gerekir. Hangi platformlarda doğrudan dosya alınabildiği ve iOS sınırları raporda yer alıyor.
+iPhone için depoyu bir bütün olarak indirin. Mac’te depo kökünde `bash ios/prepare-engine.sh` çalıştırıp **ios/Kelebek.xcodeproj** dosyasını açın. Bu komut Python 3.13, yt-dlp ve certifi paketlerini indirir, SHA-256 değerlerini doğrular ve Apple Silicon simülatörüyle iPhone için hazırlar. Motor dosyaları değiştiğinde hazırlığı yineleyin. İndirme sırasında Mac bağlantısı gerekmez. Fiziksel cihaz için üç hedefin imzalanması ve ortak uygulama grubu gerekir. Hangi platformlarda doğrudan dosya alınabildiği ve iOS sınırları raporda yer alıyor.
 
 ## Önceki sürümlerin notları
 

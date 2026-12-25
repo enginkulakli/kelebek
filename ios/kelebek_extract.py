@@ -37,6 +37,6 @@ def resolve(video_id):
         if video.startswith(('avc1','hvc1','av01')) and audio=='none' and f.get('height'):
             formats.append(dict(url=link,codec=video,height=f['height'],rate=f.get('tbr') or 0))
         if audio.startswith('mp4a') and video=='none' and not f.get('format_id','').endswith('-drc'):
-            formats.append(dict(url=link,codec=audio,height=0,rate=f.get('abr') or 0,
+            formats.append(dict(url=link,codec=audio,height=0,rate=f.get('abr') or f.get('tbr') or 0,
                                 preference=f.get('language_preference') or 0))
     return json.dumps(formats)
