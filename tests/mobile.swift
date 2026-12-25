@@ -6,6 +6,10 @@ import Foundation
             let url=try SocialLink.input(input)
             return try ProgressiveMedia.choices("<script>"+script+"</script>",url:url,site:SocialLink.site(url)!)
         }
+        let reel=try SocialLink.input("https://www.instagram.com/reel/Test_1/?cnvx=example")
+        precondition(Inbox.canonical(reel).absoluteString=="https://www.instagram.com/reel/Test_1/")
+        let signed=try SocialLink.input("https://a.cdninstagram.com/v.mp4?token=test")
+        precondition(Inbox.canonical(signed)==signed)
         let youtube="https://www.youtube.com/shorts/target"
         let mp4=try parse(youtube,#"var ytInitialPlayerResponse = {"videoDetails":{"videoId":"target"},"playabilityStatus":{"status":"OK"},"streamingData":{"formats":[{"mimeType":"video/mp4","height":720,"audioChannels":2,"url":"https://a.googlevideo.com/v"},{"mimeType":"video/mp4","height":1080,"url":"https://a.googlevideo.com/onlyVideo"},{"mimeType":"video/mp4","audioQuality":"A","url":"https://example.org/foo.mp4"},{"mimeType":"video/mp4","audioQuality":"A","signatureCipher":"protected"}]}};"#)
         precondition(mp4.map{$0.height}==[720])

@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
   "name": "Kelebek",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "İzinli videoyu Kelebek’e aktarın.",
+  "optional_host_permissions": ["https://*/*"],
   "permissions": ["activeTab", "scripting", "nativeMessaging"],
   "action": {"default_title": "Kelebek", "default_popup": "popup.html", "default_icon": "icon.png"},
   "icons": {"128":"icon.png"}

@@ -14,7 +14,7 @@ private final class Redirects:NSObject,URLSessionTaskDelegate {
 
 enum Resolver {
     static func resolve(_ raw:String) async throws -> [MediaChoice] {
-        let url=SocialLink.normalized(try SocialLink.input(raw))
+        let url=SocialLink.normalized(Inbox.canonical(try SocialLink.input(raw)))
         guard url.scheme=="https" else {throw Problem("HTTPS bağlantısı gerekli.")}
         let ext=url.pathExtension.lowercased()
         if ["mp4","mov","m4v"].contains(ext) {return [MediaChoice(url:url,label:"Özgün kalite",height:0)]}
@@ -63,7 +63,7 @@ enum Resolver {
             if host == .instagram {
                 let parts=final.pathComponents
                 if let i=parts.firstIndex(where:{["reel","reels","p","tv"].contains($0)}),i+1<parts.count {
-                    let urls=try ThreadsPost.videos(html,parts[i+1])
+                    let urls=try ThreadsPost.videos(html,parts[i+1],embedded:embed)
                     if !urls.isEmpty {return urls.enumerated().map{MediaChoice(url:$0.element,label:"Video \($0.offset+1) · MP4",height:0)}}
                 }
             }
@@ -79,10 +79,21 @@ enum Resolver {
             choices=rendered.enumerated().map{MediaChoice(url:$0.element,label:"Video \($0.offset+1) · Oynatıcı",height:0)}
             if choices.isEmpty {choices=try await page(url.appendingPathComponent("embed"),embed:true)}
         }
+        if choices.isEmpty,site == .instagram,let id=ProgressiveMedia.identifier(url,site),
+           ProgressiveMedia.identifier(resolved,site)==id,SocialLink.site(resolved)==site {
+            let original=resolved
+            do {choices=try await page(url.appendingPathComponent("embed/"),embed:true)}
+            catch let error as Problem where error.reason=="drm" {throw error}
+            catch {try Task.checkCancellation()}
+            resolved=original
+        }
         if choices.isEmpty,let host=SocialLink.site(resolved),[.instagram,.facebook,.x].contains(host),
            let id=ProgressiveMedia.identifier(resolved,host),!id.isEmpty {
             let player=await PublicPlayer(site:host,id:id)
             choices=await player.resolve(resolved)
+        }
+        if choices.isEmpty,site == .instagram {
+            throw Problem("Instagram bu gönderinin video dosyasını paylaşmadı. Safari’de Reel’i oynatıp Kelebek menüsünde varsa doğrudan videoyu seçin.")
         }
         guard !choices.isEmpty else{
             throw Problem("\(site.rawValue) doğrudan indirilebilir video sunmadı. Oturum, DRM veya ayrı ses ve görüntü gerektiren içerikler iPhone’da desteklenmiyor.")

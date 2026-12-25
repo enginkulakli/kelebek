@@ -21,11 +21,10 @@ final class AppDelegate:NSObject,UIApplicationDelegate,UNUserNotificationCenterD
     @UIApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var transfers=Transfers.shared
     @Environment(\.scenePhase) var phase
-    @Environment(\.colorScheme) var scheme
     var body:some Scene {
         WindowGroup {
             Home().environmentObject(transfers)
-                .tint(scheme == .dark ? Color(red:0.44,green:0.97,blue:0.72) : Color(red:0.01,green:0.35,blue:0.25))
+                .tint(Color(uiColor:UIColor { traits in traits.userInterfaceStyle == .dark ? UIColor(red:0.44,green:0.97,blue:0.72,alpha:1) : UIColor(red:0.01,green:0.35,blue:0.25,alpha:1) }))
                 .onChange(of:phase){_,next in if next != .active {transfers.flush()}else{transfers.continueChecks()}}
         }
     }
@@ -56,7 +55,7 @@ private struct Home:View {
                         Section("Safari’den gelenler") {
                             ForEach(inbox,id:\.0){entry in
                                 Button {text=entry.1.absoluteString;inspect(text)}
-                                label:{Label(entry.1.host ?? "Video",systemImage:"safari").lineLimit(1)}
+                                label:{Label((entry.1.host ?? "Video") + (SocialLink.site(entry.1) == .instagram ? " · "+entry.1.lastPathComponent : ""),systemImage:"safari").lineLimit(1)}
                                 .swipeActions {Button("Kaldır",role:.destructive){consume(entry.1)}}
                             }
                         }
@@ -155,12 +154,14 @@ private struct Home:View {
         }.padding(.vertical,6)
     }
     private func refresh(){
-        inbox=Inbox.pending()
+        var seen=Set<URL>()
+        inbox=Inbox.pending().filter{seen.insert($0.1).inserted}
         if !inbox.isEmpty && text.isEmpty {tab=0}
     }
     private func consume(_ url:URL) {
-        for entry in inbox where entry.1==url {try? FileManager.default.removeItem(at:entry.0)}
-        inbox=Inbox.pending()
+        for entry in Inbox.pending() where entry.1==Inbox.canonical(url) {try? FileManager.default.removeItem(at:entry.0)}
+        var seen=Set<URL>()
+        inbox=Inbox.pending().filter{seen.insert($0.1).inserted}
     }
     private func inspect(_ raw:String) {
         request?.cancel();inspected=raw;choices=[];busy=true;message=""
@@ -176,7 +177,7 @@ private struct Home:View {
     private func start() {
         guard let pick=choices.first(where:{$0.url==selected}),let u=try? SocialLink.input(text) else{return}
         transfers.warning=""
-        transfers.add(u,pick)
+        transfers.add(Inbox.canonical(u),pick)
         guard transfers.warning.isEmpty else{return}
         consume(u);text="";choices=[];message=""
         Task{_ = try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])}
