@@ -442,6 +442,7 @@ extension ThreadsPost {
         if urls.isEmpty,let preview=try? run("/usr/bin/curl",["-q","-fsSL","--compressed","--max-time","10","--max-filesize","8388608","--proto","=https","--proto-redir","=https","--",page+"/embed"]){
             urls=try videos(String(decoding:preview,as:UTF8.self),code,embedded:true)
         }
+        if urls.isEmpty {urls=PostResult().rendered(u,code)}
         guard !urls.isEmpty else{throw Problem("Threads indirilebilir bir video sunmadı. Gönderi oturum gerektirebilir. Safari’de videoyu açıp tekrar deneyin.")}
         return urls
     }

@@ -1,0 +1,297 @@
+import Foundation
+import AVFoundation
+import UIKit
+import UserNotifications
+
+enum Phase:String,Codable {
+    case active="İndiriliyor", paused="Duraklatıldı", retry="Bağlantı bekleniyor", checking="Doğrulanıyor"
+    case failed="Yarım kaldı", cancelled="İptal edildi", done="Tamamlandı"
+}
+struct Download:Identifiable,Codable {
+    var id=UUID()
+    let source:URL
+    let url:URL
+    let quality:String
+    let height:Int
+    var title:String
+    var phase:Phase = .active
+    var sample=TransferSample(bytes:0,total:nil,speed:0)
+    var attempts=0
+    var note=""
+    var completed:Date?
+    var file:URL {
+        let ext=["mov","m4v"].contains(url.pathExtension.lowercased()) ? url.pathExtension.lowercased() : "mp4"
+        return Transfers.root.appendingPathComponent(id.uuidString+"."+ext)
+    }
+    var resumeFile:URL {Transfers.root.appendingPathComponent(id.uuidString+".resume")}
+}
+
+final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unchecked Sendable {
+    static let shared=Transfers()
+    static let root=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
+        .appendingPathComponent("Kelebek",isDirectory:true)
+    private let state=Transfers.root.appendingPathComponent("history.json")
+    private let fm=FileManager.default
+    @Published private(set) var jobs=[Download]()
+    @Published var warning=""
+    @Published private(set) var ready=false
+    private var writable=true
+    private var lastSave=Date.distantPast
+    private var meters=[UUID:RateMeter]()
+    private var tasks=[UUID:URLSessionDownloadTask]()
+    private var checking=Set<UUID>()
+    private var stopping=Set<UUID>()
+    private var session:URLSession!
+    private var completion:(()->Void)?
+    private var finishedEvents=false
+
+    override private init() {
+        super.init()
+        do {
+            try fm.createDirectory(at:Self.root,withIntermediateDirectories:true)
+            if fm.fileExists(atPath:state.path) {jobs=try JSONDecoder().decode([Download].self,from:Data(contentsOf:state))}
+        }catch{writable=false;warning="Geçmiş okunamadı. Kayıtlar korundu.";return}
+        let config=URLSessionConfiguration.background(withIdentifier:"tr.kelebek.indir.mobile.downloads.v1")
+        config.sessionSendsLaunchEvents=true
+        config.isDiscretionary=false
+        config.httpShouldSetCookies=false
+        config.urlCredentialStorage=nil
+        config.httpMaximumConnectionsPerHost=3
+        config.timeoutIntervalForResource=86400
+        session=URLSession(configuration:config,delegate:self,delegateQueue:.main)
+        session.getAllTasks { list in
+            DispatchQueue.main.async { self.restore(list) }
+        }
+    }
+
+    private func restore(_ list:[URLSessionTask]) {
+        for case let task as URLSessionDownloadTask in list {
+            guard let id=task.taskDescription.flatMap(UUID.init(uuidString:)),let i=index(id),
+                  [.active,.retry].contains(jobs[i].phase),task.state != .completed,task.state != .canceling else{continue}
+            if let current=tasks[id],current !== task {task.cancel();continue}
+            tasks[id]=task
+            if task.state == .suspended {task.resume()}
+        }
+        for row in jobs {
+            guard let i=index(row.id) else {continue}
+            if row.phase == .checking {validate(row.id)}
+            if row.phase == .done && !fm.fileExists(atPath:row.file.path) {
+                jobs[i].phase = .failed;jobs[i].note="Dosya bulunamadı."
+            }
+            if [.active,.retry].contains(row.phase) && tasks[row.id]==nil {
+                jobs[i].phase = .failed;jobs[i].note="Aktarım kesildi. Devam ettirebilirsiniz."
+            }
+        }
+        ready=true
+        save()
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixture=ProcessInfo.processInfo.environment["KELEBEK_SIM_TEST"],let url=URL(string:fixture),
+           url.host=="127.0.0.1",jobs.isEmpty {
+            add(url,MediaChoice(url:url,label:"Simülatör",height:0))
+        }
+        #endif
+    }
+
+    private func index(_ id:UUID)->Int? {jobs.firstIndex{$0.id==id}}
+    @discardableResult private func save()->Bool {
+        guard writable else{return false}
+        do {
+            try JSONEncoder().encode(jobs).write(to:state,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
+            lastSave=Date()
+            return true
+        }catch{warning="İndirme geçmişi kaydedilemedi.";return false}
+    }
+    func flush(){save()}
+    func add(_ source:URL,_ choice:MediaChoice) {
+        guard ready,writable else{return}
+        if jobs.contains(where:{ $0.phase != .cancelled && $0.phase != .done && ($0.url==choice.url || ($0.source==source && $0.quality==choice.label))}) {
+            warning="Bu indirme zaten listede.";return
+        }
+        let name=SocialLink.site(source)?.rawValue ?? source.deletingPathExtension().lastPathComponent
+        let job=Download(source:source,url:choice.url,quality:choice.label,height:choice.height,title:name.isEmpty ? "Video" : String(name.prefix(90)))
+        jobs.insert(job,at:0)
+        guard save() else {jobs.removeFirst();return}
+        start(job.id)
+    }
+
+    private func start(_ id:UUID, delay:Int=0) {
+        guard let i=index(id),tasks[id]==nil,!stopping.contains(id) else{return}
+        let row=jobs[i]
+        let task:URLSessionDownloadTask
+        if let data=try? Data(contentsOf:row.resumeFile), !data.isEmpty {
+            task=session.downloadTask(withResumeData:data)
+        } else {
+            task=session.downloadTask(with:row.url)
+            jobs[i].sample=TransferSample(bytes:0,total:nil,speed:0)
+        }
+        task.taskDescription=id.uuidString
+        if delay>0 {task.earliestBeginDate=Date().addingTimeInterval(Double(delay))}
+        jobs[i].phase=delay==0 ? .active:.retry
+        jobs[i].note=delay==0 ? "":"Ağ hatası · Yeniden deneme \(row.attempts)/\(Recovery.delays.count)"
+        tasks[id]=task
+        meters[id]=RateMeter()
+        _=meters[id]?.update(jobs[i].sample.bytes,total:jobs[i].sample.total)
+        guard save() else{task.cancel();tasks[id]=nil;jobs[i].phase = .failed;return}
+        task.resume()
+    }
+    func pause(_ id:UUID) {
+        guard let i=index(id),let task=tasks.removeValue(forKey:id) else{return}
+        stopping.insert(id)
+        jobs[i].phase = .paused
+        jobs[i].note="Durduruluyor…"
+        save()
+        task.cancel { data in
+            DispatchQueue.main.async {
+                self.stopping.remove(id)
+                guard let i=self.index(id),self.jobs[i].phase == .paused else{return}
+                self.record(data,id)
+                self.jobs[i].note=self.fm.fileExists(atPath:self.jobs[i].resumeFile.path) ? "Kısmi dosya korundu.":"Sunucu devam bilgisi vermedi. Baştan indirilecek."
+                self.save()
+            }
+        }
+    }
+    func resume(_ id:UUID) {
+        guard let i=index(id),[.paused,.failed].contains(jobs[i].phase),!stopping.contains(id) else{return}
+        jobs[i].attempts=0
+        start(id)
+    }
+    func cancel(_ id:UUID) {
+        guard let i=index(id),![.checking,.done].contains(jobs[i].phase) else{return}
+        jobs[i].phase = .cancelled;jobs[i].note=""
+        tasks.removeValue(forKey:id)?.cancel()
+        meters[id]=nil
+        try? fm.removeItem(at:jobs[i].resumeFile)
+        save()
+    }
+    func remove(_ id:UUID) {
+        guard let i=index(id),[.done,.cancelled,.failed].contains(jobs[i].phase) else{return}
+        let row=jobs[i]
+        do {
+            if fm.fileExists(atPath:row.file.path){try fm.removeItem(at:row.file)}
+            try? fm.removeItem(at:row.resumeFile)
+            jobs.remove(at:i);save()
+        }catch{warning="Dosya silinemedi."}
+    }
+    private func record(_ data:Data?,_ id:UUID) {
+        guard let i=index(id) else{return}
+        if let data,!data.isEmpty {
+            do{try data.write(to:jobs[i].resumeFile,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])}
+            catch{warning="Devam bilgisi kaydedilemedi."}
+        } else {try? fm.removeItem(at:jobs[i].resumeFile)}
+    }
+    private func current(_ task:URLSessionTask)->Int? {
+        guard let id=task.taskDescription.flatMap(UUID.init(uuidString:)),let i=index(id),
+              [.active,.retry].contains(jobs[i].phase), !stopping.contains(id) else{return nil}
+        if !ready && tasks[id]==nil {tasks[id]=task as? URLSessionDownloadTask}
+        guard tasks[id]===task else{return nil}
+        return i
+    }
+    func urlSession(_ session:URLSession,downloadTask task:URLSessionDownloadTask,didWriteData bytesWritten:Int64,
+                    totalBytesWritten bytes:Int64,totalBytesExpectedToWrite total:Int64) {
+        guard let i=current(task) else{return}
+        let id=jobs[i].id
+        jobs[i].phase = .active
+        jobs[i].note=""
+        jobs[i].sample=meters[id,default:RateMeter()].update(bytes,total:total)
+        if lastSave.timeIntervalSinceNow < -1 {save()}
+    }
+    private func failure(_ i:Int,_ message:String,transient:Bool) {
+        let id=jobs[i].id
+        tasks[id]=nil;meters[id]=nil
+        let count=jobs[i].attempts
+        if transient && count<Recovery.delays.count {
+            jobs[i].attempts+=1
+            start(id,delay:Recovery.delays[count])
+        } else {
+            jobs[i].phase = .failed;jobs[i].note=message;save()
+        }
+    }
+    func urlSession(_ session:URLSession,task:URLSessionTask,didCompleteWithError error:Error?) {
+        guard let e=error as NSError?,let i=current(task) else{return}
+        let id=jobs[i].id
+        record(e.userInfo[NSURLSessionDownloadTaskResumeData] as? Data,id)
+        let temporary=e.domain==NSURLErrorDomain && [NSURLErrorTimedOut,NSURLErrorNetworkConnectionLost,
+            NSURLErrorNotConnectedToInternet,NSURLErrorCannotConnectToHost,NSURLErrorCannotFindHost,NSURLErrorDNSLookupFailed,
+            NSURLErrorBadServerResponse].contains(e.code)
+        failure(i,temporary ? "Bağlantı kesildi. Devam ettirmeyi deneyin.":"İndirme tamamlanamadı (\(e.code)).",transient:temporary)
+    }
+    func urlSession(_ session:URLSession,downloadTask task:URLSessionDownloadTask,didFinishDownloadingTo location:URL) {
+        guard let i=current(task),let http=task.response as? HTTPURLResponse else{return}
+        let row=jobs[i]
+        tasks[row.id]=nil;meters[row.id]=nil
+        guard [200,206].contains(http.statusCode) else {
+            failure(i,"Sunucu HTTP \(http.statusCode) döndürdü. Bağlantıyı kontrol edin.",transient:Recovery.retryable.contains(http.statusCode))
+            return
+        }
+        do {
+            let size=Int64(try location.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0)
+            let headers=http.allHeaderFields.reduce(into:[String:String]()){$0[String(describing:$1.key).lowercased()]=String(describing:$1.value)}
+            let start=http.statusCode==206 ? Int64(headers["content-range"]?.split(separator:" ").last?.split(separator:"-").first ?? "") ?? -1:0
+            guard Recovery.complete(status:http.statusCode,headers:headers,size:size,start:start),
+                  !(http.mimeType ?? "").hasPrefix("text/") else{throw Problem("Dosya eksik veya sunucu video göndermedi.")}
+            if fm.fileExists(atPath:row.file.path) {try fm.removeItem(at:row.file)}
+            try fm.moveItem(at:location,to:row.file)
+            jobs[i].sample=TransferSample(bytes:size,total:size,speed:0)
+            jobs[i].phase = .checking
+            record(nil,row.id);save()
+            validate(row.id)
+        }catch{failure(i,(error as? Problem)?.message ?? "Video kaydedilemedi. Boş alanı kontrol edin.",transient:false)}
+    }
+    private func validate(_ id:UUID) {
+        guard let i=index(id),checking.insert(id).inserted else{return}
+        let row=jobs[i]
+        Task { @MainActor in
+            defer {checking.remove(id);finishEvents()}
+            let valid=await Self.verify(row)
+            guard let i=index(id),jobs[i].phase == .checking else{return}
+            guard valid else {
+                try? fm.removeItem(at:row.file)
+                failure(i,"Video eksik, korumalı veya oynatılamıyor.",transient:false);return
+            }
+            jobs[i].phase = .done;jobs[i].completed=Date();jobs[i].note=""
+            save()
+            let c=UNMutableNotificationContent()
+            c.title="İndirme tamamlandı";c.body=row.title;c.sound = .default
+            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:id.uuidString,content:c,trigger:nil))
+        }
+    }
+    static func verify(_ row:Download) async ->Bool {
+        let asset=AVURLAsset(url:row.file)
+        do {
+            guard try await asset.load(.isPlayable),try await !asset.load(.hasProtectedContent),
+                  let video=try await asset.loadTracks(withMediaType:.video).first else{return false}
+            let seconds=try await asset.load(.duration).seconds
+            guard seconds.isFinite,seconds>0 else{return false}
+            let size=try await video.load(.naturalSize)
+            guard size.width>0,size.height>0,row.height==0 || Int(size.height)==row.height else{return false}
+            let tracks=[video]+Array(try await asset.loadTracks(withMediaType:.audio).prefix(1))
+            var range:(Double,Double)?
+            for track in tracks {
+                let reader=try AVAssetReader(asset:asset)
+                let output=AVAssetReaderTrackOutput(track:track,outputSettings:nil)
+                output.alwaysCopiesSampleData=false
+                guard reader.canAdd(output) else{return false}
+                reader.add(output)
+                guard reader.startReading() else{return false}
+                var first=Double.infinity,end=0.0
+                while let sample=output.copyNextSampleBuffer() {
+                    let t=sample.presentationTimeStamp.seconds
+                    let d=sample.duration.seconds
+                    guard t.isFinite,sample.totalSampleSize>0 else{return false}
+                    first=min(t,first);end=max(end,t+(d.isFinite ? d:0))
+                }
+                guard reader.status == .completed, first.isFinite,end>first,abs(end-seconds)<0.8 else{return false}
+                if let r=range,abs(first-r.0)>0.3 || abs(end-r.1)>0.75 {return false}
+                range=(first,end)
+            }
+            return true
+        }catch{return false}
+    }
+
+    func backgroundCompletion(_ callback:@escaping ()->Void) {completion=callback;finishEvents()}
+    func urlSessionDidFinishEvents(forBackgroundURLSession session:URLSession){finishedEvents=true;finishEvents()}
+    private func finishEvents(){
+        guard checking.isEmpty,finishedEvents,let callback=completion else{return}
+        completion=nil;finishedEvents=false;callback()
+    }
+}
