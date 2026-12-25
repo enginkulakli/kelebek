@@ -5,7 +5,7 @@ private final class Redirects:NSObject,URLSessionTaskDelegate {
     func urlSession(_ session:URLSession,task:URLSessionTask,willPerformHTTPRedirection response:HTTPURLResponse,
                     newRequest request:URLRequest,completionHandler:@escaping (URLRequest?)->Void) {
         guard let url=request.url, url.scheme=="https",url.user==nil,url.password==nil,url.port==nil,
-              let site=task.originalRequest?.url.flatMap(SocialLink.site),
+              let site=task.originalRequest?.url.flatMap({SocialLink.site($0) ?? (SocialLink.youtube.acceptsMedia($0) ? .youtube:nil)}),
               SocialLink.site(url)==site || site.acceptsMedia(url) || task.originalRequest?.url?.host=="t.co" && SocialLink.site(url) != nil
         else {completionHandler(nil);return}
         completionHandler(request)
@@ -23,6 +23,30 @@ enum Resolver {
             }
         }
         return request
+    }
+
+    // Deduplicate only after both tracks have passed the range check.
+    static func verifiedYouTube(_ candidates:[MediaChoice],probe:(URL) async throws ->Int) async throws ->[MediaChoice] {
+        var results=[MediaChoice]()
+        var status=[URL:Int]()
+        for choice in candidates.sorted(by:{$0.height>$1.height}) {
+            try Task.checkCancellation()
+            if choice.height>0 && results.contains(where:{$0.height==choice.height}) {continue}
+            var valid=true
+            for url in [choice.url,choice.audioURL].compactMap({$0}) {
+                if status[url]==nil {
+                    do {status[url]=try await probe(url)}
+                    catch {try Task.checkCancellation();status[url]=0}
+                }
+                if ![200,206].contains(status[url] ?? 0) {valid=false;break}
+            }
+            if valid {results.append(choice)}
+        }
+        guard !results.isEmpty else {
+            if status.values.contains(403) {throw Problem("YouTube indirme isteğini reddetti (HTTP 403). Erişilebilir MP4 bulunamadı.",reason:"forbidden")}
+            throw Problem(candidates.isEmpty ? "YouTube bu video için doğrudan MP4 adresi sunmadı." : "YouTube medya isteğini doğrulamadı. Kaliteleri yeniden getirin.")
+        }
+        return results
     }
 
     static func resolve(_ raw:String) async throws -> [MediaChoice] {
@@ -115,30 +139,19 @@ enum Resolver {
             choices=await player.resolve(resolved)
         }
         if site == .youtube {
-            var verified=[MediaChoice]()
-            var forbidden=false
-            var tested=[URL:Bool]()
-            for choice in choices {
-                try Task.checkCancellation()
-                for media in [choice.url,choice.audioURL].compactMap({$0}) where tested[media]==nil {
-                    var probe=Self.request(media,source:url)
-                    probe.setValue("bytes=0-1023",forHTTPHeaderField:"Range")
-                    do {
-                        let (bytes,response)=try await session.bytes(for:probe)
-                        defer {bytes.task.cancel()}
-                        if (response as? HTTPURLResponse)?.statusCode==403 {forbidden=true}
-                        let type=response.mimeType ?? ""
-                        tested[media]=[200,206].contains((response as? HTTPURLResponse)?.statusCode ?? 0)
-                            && (type=="video/mp4" || type=="audio/mp4" || type=="application/octet-stream")
-                    } catch {try Task.checkCancellation();tested[media]=false}
-                }
-                if tested[choice.url]==true && (choice.audioURL.map{tested[$0]==true} ?? true) {verified.append(choice)}
+            return try await verifiedYouTube(choices) { media in
+                var probe=Self.request(media,source:url)
+                probe.setValue("bytes=0-1023",forHTTPHeaderField:"Range")
+                let (bytes,response)=try await session.bytes(for:probe)
+                defer {bytes.task.cancel()}
+                let status=(response as? HTTPURLResponse)?.statusCode ?? 0
+                guard [200,206].contains(status) else{return status}
+                guard ["video/mp4","audio/mp4","application/octet-stream"].contains(response.mimeType ?? ""),
+                      let final=response.url,SocialLink.youtube.acceptsMedia(final) else{return 0}
+                var prefix=[UInt8]()
+                for try await byte in bytes.prefix(8) {prefix.append(byte)}
+                return prefix.count==8 && ["ftyp","styp"].contains(String(decoding:prefix.suffix(4),as:UTF8.self)) ? status:0
             }
-            guard !verified.isEmpty else {
-                if forbidden {throw Problem("YouTube indirme isteğini reddetti (HTTP 403). Erişilebilir MP4 bulunamadı.")}
-                throw Problem(choices.isEmpty ? "YouTube bu video için doğrudan MP4 adresi sunmadı." : "YouTube medya isteğini doğrulamadı. Kaliteleri yeniden getirin.")
-            }
-            return verified
         }
         if choices.isEmpty,site == .instagram {
             throw Problem("Instagram bu gönderinin video dosyasını paylaşmadı. Safari’de Reel’i oynatıp Kelebek menüsünde varsa doğrudan videoyu seçin.")
@@ -236,14 +249,25 @@ enum ProgressiveMedia {
                     return mime.hasPrefix("audio/mp4") && mime.contains("mp4a") &&
                         (track==nil || track?["audioIsDefault"] as? Bool==true)
                 }.sorted{($0["bitrate"] as? Int ?? 0)>($1["bitrate"] as? Int ?? 0)}
-                if let raw=audio.first?["url"] as? String,let sound=try? checked(raw),site.acceptsMedia(sound) {
+                let sounds=audio.compactMap { item -> URL? in
+                    guard let raw=item["url"] as? String,let u=try? checked(raw),site.acceptsMedia(u) else{return nil}
+                    return u
+                }
+                if let sound=sounds.first {
                     for v in adaptive {
                         let mime=v["mimeType"] as? String ?? ""
                         guard mime.hasPrefix("video/mp4"),mime.contains("avc1") || mime.contains("hvc1"),
-                              let h=v["height"] as? Int,h>0,!choices.contains(where:{$0.height==h}) else{continue}
+                              let h=v["height"] as? Int,h>0 else{continue}
                         let count=choices.count
                         add(v["url"],height:h)
                         if choices.count>count {choices[count].audioURL=sound}
+                    }
+                    let paired=choices.filter{$0.audioURL==sound}
+                    for alternate in sounds.dropFirst().prefix(3) where alternate != sound {
+                        for var candidate in paired {
+                            candidate.audioURL=alternate
+                            choices.append(candidate)
+                        }
                     }
                 }
             case .facebook:

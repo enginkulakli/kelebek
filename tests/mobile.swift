@@ -1,7 +1,7 @@
 import Foundation
 
 @main struct MobileProbes {
-    static func main() throws {
+    static func main() async throws {
         func parse(_ input:String,_ script:String) throws -> [MediaChoice] {
             let url=try SocialLink.input(input)
             return try ProgressiveMedia.choices("<script>"+script+"</script>",url:url,site:SocialLink.site(url)!)
@@ -27,6 +27,18 @@ import Foundation
         }
         let paired=try parse(youtube,#"{"videoDetails":{"videoId":"target"},"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"mimeType":"video/mp4; codecs=avc1","height":1080,"url":"https://a.googlevideo.com/hd"},{"mimeType":"video/mp4; codecs=avc1","height":720,"signatureCipher":"protected","url":"https://a.googlevideo.com/blocked"},{"mimeType":"audio/mp4; codecs=mp4a","url":"https://a.googlevideo.com/audio"}]}}"#)
         precondition(paired.count==1 && paired[0].height==1080 && paired[0].audioURL?.path=="/audio")
+        let fallback=try parse(youtube,#"{"videoDetails":{"videoId":"target"},"playabilityStatus":{"status":"OK"},"streamingData":{"formats":[{"mimeType":"video/mp4","height":1080,"audioChannels":2,"url":"https://a.googlevideo.com/stale"}],"adaptiveFormats":[{"mimeType":"video/mp4; codecs=avc1","height":1080,"url":"https://a.googlevideo.com/hd"},{"mimeType":"audio/mp4; codecs=mp4a","bitrate":256000,"url":"https://a.googlevideo.com/rejected"},{"mimeType":"audio/mp4; codecs=mp4a","bitrate":128000,"url":"https://a.googlevideo.com/good"}]}}"#)
+        var probes=[String]()
+        let usable=try await Resolver.verifiedYouTube(fallback) { url in
+            probes.append(url.path)
+            return ["/stale","/rejected"].contains(url.path) ? 403:206
+        }
+        precondition(usable.count==1 && usable[0].height==1080 && usable[0].audioURL?.path=="/good")
+        precondition(probes.filter{$0=="/hd"}.count==1)
+        do {
+            _=try await Resolver.verifiedYouTube(fallback){_ in 403}
+            preconditionFailure("denied streams")
+        } catch let e as Problem {precondition(e.reason=="forbidden")}
         let noAudio=try parse(youtube,#"{"videoDetails":{"videoId":"target"},"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"mimeType":"video/mp4; codecs=avc1","height":1080,"url":"https://a.googlevideo.com/hd"}]}}"#)
         precondition(noAudio.isEmpty)
         let embed=#"<script>s.handle({"contextJSON":"{\"context\":{\"shortcode\":\"Test_1\",\"copyright_blocked\":false},\"gql_data\":{\"shortcode_media\":{\"shortcode\":\"Test_1\",\"video_url\":\"https://a.cdninstagram.com/v.mp4?token=test\"}}}"})</script>"#
