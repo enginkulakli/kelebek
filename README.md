@@ -1,3 +1,13 @@
+# Kelebek 🦋 · macOS 0.4.0 (24) ve iOS 0.1.0 (1)
+
+[Kurulum, gerçek bağlantılar ve test tablosu](docs/kelebek-040-ios.md) · [Mac paketi](https://github.com/enginkulakli/kelebek/actions/runs/51807497527/artifacts/17858190010) · [iPhone simülatörü](https://github.com/enginkulakli/kelebek/actions/runs/51807497527/artifacts/17857950432) · [Xcode projesi](ios/Kelebek.xcodeproj)
+
+Mac’te **Kelebek** seçeneğiyle kuyruğa kabul edilen işi sekmeyi kapattıktan sonra da takip edebilirsiniz. **Safari** seçeneğinin sekme uyarısını dikkate alın. Mac paketi Apple Silicon içindir ve noter onayı yoktur.
+
+iPhone için depoyu bir bütün olarak indirip **ios/Kelebek.xcodeproj** dosyasını açın. Fiziksel cihaz için üç hedefin imzalanması ve ortak uygulama grubu gerekir. Hangi platformlarda doğrudan dosya alınabildiği ve iOS sınırları raporda yer alıyor.
+
+## Önceki sürümlerin notları
+
 # Kelebek v0.3.5 · yerel tanılama
 
 **Ayarlar → Gelişmiş → Hata Ayıklama → Ayrıntılı log kaydı** seçeneğini açıp indirmeyi yeniden deneyin. Hata satırındaki **Bu işlem için tanılama raporu oluştur** düğmesiyle ZIP konumunu seçin. Kuyruğa ulaşmayan denemeleri **Son tanılama kayıtlarını görüntüle** bölümünden saat ve işlem kimliğiyle seçebilirsiniz. Arşivi açıp inceleyebilir, ardından kaydı kapatabilirsiniz.
