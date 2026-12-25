@@ -32,7 +32,9 @@ try:
         root=Path(sim("get_app_container",uid,app,"data"))/"Library/Application Support/Kelebek"
         background=False
         state=None
-        foreground=False\n        staged=False\n        for tick in range(120):
+        foreground=False
+        staged=False
+        for tick in range(120):
             time.sleep(1)
             if not (root/"history.json").exists():continue
             rows=json.loads((root/"history.json").read_text())
