@@ -500,6 +500,16 @@ private func socialPreviews(_ url:URL)throws ->[MediaChoice] {
     let data=try run("/usr/bin/curl",["-q","-fsS","--compressed","--max-time","15","--max-filesize","8388608","--proto","=https","--",url.absoluteString])
     return try MediaChoice.previews(String(decoding:data,as:UTF8.self),site:site)
 }
+// The bundled FFmpeg 7.1 build has only the AV1 hardware wrapper (no
+// libdav1d or libaom). Its presence in -decoders does not imply that
+// ffprobe -show_frames can decode AV1 on this Mac. Keep the best verifiable
+// representation per height, including VP9, HEVC and AVC.
+func compatibleRows(_ rows:[[String:Any]]) -> [[String:Any]] {
+    rows.filter { row in
+        let codec=(row["vcodec"] as? String ?? "").lowercased()
+        return !codec.hasPrefix("av01") && !codec.hasPrefix("av1")
+    }
+}
 private func probeSource(_ raw:URL,_ trace:MediaTrace?,_ context:SafariRequestContext?)throws ->Info {
     let u=try resolveShare(raw)
     if let code=ThreadsPost.code(u){
@@ -536,7 +546,11 @@ private func probeSource(_ raw:URL,_ trace:MediaTrace?,_ context:SafariRequestCo
         guard !sources.isEmpty else{throw Problem("Sayfa bir medya listesi döndürdü. Oynatıcıdan bir kaynak seçin.")}
         return Info(title:"Medya listesi",formats:[],thumbnail:nil,sources:sources)
     }
-    let rows=(item["formats"] as? [[String:Any]] ?? []).filter{($0["has_drm"] as? Bool) != true}
+    let clear=(item["formats"] as? [[String:Any]] ?? []).filter{($0["has_drm"] as? Bool) != true}
+    let rows=compatibleRows(clear)
+    if clear.count>rows.count && !rows.contains(where:{$0["vcodec"] as? String != "none"}) {
+        throw Problem("Yalnız AV1 görüntü sunuluyor. Bu pakette AV1 doğrulaması desteklenmiyor.",reason:"codec")
+    }
     let audio=rows.last{($0["vcodec"] as? String)=="none" && ($0["acodec"] as? String) != "none"}?["format_id"] as? String
     let merger=ffmpeg()
     var formats=[Format]()

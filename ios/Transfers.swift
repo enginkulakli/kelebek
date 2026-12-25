@@ -40,6 +40,8 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     private var meters=[UUID:RateMeter]()
     private var tasks=[UUID:URLSessionDownloadTask]()
     private var checking=Set<UUID>()
+    private var verificationTasks=[UUID:Task<Void,Never>]()
+    private var timeGrants=[UUID:UIBackgroundTaskIdentifier]()
     private var stopping=Set<UUID>()
     private var session:URLSession!
     private var completion:(()->Void)?
@@ -240,12 +242,33 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             validate(row.id)
         }catch{failure(i,(error as? Problem)?.message ?? "Video kaydedilemedi. Boş alanı kontrol edin.",transient:false)}
     }
+    func continueChecks() {
+        for job in jobs where job.phase == .checking {validate(job.id)}
+    }
+    private func releaseTime(_ id:UUID) {
+        if let grant=timeGrants.removeValue(forKey:id),grant != .invalid {
+            UIApplication.shared.endBackgroundTask(grant)
+        }
+    }
     private func validate(_ id:UUID) {
         guard let i=index(id),checking.insert(id).inserted else{return}
         let row=jobs[i]
-        Task { @MainActor in
-            defer {checking.remove(id);finishEvents()}
+        // Claim time synchronously while the session still owns the completion event.
+        // If iOS suspends us, the staged file remains private until the next validation.
+        timeGrants[id]=UIApplication.shared.beginBackgroundTask(withName:"Kelebek video kontrolü") { [weak self] in
+            guard let self else{return}
+            self.verificationTasks.removeValue(forKey:id)?.cancel()
+            self.checking.remove(id)
+            self.releaseTime(id)
+            self.finishEvents()
+        }
+        verificationTasks[id]=Task { @MainActor in
             let valid=await Self.verify(row)
+            guard !Task.isCancelled else{return}
+            defer {
+                verificationTasks[id]=nil
+                checking.remove(id);finishEvents();releaseTime(id)
+            }
             guard let i=index(id),jobs[i].phase == .checking else{return}
             guard valid else {
                 try? fm.removeItem(at:row.file)
@@ -255,7 +278,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             save()
             let c=UNMutableNotificationContent()
             c.title="İndirme tamamlandı";c.body=row.title;c.sound = .default
-            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:id.uuidString,content:c,trigger:nil))
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:id.uuidString,content:c,trigger:nil),withCompletionHandler:nil)
         }
     }
     static func verify(_ row:Download) async ->Bool {
@@ -278,6 +301,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
                 guard reader.startReading() else{return false}
                 var first=Double.infinity,end=0.0
                 while let sample=output.copyNextSampleBuffer() {
+                    if Task.isCancelled {reader.cancelReading();return false}
                     let t=sample.presentationTimeStamp.seconds
                     let d=sample.duration.seconds
                     guard t.isFinite,sample.totalSampleSize>0 else{return false}

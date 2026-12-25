@@ -32,7 +32,7 @@ import WebKit
         view.navigationDelegate=self
         defer {view.stopLoading();view.navigationDelegate=nil}
         view.load(URLRequest(url:safe,timeoutInterval:12))
-        for _ in 0..<20 {
+        for _ in 0..<40 {
             if Task.isCancelled || denied{return []}
             try? await Task.sleep(nanoseconds:500_000_000)
             guard let final=view.url,ThreadsPost.code(final)==code else{continue}
@@ -40,10 +40,18 @@ import WebKit
             const found=[];
             for (const v of document.querySelectorAll('video')) {
               if(v.mediaKeys || v.controlsList?.contains('nodownload')) continue;
-              const card=v.closest('article,[role="article"]');
-              if(!card) continue;
-              const link=card.querySelector('a[href*="/post/"],a[href*="/t/"]');
-              if(!link || !new URL(link.href).pathname.split('/').includes(code))continue;
+              // Threads also renders plain nested divs. Stop at the nearest post,
+              // never search the full feed or accept a reply for the parent.
+              let matched=false;
+              for(let el=v.parentElement;el && el!==document.body;el=el.parentElement){
+                const ids=Array.from(el.querySelectorAll('a[href*="/post/"],a[href*="/t/"]'),a=>{
+                  const u=new URL(a.href);
+                  if(!/(^|\.)threads\.(com|net)$/i.test(u.hostname))return null;
+                  return u.pathname.match(/\/(?:post|t)\/([\w-]+)/)?.[1];
+                }).filter(Boolean);
+                if(ids.length){matched=ids.every(id=>id===code);break;}
+              }
+              if(!matched)continue;
               for(const src of [v.currentSrc,v.src,...Array.from(v.querySelectorAll('source[src]'),s=>s.src)]) {
                 if(src && !found.includes(src))found.push(src);
               }
@@ -76,7 +84,7 @@ final class PostResult:@unchecked Sendable {
             withExtendedLifetime(page){}
             ready.signal()
         }
-        guard ready.wait(timeout:.now()+14) == .success else{work.cancel();return []}
+        guard ready.wait(timeout:.now()+24) == .success else{work.cancel();return []}
         return result
     }
 }

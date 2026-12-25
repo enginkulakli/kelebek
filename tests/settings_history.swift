@@ -37,6 +37,8 @@ import Foundation
         precondition(preview.map{$0.absoluteString}==["https://x.fbcdn.net/a.mp4?x=1&y=2"])
         let urls=try ThreadsPost.videos(html,"abc")
         precondition(urls.map{$0.lastPathComponent}==["high.mp4","next.mp4"])
+        let codecs=compatibleRows(["avc1.64001F","vp9","av01.0.01M.08","av1","none"].map{["vcodec":$0]})
+        precondition(codecs.compactMap{$0["vcodec"] as? String}==["avc1.64001F","vp9","none"])
         let rows:[[String:Any]]=[
             ["url":"https://a.test/p.m3u8","format_id":"1080","height":1080,"acodec":"none"],
             ["url":"https://a.test/tr.m3u8","format_id":"tur","vcodec":"none"],

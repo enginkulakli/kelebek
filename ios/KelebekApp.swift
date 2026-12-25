@@ -26,7 +26,7 @@ final class AppDelegate:NSObject,UIApplicationDelegate,UNUserNotificationCenterD
         WindowGroup {
             Home().environmentObject(transfers)
                 .tint(scheme == .dark ? Color(red:0.44,green:0.97,blue:0.72) : Color(red:0.01,green:0.35,blue:0.25))
-                .onChange(of:phase){_,next in if next != .active {transfers.flush()}}
+                .onChange(of:phase){_,next in if next != .active {transfers.flush()}else{transfers.continueChecks()}}
         }
     }
 }

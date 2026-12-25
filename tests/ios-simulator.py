@@ -6,8 +6,9 @@ def sim(*args,**kw):
     return subprocess.check_output(["xcrun","simctl",*args],text=True,**kw).strip()
 runtimes=[r for r in json.loads(sim("list","runtimes","-j"))["runtimes"] if r["isAvailable"] and r["name"].startswith("iOS ")]
 runtime=max(runtimes,key=lambda r:tuple(map(int,r["version"].split("."))))
-device=next(d for d in reversed(json.loads(sim("list","devicetypes","-j"))["devicetypes"]) if d["name"]=="iPhone 15")
-uid=sim("create","Kelebek Test",device["identifier"],runtime["identifier"])
+devices=json.loads(sim("list","devices","available","-j"))["devices"][runtime["identifier"]]
+device=next(d for d in devices if d["name"].startswith("iPhone"))
+uid=sim("create","Kelebek Test",device["deviceTypeIdentifier"],runtime["identifier"])
 app="tr.kelebek.indir.mobile"
 try:
     sim("boot",uid)
@@ -31,7 +32,7 @@ try:
         root=Path(sim("get_app_container",uid,app,"data"))/"Library/Application Support/Kelebek"
         background=False
         state=None
-        for _ in range(150):
+        foreground=False\n        staged=False\n        for tick in range(120):
             time.sleep(1)
             if not (root/"history.json").exists():continue
             rows=json.loads((root/"history.json").read_text())
@@ -41,10 +42,18 @@ try:
                 sim("io",uid,"screenshot","build/screen-light.png")
                 sim("launch",uid,"com.apple.mobilesafari")
                 background=True
+            if background and state["phase"]=="Doğrulanıyor" and not staged:
+                assert (root/(state["id"]+".mp4")).read_bytes()==raw
+                staged=tick
+                print("SIMULATOR_BACKGROUND_BYTES_OK",len(raw),flush=True)
+            if staged and tick-staged>25 and not foreground:
+                print("SIMULATOR_VALIDATION_RESUMED_IN_FOREGROUND",flush=True)
+                sim("launch",uid,app)
+                foreground=True
             if state["phase"] in ["Tamamlandı","Yarım kaldı"]:break
         assert state and state["phase"]=="Tamamlandı" and background,state
         assert (root/(state['id']+'.mp4')).read_bytes()==raw
-        print("SIMULATOR_BACKGROUND_FILE_OK",len(raw))
+        print("SIMULATOR_BACKGROUND_FILE_OK",len(raw),"validation_foreground",foreground)
         sim("ui",uid,"appearance","dark")
         sim("launch",uid,app)
         time.sleep(3)

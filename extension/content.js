@@ -249,14 +249,21 @@
         const candidates=mediaCandidates(page,src,child,sources);
         if(managed && /(^|\.)threads\.(net|com)$/i.test(location.hostname)){
           if(video.controlsList?.contains('nodownload')){failure('Bu video için indirmeye izin verilmiyor.');return;}
-          const post=video.closest('article,[role="article"]')?.querySelector('a[href*="/post/"]')?.href || page;
+          let group=video.closest('article,[role="article"]');
+          let post=page;
+          for(let el=video.parentElement;el && el!==document.body;el=el.parentElement){
+            const links=Array.from(el.querySelectorAll('a[href*="/post/"],a[href*="/t/"]'))
+              .map(a=>parseHttpUrl(a.href)).filter(u=>u && /(^|\.)threads\.(com|net)$/i.test(u.hostname));
+            if(!links.length)continue;
+            if(links.every(u=>u.pathname===links[0].pathname)){group=el;post=links[0].href;}
+            break;
+          }
           if(/\/(post|t)\//.test(parseHttpUrl(post)?.pathname || '')){
             const info=await chrome.runtime.sendMessage({action:'probe',url:post,jobId:op,traceSession,events:batch()});
             if(current!==sequence)return;
             if(info?.protected || info?.reason==='drm'){failure(info.error || 'Bu video DRM ile korunuyor.');return;}
             if(info?.formats?.length){show(post,info);return;}
             // A public post can expose its progressive videos only to the player.
-            const group=video.closest('article,[role="article"]');
             const clips=[...new Set(Array.from(group?.querySelectorAll('video') || [video])
               .filter(v=>!v.mediaKeys && !protectedVideos.has(v) && !v.controlsList?.contains('nodownload'))
               .map(v=>v.currentSrc || v.src).filter(url=>parseHttpUrl(url)?.pathname.toLowerCase().endsWith('.mp4')))];

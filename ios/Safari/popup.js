@@ -2,7 +2,21 @@ function detect() {
   const results = [];
   const videos = [...document.querySelectorAll("video")];
   let blocked = false;
+  const code=/(^|\.)threads\.(com|net)$/i.test(location.hostname) &&
+    location.pathname?.match(/\/(?:post|t)\/([\w-]+)/)?.[1];
+  function matches(v){
+    for(let el=v.parentElement;el && el!==document.body;el=el.parentElement){
+      const ids=Array.from(el.querySelectorAll('a[href*="/post/"],a[href*="/t/"]'),a=>{
+        const u=new URL(a.href);
+        if(!/(^|\.)threads\.(com|net)$/i.test(u.hostname))return null;
+        return u.pathname.match(/\/(?:post|t)\/([\w-]+)/)?.[1];
+      }).filter(Boolean);
+      if(ids.length)return ids.every(id=>id===code);
+    }
+    return false;
+  }
   for (const v of videos) {
+    if(code && !matches(v))continue;
     if (v.mediaKeys || v.controlsList?.contains("nodownload")) {blocked=true;continue;}
     const current=v.currentSrc || v.src;
     for(const link of [current,...[...v.querySelectorAll("source[src]")].map(s=>s.src)]) {
