@@ -38,11 +38,43 @@ setImmediate(async()=>{
   ctx.performance.getEntriesByType=()=>[{initiatorType:"fetch",name:"https://player.example/playlist.m3u8?key=a"}];
   assert.equal(ctx.detect().manifests[0],"https://player.example/playlist.m3u8?key=a");
   video.mediaKeys={};assert.equal(ctx.detect().manifests.length,0);delete video.mediaKeys;
-  let observe,hide;
+  let observe,hide,listener;
+  ctx.document.addEventListener=(key,fn)=>{listener=fn};
+  ctx.document.dispatchEvent=e=>listener(e);
+  ctx.CustomEvent=class {constructor(key,{detail}){this.detail=detail}};
+  ctx.XMLHttpRequest=class {
+    open(){}
+    addEventListener(key,fn){this.load=fn}
+    getResponseHeader(){return 'application/x-mpegURL; charset=utf-8'}
+  };
+  const response={status:200,url:"https://player.example/playlist?id=123",headers:{get:()=>"application/vnd.apple.mpegurl"}};
+  const promise=Promise.resolve(response);
+  ctx.window={fetch:()=>promise};
+  const pageWorld=vm.createContext({window:ctx.window,location:ctx.location,document:ctx.document,
+    CustomEvent:ctx.CustomEvent,XMLHttpRequest:ctx.XMLHttpRequest,URL});
+  vm.runInContext(fs.readFileSync("ios/Safari/headers.js","utf8"),pageWorld);
   ctx.PerformanceObserver=class {constructor(fn){observe=fn} observe(){} disconnect(){}};
   ctx.addEventListener=(event,fn)=>{if(event==='pagehide')hide=fn};
   ctx.performance.getEntriesByType=()=>[];
   vm.runInContext(fs.readFileSync("ios/Safari/observe.js","utf8"),ctx);
+  assert.equal(ctx.window.fetch(response.url),promise);
+  await promise;
+  assert.equal(ctx.detect().manifests.length,0);
+  observe({getEntries:()=>[{name:response.url,initiatorType:'fetch',responseStatus:200}]});
+  assert.equal(ctx.detect().manifests[0],response.url);
+  const xhr=new ctx.XMLHttpRequest();
+  xhr.open('GET');xhr.status=200;xhr.responseURL="https://player.example/other";
+  observe({getEntries:()=>[{name:xhr.responseURL,initiatorType:'xmlhttprequest'}]});
+  xhr.load();
+  assert(ctx.detect().manifests.includes(xhr.responseURL));
+  for(const [url,status] of [['https://player.example/denied',403],['https://other.example/stream',200]]){
+    const req=new ctx.XMLHttpRequest();
+    req.open('GET');req.status=status;req.responseURL=url;req.load();
+    observe({getEntries:()=>[{name:url,initiatorType:'xmlhttprequest'}]});
+    assert(!ctx.detect().manifests.includes(url));
+  }
+  ctx.__kelebekLists.clear();
+  console.log("IOS_HEADER_TIMING_MATCH_OK");
   const early={name:'https://player.example/list?sig=a%2Fb',contentType:'application/vnd.apple.mpegurl',initiatorType:'other',responseStatus:200,responseEnd:123};
   observe({getEntries:()=>[early,{...early,name:'https://ad.example/ad.m3u8'}]});
   assert.deepEqual([...ctx.detect().manifests],[early.name]);
@@ -125,6 +157,8 @@ setImmediate(async()=>{
   assert.match(hint.textContent,/verilmedi/);
   allowed=true;
   await toggle.onclick();
+  assert.equal(scripts[1].world,'MAIN');
+  assert.equal(scripts[1].js[0],'headers.js');
   assert.equal(scripts[0].runAt,'document_start');
   assert.equal(scripts[0].matches[0],'https://player.example/*');
   await ctx.main();

@@ -150,7 +150,7 @@ async function main(granted=new Set()){
     }
     status.textContent=data.some(f=>f.blocked) ? "Oynatıcı indirmeye izin vermiyor.":
       data.some(f=>f.stream) ? "Bu akış için oynatıcıyla aynı sitede okunabilir bir HLS listesi bulunamadı.":
-      data.some(f=>f.local) ? "Oynatıcı geçici bir adres kullanıyor. Aktarılabilir MP4 bulunamadı.":
+      data.some(f=>f.local) ? "Oynatıcı geçici bir adres kullanıyor. Okunabilir HLS listesi veya MP4 bulunamadı.":
       data.some(f=>f.videoCount) ? "Video bulundu ancak dosya adresi henüz hazır değil. Oynatmayı başlatıp yeniden tarayın.":
       pending.length ? "Bazı gömülü sayfalar taranamadı. Yalnızca tanıdığınız oynatıcıya izin verin.":
       unavailable ? "Safari bazı çerçeveleri tarayamadı. Sayfayı yenileyin ve videoyu oynatıp yeniden tarayın.":
@@ -255,26 +255,35 @@ async function earlyControl(player){
     return;
   }
   const host=new URL(player.origin).hostname;
-  const id="kelebek-hls-"+host, matches=[player.origin+"/*"];
+  const id="kelebek-v2-"+host, matches=[player.origin+"/*"];
   if(!api?.registerContentScripts || !api.getRegisteredContentScripts || !api.unregisterContentScripts){
     render("Kullanılamıyor","Safari açılışta taramayı desteklemiyor. Oynatırken yeniden tarayın.");
     return;
   }
   async function sync(note=""){
     try {
-      const scripts=await api.getRegisteredContentScripts({ids:[id]});
+      const ids=[id,"kelebek-headers-"+host];
+      const scripts=await api.getRegisteredContentScripts({ids});
       const registered=scripts.some(script=>script.id===id);
       const allowed=registered && (!browser.permissions?.contains || await browser.permissions.contains({origins:matches}));
       render(allowed?"Açık":"Kapalı",host+" · "+(note || (allowed?"Bu oturumda kapatmak için dokunun.":"Açmak için dokunun.")),async()=>{
         button.disabled=true;
         try {
           if(allowed){
-            await api.unregisterContentScripts({ids:[id]});
+            await api.unregisterContentScripts({ids:scripts.filter(s=>ids.includes(s.id)).map(s=>s.id)});
           }else{
             if(browser.permissions?.request && !await browser.permissions.request({origins:matches})){
               return sync("Site izni verilmedi.");
             }
-            if(!registered)await api.registerContentScripts([{id,matches,allFrames:true,runAt:"document_start",js:["observe.js"],persistAcrossSessions:false}]);
+            if(!registered){
+              const base={id,matches,allFrames:true,runAt:"document_start",js:["observe.js"],persistAcrossSessions:false};
+              try{
+                await api.registerContentScripts([base,{...base,id:ids[1],world:"MAIN",js:["headers.js"]}]);
+              }catch{
+                await api.registerContentScripts([base]);
+                return sync("Yalnızca temel tarama kullanılabilir. Sayfayı yenileyin.");
+              }
+            }
           }
           await sync("Değişikliğin uygulanması için sayfayı yenileyin.");
         }catch{await sync("Ayar değiştirilemedi. Safari site iznini kontrol edin.")}
