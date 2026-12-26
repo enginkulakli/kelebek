@@ -99,3 +99,9 @@ YouTube çözümleyicisi açık, korumasız doğrudan MP4 görüntü ve AAC ses 
 Derleme öncesi `bash ios/prepare-engine.sh` masaüstü HLS okuyucusuyla iOS oynatıcı kodunu paketler. Yalnızca bu iki JavaScript dosyası değiştiyse `bash ios/prepare-player.sh` yeterlidir. Uzantı, izinli tek oynatıcının aynı kaynaktan okuduğu sonlu ve şifresiz fMP4 listelerini değerlendirir. MPEG-TS, DASH ve şifreli yayınlar desteklenmez. Safari sekmesini açık tutun. Aktarım bittiğinde Kelebek’i açın. Uygulama ses, görüntü ve süreyi denetleyip doğrulanan dosyayı geçmişe ekler. Sekme kapandığında Safari aktarımının devamı garanti edilmez.
 
 Kontrollü testte 12 saniyelik fMP4 parçaları JavaScript ile sıralandı ve yerel Swift testinde birleştirildi. Bu test iPhone’daki Safari ile yerel mesajlaşmayı kapsamıyor. Gerçek film indirmesi doğrulanamadı.
+
+### iOS 0.1.5 (7) ve geçici 404
+
+Mac derleme 18’deki ortak HLS okuyucusu, aynı tam adresin son 30 saniyede HTTP 200 ile alındığı doğrulanırsa 404 için 400 ms sonra bir kez önbelleği yeniden doğrular. iOS artık aynı çerçevede Safari’nin bildirdiği açık yanıt kodunu veya önceki başarılı liste okumasını kullanır. Durum kodu bilinmeyen kayıt tek başına yeterli değildir. 401, 403, 410, eski ve farklı imzalı adres testlerinde ikinci istek yapılmadı. Bu kontrol oynatıcı HTML sayfası ve medya parçalarına uygulanmaz.
+
+Mac ve iOS JavaScript regresyonları, yerel iPhone ve simülatör derlemeleri geçti. Gerçek sayfada ana belge ve iç oynatıcı HTTP 200 verdi. Betik metnindeki 404 ifadesi HTTP yanıtı değildir. Film aktarımı ve iPhone üzerinde uçtan uca doğrulama yapılmadı.

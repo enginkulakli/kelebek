@@ -3,6 +3,25 @@ const existing=globalThis.__kelebekVOD;
 if(existing?.active)return;
 let controller, paused=false, selected=[], player;
 const state={active:false,message:""};
+// Resource timing without a response status cannot establish a successful request.
+// Keep confirmed playlist reads in this isolated frame only, including on rescan.
+const confirmed=existing?.confirmed || new Map();
+state.confirmed=confirmed;
+function recentReads(urls){
+  const now=Date.now()/1000;
+  const timing=globalThis.performance;
+  if(Number.isFinite(timing?.timeOrigin)){
+    for(const e of timing.getEntriesByType("resource")){
+      if(!urls.includes(e.name) || e.responseStatus!==200 ||
+         !["video","fetch","xmlhttprequest"].includes(e.initiatorType) ||
+         !Number.isFinite(e.responseEnd) || e.responseEnd<=0)continue;
+      const at=(timing.timeOrigin+e.responseEnd)/1000;
+      if(at<=now && now-at<30 && at>(confirmed.get(e.name)||0))confirmed.set(e.name,at);
+    }
+  }
+  for(const [url,at] of confirmed)if(now-at>=30 || now<at)confirmed.delete(url);
+  return urls.filter(url=>confirmed.has(url)).map(url=>({url,at:confirmed.get(url),method:"network",http:200}));
+}
 function canRead(v){
   return v && !v.mediaKeys && !v.controlsList?.contains("nodownload") && v.isConnected;
 }
@@ -14,8 +33,12 @@ state.scan=async function(urls){
   if(!canRead(player))return {};
   const src=player.currentSrc||player.src;
   if(!src || (!src.startsWith("blob:") && !urls.includes(src)))return {};
-  const entries=await browserMedia.discover(urls.filter(browserMedia.sameOrigin).slice(0,8),
-    urls.includes(src)?src:null,new AbortController().signal);
+  const candidates=[...new Set(urls.filter(browserMedia.sameOrigin))].slice(0,8);
+  const entries=await browserMedia.discover(candidates,
+    candidates.includes(src)?src:null,new AbortController().signal,recentReads(candidates));
+  for(const entry of entries)if(!entry.error)confirmed.set(entry.url,Date.now()/1000);
+  if(entries.length && entries.every(entry=>entry.error?.http===404))
+    return {choices:[],message:"Kalite listesi bulunamadı (HTTP 404). Sayfayı yenileyip videoyu oynatın ve yeniden tarayın."};
   if(!canRead(player))return {};
   const choices=[];
   for(const entry of entries){
