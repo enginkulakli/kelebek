@@ -159,13 +159,16 @@ private struct Home:View {
                 Spacer()
                 if let f=row.sample.fraction {Text("%\(Int(f*100))").monospacedDigit()}
             }.font(.subheadline)
-            if let f=row.sample.fraction {ProgressView(value:f)}else if row.phase == .active {ProgressView()}
+            if let n=row.partIndex,let count=row.partCount {
+                ProgressView(value:Double(n)/Double(count))
+                Text(String(format:"%%%.1f",100*Double(n)/Double(count))).font(.caption)
+            }else if let f=row.sample.fraction {ProgressView(value:f)}else if row.phase == .active {ProgressView()}
             Text(row.phase == .active ? row.sample.detail:TransferSample.amount(Double(row.sample.bytes))+" · "+row.quality)
                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             if !row.note.isEmpty {Text(row.note).font(.caption)}
             HStack {
                 if [.active,.retry].contains(row.phase) {Button("Duraklat"){transfers.pause(row.id)}}
-                if row.vodDuration==nil && [.paused,.failed].contains(row.phase) {Button("Devam et"){transfers.resume(row.id)}}
+                if (row.vodDuration==nil || row.partIndex != nil) && [.paused,.failed].contains(row.phase) {Button("Devam et"){transfers.resume(row.id)}}
                 if [.active,.retry,.paused,.failed].contains(row.phase) {Button("İptal",role:.destructive){transfers.cancel(row.id)}}
                 if row.phase == .cancelled {Button("Kaydı kaldır"){transfers.remove(row.id)}}
             }.buttonStyle(.bordered).controlSize(.small)

@@ -1,0 +1,36 @@
+const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
+const {randomUUID}=require('node:crypto');
+const player={currentSrc:'blob:test',duration:12,isConnected:true,addEventListener(){},removeEventListener(){}};
+const messages=[];
+let attempts=0,received=0;
+const manifest='#EXTM3U\n'+[0,1,2].map(n=>'#EXTINF:4,\n'+n+'.ts\n').join('')+'#EXT-X-ENDLIST';
+const ctx=vm.createContext({URL,location:new URL('https://player.example/embed'),document:{querySelectorAll:()=>[player]},
+  fetch:async url=>{assert(url.endsWith('.m3u8'));return new Response(manifest)},
+  browser:{runtime:{sendMessage:async m=>{messages.push({...m,origin:'https://player.example'});return {ok:true,jobId:m.jobId}}}},
+  AbortController,AbortSignal,TextDecoder,TextEncoder,crypto:{randomUUID},btoa,clearTimeout,Response,Blob,setTimeout});
+vm.runInContext(fs.readFileSync('build/ios-player.js','utf8'),ctx);
+(async()=>{
+  const api=ctx.__kelebekVOD;
+  await api.scan(['https://player.example/test.m3u8']);
+  api.control('handoff',0);
+  while(api.active)await new Promise(r=>setTimeout(r,5));
+  assert.equal(messages.at(-1)?.action,'browser-hls-commit',api.message);
+  assert.equal(messages[0].plan,true);
+  assert.equal(JSON.parse(Buffer.from(messages[1].data,'base64'))[0].urls.length,3);
+  if(process.argv[2])fs.writeFileSync(process.argv[2],JSON.stringify(messages));
+  console.log('IOS_HANDOFF_PLAN_OK');
+  const size=process.env.LONG_TEST?16*1024*1024:1024;
+  ctx.fetch=async url=>{
+    if(url.endsWith('.m3u8'))return new Response(manifest.replace('#EXT-X-ENDLIST','#EXTINF:1,\n3.ts\n#EXTINF:1,\n4.ts\n#EXTINF:1,\n5.ts\n#EXT-X-ENDLIST').replaceAll('EXTINF:4','EXTINF:3').replace(/\.ts/g,'.m4s').replace('#EXTM3U','#EXTM3U\n#EXT-X-MAP:URI="init.mp4"'));
+    if(url.endsWith('4.m4s') && attempts++===0){
+      return new Response(new ReadableStream({start(c){c.enqueue(new Uint8Array(32));c.error(new DOMException("Fetch is aborted","AbortError"))}}));
+    }
+    return new Response(new Uint8Array(size));
+  };
+  ctx.browser.runtime.sendMessage=async m=>{if(m.data)received+=Buffer.from(m.data,'base64').length;return {ok:true,jobId:m.jobId}};
+  await api.scan(['https://player.example/test.m3u8']);
+  api.control('start',0);
+  while(api.active)await new Promise(r=>setTimeout(r,5));
+  assert.equal(received,7*size,api.message);assert.equal(attempts,2);
+  console.log('IOS_BODY_ABORT_RETRY_OK',received);
+})();

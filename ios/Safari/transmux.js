@@ -1,6 +1,6 @@
 // One transmuxer per rendition preserves timestamps and fragment sequence numbers.
 // Limit memory to one segment. Never pass unverified TS bytes to the MP4 inbox.
-function makeTransmuxer(){
+function makeTransmuxer(native=false){
   const mux=new muxjs.Transmuxer({remux:true});
   let first=true,output,kind;
   const invalid=()=>{throw Error("MPEG-TS parçası eksik veya desteklenmiyor. Şifresiz H.264/AAC gerekli.")};
@@ -36,6 +36,21 @@ function makeTransmuxer(){
     output=first?[segment.initSegment,segment.data]:[segment.data];
     first=false;
   });
+  if(native)return buffer=>{
+    const data=new Uint8Array(buffer);
+    if(!data.length || data.length%188)invalid();
+    for(let i=0;i<data.length;i+=188){
+      if(data[i]!==71 || data[i+1]&128 || data[i+3]&192 || !(data[i+3]&48))invalid();
+    }
+    output=null;
+    mux.push(data);mux.flush();
+    if(!output)invalid();
+    const bytes=new Uint8Array(output.reduce((n,b)=>n+b.length,0));
+    let pos=0;
+    for(const part of output){bytes.set(part,pos);pos+=part.length}
+    output=null;
+    return bytes.buffer;
+  };
   return async(response,range,signal)=>{
     const expected=range?range.end-range.start+1:Number(response.headers.get("Content-Length"));
     const reader=response.body.getReader();

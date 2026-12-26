@@ -55,7 +55,7 @@ state.control=function(op,index){
   if(op==="pause")paused=true;
   if(op==="resume")paused=false;
   if(op==="cancel")controller?.abort();
-  if(op==="start" && !state.active){
+  if((op==="start" || op==="handoff") && !state.active){
     const choice=selected[index];
     if(!choice || !canRead(player) || (player.currentSrc||player.src)!==choice.src)
       return {message:"Oynatıcı değişti. Yeniden tarayın."};
@@ -65,15 +65,68 @@ state.control=function(op,index){
     state.message="Listeler denetleniyor…";
     const stop=()=>controller.abort();
     player.addEventListener("encrypted",stop,{once:true});
+    choice.handoff=op==="handoff";
+    choice.readSegment=readSegment;
     choice.retryChunkAck=true;
+    let at=Date.now(),previous=0,speed="";
     choice.makeTransmuxer=makeTransmuxer;
     choice.paused=()=>paused;
     browserMedia.transfer(crypto.randomUUID(),choice,controller.signal,(done,total,bytes)=>{
-      state.message=Math.floor(100*done/total)+"% · "+(bytes/1048576).toFixed(1)+" MB";
-    }).then(()=>{state.message="Aktarıldı. Dosyayı doğrulamak için Kelebek’i açın.";})
+      const now=Date.now();
+      if(now-at>=1000){
+        const rate=(bytes-previous)*1000/(now-at)/1024;
+        speed=" · "+(rate>=1024?(rate/1024).toFixed(1)+" MB/s":Math.round(rate)+" KB/s");
+        at=now;previous=bytes;
+      }
+      const percent=done===total?"100":done/total<0.001 && bytes?"<0,1":(Math.floor(1000*done/total)/10).toLocaleString("tr-TR");
+      state.message=percent+"% · "+(bytes/1048576).toFixed(1)+" MB aktarıldı"+speed;
+    }).then(()=>{state.message=choice.handoff?"İndirme listesi kaydedildi. Sekmeyi kapatabilirsiniz. İndirmeyi başlatmak için Kelebek’i açın.":"Aktarıldı. Dosyayı doğrulamak için Kelebek’i açın.";})
       .catch(error=>{state.message=controller.signal.aborted?"İptal edildi.":error.message;})
       .finally(()=>{state.active=false;player.removeEventListener("encrypted",stop);});
   }
   return {message:state.message,active:state.active,paused};
 };
 globalThis.__kelebekVOD=state;
+
+// Finish the network read before advancing the TS parser or writing any bytes.
+// Retry only this segment, with a fresh idle deadline on each received slice.
+async function readSegment(open,signal,range,index,checkpoint){
+  const limit=24*1024*1024;
+  for(let attempt=0;attempt<4;attempt++){
+    await checkpoint();
+    const controller=new AbortController();
+    const cancel=()=>controller.abort();
+    signal.addEventListener("abort",cancel,{once:true});
+    let timer,reader;
+    const reset=()=>{clearTimeout(timer);timer=setTimeout(cancel,45000)};
+    try{
+      if(signal.aborted)throw Error("İptal edildi.");
+      reset();
+      const response=await open(controller.signal);
+      reader=response.body.getReader();
+      const expected=range?range.end-range.start+1:Number(response.headers.get("Content-Length"));
+      const pieces=[];
+      let size=0;
+      while(true){
+        reset();
+        const {done,value}=await reader.read();
+        if(done)break;
+        size+=value.length;
+        if(size>limit)throw Object.assign(Error("Medya parçası 24 MB sınırını aşıyor."),{reason:"limit"});
+        pieces.push(value);
+      }
+      if(!size || (expected>0 && expected!==size))throw Error("Eksik parça");
+      return new Response(new Blob(pieces));
+    }catch(error){
+      if(signal.aborted)throw Error("İndirme iptal edildi.");
+      if(!controller.signal.aborted && error.reason && !["network","cors-or-network"].includes(error.reason))throw error;
+      if(attempt===3)throw Error((index+1)+". medya parçası dört denemede alınamadı. Bağlantı kesildi veya zaman aşımı oluştu.");
+    }finally{
+      clearTimeout(timer);
+      signal.removeEventListener("abort",cancel);
+      if(reader)await reader.cancel().catch(()=>{});
+    }
+    state.message=(index+1)+". parça yeniden alınıyor · "+(attempt+2)+"/4";
+    await new Promise(resolve=>setTimeout(resolve,400*2**attempt));
+  }
+}

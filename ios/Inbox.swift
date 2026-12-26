@@ -46,6 +46,7 @@ struct SafariVOD:Codable {
     let height:Int
     let duration:Double
     private static let writer=NSLock()
+    var plan:Bool?
     var lastTrack:Int?
     var lastLength:Int?
     var index=0
@@ -72,7 +73,7 @@ struct SafariVOD:Codable {
                   let duration=message["duration"] as? Double,duration>0,duration<86400,
                   !fm.fileExists(atPath:ready.path),!fm.fileExists(atPath:dir.path) else{throw bad}
             try fm.createDirectory(at:dir,withIntermediateDirectories:false)
-            let state=SafariVOD(id:id,origin:origin,tracks:types.count,height:height,duration:duration)
+            let state=SafariVOD(id:id,origin:origin,tracks:types.count,height:height,duration:duration,plan:message["plan"] as? Bool)
             try JSONEncoder().encode(state).write(to:metadata,options:.atomic)
             return ok
         }
@@ -84,13 +85,17 @@ struct SafariVOD:Codable {
         guard state.origin==origin,let index=message["index"] as? Int,index>=0 else{throw bad}
         if action=="browser-hls-commit" {
             guard index==state.index,state.sizes.prefix(state.tracks).allSatisfy({$0>0}) else{throw bad}
+            if state.plan==true {
+                guard state.sizes[0]<=8*1024*1024 else{throw bad}
+                _=try HLSPlan.read(dir,origin:origin)
+            }
             try fm.moveItem(at:dir,to:ready)
             return ok
         }
         guard action=="browser-hls-chunk",let track=message["track"] as? Int,(0..<state.tracks).contains(track),
               (track==0 ? state.sizes[1]==0 : state.sizes[0]>0),
-              let base64=message["data"] as? String,base64.count<=87400,
-              let bytes=Data(base64Encoded:base64),(1...65536).contains(bytes.count) else{throw bad}
+              let base64=message["data"] as? String,base64.utf8.count<=262144,
+              let bytes=Data(base64Encoded:base64),(1...196608).contains(bytes.count) else{throw bad}
         let part=dir.appendingPathComponent(String(track))
         // Only acknowledge a replay of the exact last durable block.
         if index==state.index-1 {
@@ -117,5 +122,24 @@ struct SafariVOD:Codable {
         state.index+=1
         try JSONEncoder().encode(state).write(to:metadata,options:.atomic)
         return ok
+    }
+}
+
+struct HLSPlan:Codable {
+    struct Track:Codable {let ts:Bool;let urls:[URL]}
+    let tracks:[Track]
+    var count:Int {tracks.reduce(0){$0+$1.urls.count}}
+    static func read(_ dir:URL,origin:URL)throws->Self {
+        let tracks=try JSONDecoder().decode([Track].self,from:Data(contentsOf:dir.appendingPathComponent("0")))
+        guard (1...2).contains(tracks.count),tracks.allSatisfy({ track in
+            (1...10000).contains(track.urls.count) && track.urls.allSatisfy{
+                $0.scheme=="https" && $0.host==origin.host && $0.port==origin.port &&
+                $0.user==nil && $0.password==nil && $0.absoluteString.utf8.count<=16384
+            }
+        }) else{throw Problem("Geçersiz medya listesi.")}
+        return Self(tracks:tracks)
+    }
+    func url(_ n:Int)->URL {
+        n<tracks[0].urls.count ? tracks[0].urls[n]:tracks[1].urls[n-tracks[0].urls.count]
     }
 }

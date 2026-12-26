@@ -14,6 +14,10 @@ struct Download:Identifiable,Codable {
     var audioURL:URL?
     var fetchingAudio:Bool?
     var vodDuration:Double?
+    var partIndex:Int?
+    var partCount:Int?
+    var savedBytes:Int64?
+    var folder:URL {Transfers.root.appendingPathComponent(id.uuidString+".hls",isDirectory:true)}
     var videoPart:URL {file.appendingPathExtension("video.mp4")}
     var audioPart:URL {file.appendingPathExtension("audio.m4a")}
     var merged:URL {file.appendingPathExtension("merged.mp4")}
@@ -46,6 +50,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     @Published private(set) var ready=false
     private var writable=true
     private var lastSave=Date.distantPast
+    private var plans=[UUID:HLSPlan]()
     private var meters=[UUID:RateMeter]()
     private var tasks=[UUID:URLSessionDownloadTask]()
     private var checking=Set<UUID>()
@@ -141,6 +146,24 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
                 if index(info.id) != nil {try? fm.removeItem(at:dir);continue}
                 var row=Download(id:info.id,source:info.origin,url:info.origin,audioURL:info.tracks==2 ? info.origin:nil,
                     vodDuration:info.duration,quality:info.height>0 ? "\(info.height)p · HLS":"HLS",height:info.height,title:info.origin.host ?? "Safari")
+                if info.plan==true {
+                    let plan=try HLSPlan.read(dir,origin:info.origin)
+                    let first=plan.url(0)
+                    if jobs.contains(where:{$0.url==first && $0.phase != .cancelled && $0.phase != .done}){
+                        try fm.removeItem(at:dir);warning="Bu indirme zaten listede.";continue
+                    }
+                    row.url=first
+                    row.audioURL=plan.tracks.count==2 ? plan.tracks[1].urls[0]:nil
+                    row.partIndex=0;row.partCount=plan.count;row.savedBytes=0
+                    try fm.createDirectory(at:row.folder,withIntermediateDirectories:true)
+                    try Data(contentsOf:dir.appendingPathComponent("0")).write(to:row.folder.appendingPathComponent("0"),options:.atomic)
+                    jobs.insert(row,at:0)
+                    guard save() else{jobs.removeFirst();return}
+                    plans[row.id]=plan
+                    try? fm.removeItem(at:dir)
+                    start(row.id)
+                    continue
+                }
                 for i in 0..<info.tracks {
                     let source=dir.appendingPathComponent(String(i))
                     let dest=i==0 ? row.videoPart:row.audioPart
@@ -173,7 +196,17 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         guard let i=index(id),tasks[id]==nil,!stopping.contains(id) else{return}
         let row=jobs[i]
         let task:URLSessionDownloadTask
-        if let data=try? Data(contentsOf:row.resumeFile), !data.isEmpty {
+        if let n=row.partIndex {
+            guard let plan=plans[id] ?? (try? HLSPlan.read(row.folder,origin:row.source)),n>=0,n<plan.count else{
+                failure(i,"İndirme listesi okunamadı.",transient:false);return
+            }
+            plans[id]=plan
+            var request=URLRequest(url:plan.url(n))
+            request.httpShouldHandleCookies=false
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            task=session.downloadTask(with:request)
+            jobs[i].sample=TransferSample(bytes:row.savedBytes ?? 0,total:nil,speed:0)
+        } else if let data=try? Data(contentsOf:row.resumeFile), !data.isEmpty {
             task=session.downloadTask(withResumeData:data)
         } else {
             let target=row.fetchingAudio==true ? (row.audioURL ?? row.url):row.url
@@ -185,13 +218,17 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         jobs[i].phase=delay==0 ? .active:.retry
         jobs[i].note=delay==0 ? "":"Ağ hatası · Yeniden deneme \(row.attempts)/\(Recovery.delays.count)"
         tasks[id]=task
-        meters[id]=RateMeter()
+        if row.partIndex==nil || meters[id]==nil {meters[id]=RateMeter()}
         _=meters[id]?.update(jobs[i].sample.bytes,total:jobs[i].sample.total)
         guard save() else{task.cancel();tasks[id]=nil;jobs[i].phase = .failed;return}
         task.resume()
     }
     func pause(_ id:UUID) {
         guard let i=index(id),let task=tasks.removeValue(forKey:id) else{return}
+        if jobs[i].partIndex != nil {
+            jobs[i].phase = .paused;jobs[i].note="Tamamlanan parçalar korundu."
+            task.cancel();save();return
+        }
         stopping.insert(id)
         jobs[i].phase = .paused
         jobs[i].note="Durduruluyor…"
@@ -208,6 +245,11 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     }
     func resume(_ id:UUID) {
         guard let i=index(id),[.paused,.failed].contains(jobs[i].phase),!stopping.contains(id) else{return}
+        if let n=jobs[i].partIndex {
+            jobs[i].attempts=0
+            if n==jobs[i].partCount {jobs[i].phase = .checking;validate(id)}else{start(id)}
+            return
+        }
         guard jobs[i].vodDuration==nil else{warning="Safari’de oynatıcıdan yeniden aktarın.";return}
         jobs[i].attempts=0
         let row=jobs[i]
@@ -236,6 +278,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         guard let i=index(id),![.checking,.done].contains(jobs[i].phase) else{return}
         jobs[i].phase = .cancelled;jobs[i].note=""
         jobs[i].cleanParts()
+        plans[id]=nil;try? fm.removeItem(at:jobs[i].folder)
         tasks.removeValue(forKey:id)?.cancel()
         meters[id]=nil
         try? fm.removeItem(at:jobs[i].resumeFile)
@@ -247,6 +290,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         do {
             if fm.fileExists(atPath:row.file.path){try fm.removeItem(at:row.file)}
             try? fm.removeItem(at:row.resumeFile)
+            plans[id]=nil;try? fm.removeItem(at:row.folder)
             jobs.remove(at:i);save()
         }catch{warning="Dosya silinemedi."}
     }
@@ -269,6 +313,11 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         guard let i=current(task) else{return}
         let id=jobs[i].id
         jobs[i].phase = .active
+        if let n=jobs[i].partIndex,let count=jobs[i].partCount {
+            jobs[i].note="Parça \(n+1)/\(count) · Safari kapatılabilir"
+            jobs[i].sample=meters[id,default:RateMeter()].update((jobs[i].savedBytes ?? 0)+bytes,total:nil)
+            return
+        }
         jobs[i].note=jobs[i].audioURL==nil ? "" : (jobs[i].fetchingAudio==true ? "Ses · 2/2":"Görüntü · 1/2")
         jobs[i].sample=meters[id,default:RateMeter()].update(bytes,total:total)
         if lastSave.timeIntervalSinceNow < -1 {save()}
@@ -299,7 +348,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             failure(i,"Medya yanıtı doğrulanamadı.",transient:false);return
         }
         let row=jobs[i]
-        tasks[row.id]=nil;meters[row.id]=nil
+        tasks[row.id]=nil;if row.partIndex==nil {meters[row.id]=nil}
         guard [200,206].contains(http.statusCode) else {
             if http.statusCode==403,SocialLink.site(row.source) == .youtube {
                 failure(i,"YouTube erişimi reddetti (HTTP 403). Devam et ile bağlantıyı yenileyebilirsiniz.",transient:false)
@@ -314,6 +363,18 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             let start=http.statusCode==206 ? Int64(headers["content-range"]?.split(separator:" ").last?.split(separator:"-").first ?? "") ?? -1:0
             guard Recovery.complete(status:http.statusCode,headers:headers,size:size,start:start),
                   !(http.mimeType ?? "").hasPrefix("text/") else{throw Problem("Dosya eksik veya sunucu video göndermedi.")}
+            if let n=row.partIndex,let count=row.partCount {
+                guard http.statusCode==200,size<=24*1024*1024,http.url==task.originalRequest?.url else{
+                    throw Problem("Parça doğrulanamadı. Safari seçeneğini deneyin.")
+                }
+                let dest=row.folder.appendingPathComponent("part-\(n)")
+                if fm.fileExists(atPath:dest.path){try fm.removeItem(at:dest)}
+                try fm.moveItem(at:location,to:dest)
+                jobs[i].savedBytes=(row.savedBytes ?? 0)+size
+                jobs[i].partIndex=n+1;jobs[i].attempts=0
+                if n+1<count { self.start(row.id);return }
+                jobs[i].phase = .checking;meters[row.id]=nil;save();validate(row.id);return
+            }
             let target=row.audioURL==nil ? row.file : (row.fetchingAudio==true ? row.audioPart:row.videoPart)
             if fm.fileExists(atPath:target.path) {try fm.removeItem(at:target)}
             try fm.moveItem(at:location,to:target)
@@ -353,7 +414,14 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             var merged=true
             if (row.audioURL != nil || row.vodDuration != nil) && !fm.fileExists(atPath:row.file.path) {
                 jobs[i].note="Ses ve görüntü birleştiriliyor…"
-                do {try await Self.combine(row)} catch {merged=false}
+                do {
+                    if row.partIndex != nil {
+                        let plan=try HLSPlan.read(row.folder,origin:row.source)
+                        guard let script=Bundle.main.url(forResource:"native-ts",withExtension:"js") else{throw TSConverter.failure}
+                        try await plan.assemble(folder:row.folder,outputs:[row.videoPart,row.audioPart],script:script)
+                    }
+                    try await Self.combine(row)
+                } catch {merged=false}
             }
             let valid=merged ? await Self.verify(row):false
             guard !Task.isCancelled else{return}
@@ -369,6 +437,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
                 failure(i,"Video eksik, korumalı veya oynatılamıyor.",transient:false);return
             }
             row.cleanParts()
+            plans[id]=nil;try? fm.removeItem(at:row.folder)
             if let size=try? row.file.resourceValues(forKeys:[.fileSizeKey]).fileSize {
                 jobs[i].sample=TransferSample(bytes:Int64(size),total:Int64(size),speed:0)
             }
@@ -474,5 +543,57 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     private func finishEvents(){
         guard checking.isEmpty,finishedEvents,let callback=completion else{return}
         completion=nil;finishedEvents=false;callback()
+    }
+}
+
+import JavaScriptCore
+
+// Execute only the bundled converter. Media bytes never become JS source.
+private final class TSConverter {
+    let context:JSContext
+    let function:JSValue
+    static let failure=Problem("MPEG-TS parçası doğrulanamadı.")
+    init(script:URL)throws {
+        guard let ctx=JSContext() else{throw Self.failure}
+        context=ctx
+        ctx.evaluateScript(try String(contentsOf:script,encoding:.utf8))
+        guard let fn=ctx.evaluateScript("createTS(true)"),ctx.exception==nil,!fn.isUndefined else{throw Self.failure}
+        function=fn
+    }
+    func convert(_ data:Data)throws->Data {
+        let ctx=context.jsGlobalContextRef
+        guard let input=JSObjectMakeTypedArray(ctx,kJSTypedArrayTypeUint8Array,data.count,nil) else{throw Self.failure}
+        JSValueProtect(ctx,input)
+        defer {JSValueUnprotect(ctx,input)}
+        guard let buffer=JSObjectGetTypedArrayBytesPtr(ctx,input,nil) else{throw Self.failure}
+        data.copyBytes(to:buffer.assumingMemoryBound(to:UInt8.self),count:data.count)
+        guard let arg=JSValue(jsValueRef:input,in:context),
+              let result=function.call(withArguments:[arg]),context.exception==nil,result.isObject,
+              let object=JSValueToObject(ctx,result.jsValueRef,nil) else{throw Self.failure}
+        return try withExtendedLifetime(result){
+            let length=JSObjectGetArrayBufferByteLength(ctx,object,nil)
+            guard length>0,let ptr=JSObjectGetArrayBufferBytesPtr(ctx,object,nil) else{throw Self.failure}
+            return Data(bytes:ptr,count:length)
+        }
+    }
+}
+extension HLSPlan {
+    func assemble(folder:URL,outputs:[URL],script:URL)async throws {
+        var number=0
+        for (i,track) in tracks.enumerated(){
+            let converter=track.ts ? try TSConverter(script:script):nil
+            let out=outputs[i]
+            guard FileManager.default.createFile(atPath:out.path,contents:nil) else{throw TSConverter.failure}
+            let file=try FileHandle(forWritingTo:out)
+            defer {try? file.close()}
+            for _ in track.urls {
+                try Task.checkCancellation()
+                try autoreleasepool {
+                    let bytes=try Data(contentsOf:folder.appendingPathComponent("part-\(number)"),options:.mappedIfSafe)
+                    try file.write(contentsOf:converter?.convert(bytes) ?? bytes)
+                }
+                number+=1
+            }
+        }
     }
 }

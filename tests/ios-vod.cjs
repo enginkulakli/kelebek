@@ -15,7 +15,7 @@ const ctx=vm.createContext({URL,location:new URL('https://player.example/embed')
     return {ok:true,jobId:m.jobId};
   }
   messages.push({...m,origin:'https://player.example'});return {ok:true,jobId:m.jobId}}}},
-  AbortController,AbortSignal,TextDecoder,crypto:{randomUUID},btoa,setTimeout});
+  AbortController,AbortSignal,TextDecoder,crypto:{randomUUID},btoa,clearTimeout,Response,Blob,setTimeout});
 vm.runInContext(fs.readFileSync('build/ios-player.js','utf8'),ctx);
 (async()=>{
   const api=ctx.__kelebekVOD;

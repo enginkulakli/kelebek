@@ -7,7 +7,7 @@ let parts;
 const ctx=vm.createContext({URL,location:new URL('https://player.example/embed'),document:{querySelectorAll:()=>[player]},
   fetch:async url=>new Response(url.endsWith('.m3u8')?'#EXTM3U\n'+parts.map((_,i)=>'#EXTINF:'+12/parts.length+',\n'+i+'.ts\n').join('')+'#EXT-X-ENDLIST':parts[parseInt(new URL(url).pathname.slice(1))]),
   browser:{runtime:{sendMessage:async m=>{messages.push({...m,origin:'https://player.example'});return {ok:true,jobId:m.jobId}}}},
-  AbortController,AbortSignal,TextDecoder,crypto:{randomUUID},btoa,setTimeout,Response,Blob});
+  AbortController,AbortSignal,TextDecoder,crypto:{randomUUID},btoa,clearTimeout,Response,Blob,setTimeout});
 vm.runInContext(fs.readFileSync('build/ios-player.js','utf8'),ctx);
 async function run(samples){
   messages.length=0;parts=samples;

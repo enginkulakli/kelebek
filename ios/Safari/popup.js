@@ -222,8 +222,9 @@ async function showStream(tabId,frameId,f,status,list){
   const result=await invoke(urls=>globalThis.__kelebekVOD.scan(urls),f.manifests);
   if(result.active){await control("status");return true}
   if(!result.choices?.length && !result.message)return false;
-  status.textContent=result.message||"İndirme izniniz olan kaliteyi seçin. Aktarım boyunca Safari sekmesi açık kalmalı.";
-  for(const item of result.choices||[])add(item.label,()=>control("start",item.index));
+  status.textContent=result.message||"İndirme izniniz olan kaliteyi seçin. İndirmeyi başlatmak için ardından Kelebek’i açın.";
+  for(const item of result.choices||[])add(item.label+" · Kelebek",()=>control("handoff",item.index));
+  for(const item of result.choices||[])add(item.label+" · Safari (sekme açık)",()=>control("start",item.index));
   add("Yeniden tara",()=>refresh());
   return true;
 }

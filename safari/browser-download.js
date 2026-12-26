@@ -16,9 +16,9 @@ const browserMedia = (() => {
       fail('Medya isteği güvenli bağlantıdan HTTP’ye geçemez.','unsupported');
     return url.href;
   }
-  async function request(url, signal, range, revalidate=false) {
+  async function request(url, signal, range, revalidate=false, idleManaged=false) {
     const crossOrigin=new URL(url).origin!==origin;
-    const deadline=globalThis.AbortSignal?.timeout?.(45000);
+    const deadline=!idleManaged && globalThis.AbortSignal?.timeout?.(45000);
     const stop=deadline && AbortSignal.any ? AbortSignal.any([signal,deadline]) : signal;
     const options={signal:stop,mode:'cors',credentials:'omit',redirect:'error',referrerPolicy:'strict-origin-when-cross-origin',
       headers:range ? {Range:`bytes=${range.start}-${range.end}`} : undefined};
@@ -385,6 +385,23 @@ const browserMedia = (() => {
     });
     if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
     try {
+      if(choice.handoff){
+        const plan=tracks.map(t=>({ts:t.extension==='ts',urls:t.parts.map(part=>{
+          if(part.range || !sameHost(part.url))fail('Bu kaynak için Safari seçeneğini kullanın.','unsupported');
+          return part.url;
+        })}));
+        function sameHost(value){return new URL(value).origin===origin}
+        const bytes=new TextEncoder().encode(JSON.stringify(plan));
+        if(bytes.length>8*1024*1024)fail('Liste çok büyük. Safari seçeneğini kullanın.','unsupported');
+        await relay('begin',{plan:true,tracks:['mp4'],duration:tracks[0].duration,height:choice.height||0});
+        for(let n=0;n<bytes.length;n+=49152){
+          await checkpoint();
+          await relay('chunk',{track:0,index,data:btoa(String.fromCharCode(...bytes.subarray(n,n+49152)))});
+          index++;
+        }
+        await checkpoint();
+        return await relay('commit',{index});
+      }
       await relay('begin',{tracks:tracks.map(t=>t.extension==='ts' && choice.makeTransmuxer?'mp4':t.extension),duration:tracks[0].duration,height:choice.height||0,
         directMP4:choice.directMP4===true,
         width:choice.width||0,turkish:choice.turkish===true,
@@ -397,7 +414,9 @@ const browserMedia = (() => {
           if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
           await checkpoint();
           const phase=part.mp4?'directMP4':partIndex===0 && extension==='mp4'?'initSegment':'mediaSegment';
-          let result=await during(phase,()=>part.mp4?mp4Response(part,signal):request(part.url,signal,part.range)).catch(error=>{
+          let result=await during(phase,()=>part.mp4?mp4Response(part,signal):
+            choice.readSegment?choice.readSegment(s=>request(part.url,s,part.range,false,true),signal,part.range,partIndex,checkpoint):
+            request(part.url,signal,part.range)).catch(error=>{
             throw Object.assign(error,{requestUrl:part.url,track,segmentIndex:partIndex});
           });
           if(convert)result=await during(phase,()=>convert(result,part.range,signal));
@@ -406,10 +425,14 @@ const browserMedia = (() => {
           // HTTP readers can yield very small slices. Pack them into bounded
           // blocks, keeping a single unacknowledged block and never crossing parts.
           let size=0,used=0;
-          const block=new Uint8Array(65536);
+          const block=new Uint8Array(choice.readSegment?196608:65536);
           async function flush(){
             if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
-            try {await relay('chunk',{track,index,data:btoa(String.fromCharCode(...block.subarray(0,used)))});}
+            try {
+              let binary='';
+              for(let n=0;n<used;n+=16384)binary+=String.fromCharCode(...block.subarray(n,Math.min(n+16384,used)));
+              await relay('chunk',{track,index,data:btoa(binary)});
+            }
             catch(error){throw Object.assign(error,{track,segmentIndex:partIndex,blockIndex:index});}
             index++;
             size+=used;bytes+=used;used=0;
