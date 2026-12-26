@@ -266,25 +266,20 @@ async function earlyControl(player){
     return;
   }
   const pref="off:"+host;
-  async function register(ids){
-    const base={id,matches,allFrames:true,runAt:"document_start",js:["observe.js"],persistAcrossSessions:true};
-    try{
-      await api.registerContentScripts([base,{...base,id:ids[1],world:"MAIN",js:["headers.js"]}]);
-    }catch{
-      await api.registerContentScripts([base]);
-      return "Temel tarama etkin. Sayfayı yenileyin.";
-    }
+  async function register(){
+    await api.registerContentScripts([{id,matches,allFrames:true,runAt:"document_start",
+      js:["observe.js"],persistAcrossSessions:true}]);
     return "İlk kullanım için sayfayı bir kez yenileyin.";
   }
   async function sync(note=""){
     try {
-      const ids=[id,"kelebek-headers-"+host];
+      const ids=[id];
       const scripts=await api.getRegisteredContentScripts({ids});
       const registered=scripts.some(script=>script.id===id);
       const permitted=browser.permissions?.contains ? await browser.permissions.contains({origins:matches}):registered;
       const allowed=registered && permitted;
       if(!registered && permitted && !note && !globalThis.localStorage?.getItem(pref)){
-        try{return sync(await register(ids))}catch{note="Otomatik tarama açılamadı."}
+        try{return sync(await register())}catch{note="Otomatik tarama açılamadı."}
       }
       render(allowed?"Açık":"Kapalı",host+" · "+(note || (allowed?"Kapatmak için dokunun.":"Açmak için dokunun.")),async()=>{
         button.disabled=true;
@@ -296,7 +291,7 @@ async function earlyControl(player){
               return sync("Site izni verilmedi.");
             }
             globalThis.localStorage?.removeItem(pref);
-            if(!registered)return sync(await register(ids));
+            if(!registered)return sync(await register());
           }
           if(allowed)globalThis.localStorage?.setItem(pref,"1");
           await sync("Değişikliğin uygulanması için sayfayı yenileyin.");
