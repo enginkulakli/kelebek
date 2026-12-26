@@ -114,7 +114,11 @@ async function main(granted=new Set()){
         changed=true;
       }
     }
-  }else if(top?.waiting){
+  }
+  const candidates=data.filter(f=>!f.blocked && f.videoCount===1);
+  const player=candidates.find(f=>f.local || f.stream) || candidates[0];
+  await earlyControl(top?.waiting ? null : player);
+  if(!top?.players?.length && top?.waiting){
     status.textContent="Oynatıcı henüz yüklenmedi. Bu pencereyi kapatın, sayfadaki oynat düğmesine dokunun ve video başlayınca Kelebek’i açın.";
     const retry=document.createElement("button");
     retry.textContent="Yeniden tara";
@@ -167,26 +171,6 @@ async function main(granted=new Set()){
         };
         list.append(grant);
       }
-    }
-    const player=data.find(f=>f.local && !f.blocked && f.videoCount===1);
-    if(player && browser.scripting.registerContentScripts && browser.permissions?.contains){
-      const matches=[player.origin+"/*"];
-      const id="kelebek-hls-"+new URL(player.origin).hostname;
-      try {
-        if(await browser.permissions.contains({origins:matches}) &&
-            !(await browser.scripting.getRegisteredContentScripts({ids:[id]})).length){
-          const enable=document.createElement("button");
-          enable.textContent="Bu oynatıcıyı sayfa açılırken tara";
-          enable.onclick=async()=>{
-            try {
-              await browser.scripting.registerContentScripts([{id,matches,allFrames:true,runAt:"document_start",js:["observe.js"],persistAcrossSessions:false}]);
-              status.textContent="Bu Safari oturumunda erken tarama açık. Sayfayı yenileyip oynatmayı başlatın.";
-              enable.remove();
-            }catch{status.textContent="Erken tarama açılamadı. Oynatma başladıktan hemen sonra yeniden tarayın."}
-          };
-          list.append(enable);
-        }
-      }catch{}
     }
     const retry=document.createElement("button");
     retry.textContent="Yeniden tara";
@@ -244,6 +228,7 @@ async function showStream(tabId,frameId,f,status,list){
   return true;
 }
 async function refresh(granted){
+  await earlyControl(null);
   try {await main(granted)}
   catch {
     document.querySelector("p").textContent="Safari bu sayfayı tarayamadı. Sayfayı yenileyip tekrar deneyin.";
@@ -254,3 +239,47 @@ async function refresh(granted){
   }
 }
 refresh();
+
+async function earlyControl(player){
+  const button=document.querySelector("#early"), hint=document.querySelector("#hint");
+  const api=browser.scripting;
+  function render(label,note,action=null){
+    button.textContent="Erken tarama · "+label;
+    button.setAttribute?.("aria-pressed",label==="Açık"?"true":label==="Kapalı"?"false":"mixed");
+    button.disabled=!action;
+    button.onclick=action;
+    hint.textContent=note;
+  }
+  if(!player?.origin?.startsWith("https://")){
+    render("Oynatıcı bekleniyor","Videoyu başlatın ve yeniden tarayın.");
+    return;
+  }
+  const host=new URL(player.origin).hostname;
+  const id="kelebek-hls-"+host, matches=[player.origin+"/*"];
+  if(!api?.registerContentScripts || !api.getRegisteredContentScripts || !api.unregisterContentScripts){
+    render("Kullanılamıyor","Safari açılışta taramayı desteklemiyor. Oynatırken yeniden tarayın.");
+    return;
+  }
+  async function sync(note=""){
+    try {
+      const scripts=await api.getRegisteredContentScripts({ids:[id]});
+      const registered=scripts.some(script=>script.id===id);
+      const allowed=registered && (!browser.permissions?.contains || await browser.permissions.contains({origins:matches}));
+      render(allowed?"Açık":"Kapalı",host+" · "+(note || (allowed?"Bu oturumda kapatmak için dokunun.":"Açmak için dokunun.")),async()=>{
+        button.disabled=true;
+        try {
+          if(allowed){
+            await api.unregisterContentScripts({ids:[id]});
+          }else{
+            if(browser.permissions?.request && !await browser.permissions.request({origins:matches})){
+              return sync("Site izni verilmedi.");
+            }
+            if(!registered)await api.registerContentScripts([{id,matches,allFrames:true,runAt:"document_start",js:["observe.js"],persistAcrossSessions:false}]);
+          }
+          await sync("Değişikliğin uygulanması için sayfayı yenileyin.");
+        }catch{await sync("Ayar değiştirilemedi. Safari site iznini kontrol edin.")}
+      });
+    }catch{render("Durum okunamadı",host+" · Tekrar denemek için dokunun.",()=>sync())}
+  }
+  await sync();
+}

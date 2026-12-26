@@ -105,6 +105,34 @@ setImmediate(async()=>{
   await buttons[0].onclick();
   assert.equal(buttons.length,1);
   assert.equal(buttons[0].textContent,'nested');
+  const toggle={},hint={},query=ctx.document.querySelector;
+  ctx.document.querySelector=s=>s==='#early'?toggle:s==='#hint'?hint:query(s);
+  const blob={origin:'https://player.example',videoCount:1,local:true,items:[]};
+  frames=[{frameId:0,result:page},{frameId:1,result:blob}];
+  await ctx.main();
+  assert.match(toggle.textContent,/Kullanılamıyor/);
+  let scripts=[],allowed=false;
+  Object.assign(ctx.browser.scripting,{
+    getRegisteredContentScripts:async()=>scripts,
+    registerContentScripts:async entries=>{scripts=entries},
+    unregisterContentScripts:async({ids})=>{scripts=scripts.filter(x=>!ids.includes(x.id))}
+  });
+  ctx.browser.permissions.request=async p=>allowed && p.origins[0]==='https://player.example/*';
+  ctx.browser.permissions.contains=async()=>allowed;
+  await ctx.main();
+  assert.match(toggle.textContent,/Kapalı/);
+  await toggle.onclick();
+  assert.match(hint.textContent,/verilmedi/);
+  allowed=true;
+  await toggle.onclick();
+  assert.equal(scripts[0].runAt,'document_start');
+  assert.equal(scripts[0].matches[0],'https://player.example/*');
+  await ctx.main();
+  assert.match(toggle.textContent,/Açık/);
+  await toggle.onclick();
+  assert.match(toggle.textContent,/Kapalı/);
+  assert.equal(scripts.length,0);
+  console.log('IOS_EARLY_SCAN_TOGGLE_OK');
   console.log('IOS_LAZY_PLAYER_AND_AD_FILTER_OK');
   console.log('IOS_FRAME_PERMISSION_RESCAN_OK');
   console.log('IOS_SAFARI_DETECTION_HANDOFF_DRM_OK');

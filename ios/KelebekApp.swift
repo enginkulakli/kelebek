@@ -104,6 +104,14 @@ private struct Home:View {
                     }
                 }
                 .navigationTitle("Kelebek")
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        let info = Bundle.main.infoDictionary
+                        let version = info?["CFBundleShortVersionString"] as? String ?? "–"
+                        let build = info?["CFBundleVersion"] as? String ?? "–"
+                        Text("\(version) (\(build))").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }.tabItem{Label("İndirmeler",systemImage:"arrow.down.circle")}.tag(0)
             NavigationStack {
                 let done=transfers.jobs.filter{$0.phase == .done}
