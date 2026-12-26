@@ -11,9 +11,9 @@ function recentReads(urls){
   const now=Date.now()/1000;
   const timing=globalThis.performance;
   if(Number.isFinite(timing?.timeOrigin)){
-    for(const e of timing.getEntriesByType("resource")){
+    for(const e of [...timing.getEntriesByType("resource"),...(globalThis.__kelebekLists?.values()||[])]){
       if(!urls.includes(e.name) || e.responseStatus!==200 ||
-         !["video","fetch","xmlhttprequest"].includes(e.initiatorType) ||
+         !(["video","fetch","xmlhttprequest","other"].includes(e.initiatorType) || /mpegurl/i.test(e.contentType||"")) ||
          !Number.isFinite(e.responseEnd) || e.responseEnd<=0)continue;
       const at=(timing.timeOrigin+e.responseEnd)/1000;
       if(at<=now && now-at<30 && at>(confirmed.get(e.name)||0))confirmed.set(e.name,at);

@@ -64,13 +64,14 @@ function detect() {
   }
   // Only use resource timing for a single, unrestricted blob player.
   if(local && !blocked && !code && videos.length===1 && !results.length){
-    const entries=performance.getEntriesByType("resource").filter(e=>["video","fetch","xmlhttprequest"].includes(e.initiatorType));
+    const entries=[...performance.getEntriesByType("resource"),...(globalThis.__kelebekLists?.values()||[])]
+      .sort((a,b)=>(b.responseEnd||0)-(a.responseEnd||0));
     const files=new Set();
     for(const e of entries){
       let u;try{u=new URL(e.name)}catch{continue}
       observe(u,e.contentType);
       if(/\.(m3u8|mpd)$/i.test(u.pathname))stream=true;
-      if(/\.mp4$/i.test(u.pathname) && !/[?&](range|bytestart|byteend)=/i.test(e.name))files.add(e.name);
+      if(["video","fetch","xmlhttprequest"].includes(e.initiatorType) && /\.mp4$/i.test(u.pathname) && !/[?&](range|bytestart|byteend)=/i.test(e.name))files.add(e.name);
     }
     if(!stream && files.size===1)add([...files][0]," · MP4 adayı");
   }
@@ -85,6 +86,8 @@ async function main(granted=new Set()){
   list.replaceChildren?.();
   status.textContent="Video aranıyor…";
   const [tab]=await browser.tabs.query({active:true,currentWindow:true});
+  // Install the same observer for already open pages after a user grants access.
+  try {await browser.scripting.executeScript({target:{tabId:tab.id,allFrames:true},files:["observe.js"]})} catch {}
   const scan=allFrames=>browser.scripting.executeScript({target:{tabId:tab.id,allFrames},func:detect});
   let frames=[],partial=false;
   try {frames=await scan(true)} catch {partial=true}
@@ -164,6 +167,26 @@ async function main(granted=new Set()){
         };
         list.append(grant);
       }
+    }
+    const player=data.find(f=>f.local && !f.blocked && f.videoCount===1);
+    if(player && browser.scripting.registerContentScripts && browser.permissions?.contains){
+      const matches=[player.origin+"/*"];
+      const id="kelebek-hls-"+new URL(player.origin).hostname;
+      try {
+        if(await browser.permissions.contains({origins:matches}) &&
+            !(await browser.scripting.getRegisteredContentScripts({ids:[id]})).length){
+          const enable=document.createElement("button");
+          enable.textContent="Bu oynatıcıyı sayfa açılırken tara";
+          enable.onclick=async()=>{
+            try {
+              await browser.scripting.registerContentScripts([{id,matches,allFrames:true,runAt:"document_start",js:["observe.js"],persistAcrossSessions:false}]);
+              status.textContent="Bu Safari oturumunda erken tarama açık. Sayfayı yenileyip oynatmayı başlatın.";
+              enable.remove();
+            }catch{status.textContent="Erken tarama açılamadı. Oynatma başladıktan hemen sonra yeniden tarayın."}
+          };
+          list.append(enable);
+        }
+      }catch{}
     }
     const retry=document.createElement("button");
     retry.textContent="Yeniden tara";
