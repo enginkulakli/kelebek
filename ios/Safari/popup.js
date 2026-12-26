@@ -1,12 +1,19 @@
 function detect() {
   const results = [];
-  const videos = [...document.querySelectorAll("video")];
+  const roots=[document];
+  // Open shadow roots are not included by document.querySelectorAll("video").
+  for(const root of roots){
+    for(const el of root.querySelectorAll("*")){
+      if(el.shadowRoot && roots.length<64)roots.push(el.shadowRoot);
+    }
+  }
+  const videos=roots.flatMap(root=>[...root.querySelectorAll("video")]);
   let blocked = false, stream=false, local=false;
   const origins=[];
-  for(const frame of document.querySelectorAll("iframe[src]")){
+  for(const frame of roots.flatMap(root=>[...root.querySelectorAll("iframe[src]")])){
     try{
       const u=new URL(frame.src);
-      if(u.protocol==="https:" && u.origin!==location.origin && !u.port)origins.push(u.origin);
+      if(u.protocol==="https:" && u.origin!==location.origin && !u.port && !u.username && !u.password)origins.push(u.origin);
     }catch{}
   }
   const embedded=origins.length>0;
@@ -55,39 +62,68 @@ function detect() {
   if(!blocked && location.protocol==="https:" && /(^|\.)(threads\.(com|net)|instagram\.com|youtube\.com|youtu\.be|tiktok\.com|facebook\.com|fb\.watch|x\.com|twitter\.com)$/i.test(location.hostname)){
     results.push({url:location.href,title:"Gönderi bağlantısı"});
   }
-  return {items:results.slice(0,16),blocked,stream,local,embedded,origins,origin:location.origin};
+  return {videoCount:videos.length,items:results.slice(0,16),blocked,stream,local,embedded,origins,origin:location.origin};
 }
-async function main(){
+async function main(granted=new Set()){
+  const status=document.querySelector("p");
+  const list=document.querySelector("div");
+  list.replaceChildren?.();
+  status.textContent="Video aranıyor…";
   const [tab]=await browser.tabs.query({active:true,currentWindow:true});
   const scan=allFrames=>browser.scripting.executeScript({target:{tabId:tab.id,allFrames},func:detect});
-  let frames;
-  try{frames=await scan(true)}catch{frames=await scan(false)}
+  let frames=[],partial=false;
+  try {frames=await scan(true)} catch {partial=true}
+  if(!frames.some(f=>f.result)){
+    frames=await scan(false);
+    partial=true;
+  }
   const data=frames.map(f=>f.result).filter(Boolean);
   const items=[...new Map(data.flatMap(f=>f.items).map(x=>[x.url,x])).values()];
-  const status=document.querySelector("p");
-  status.textContent=items.length ? "İndirme izniniz olan videoyu seçin.":
-    data.some(f=>f.blocked) ? "Oynatıcı indirmeye izin vermiyor.":
-    data.some(f=>f.stream) ? "HLS veya DASH akışı bulundu. iPhone sürümü bunu tek dosyaya çeviremiyor.":
-    data.some(f=>f.embedded) ? "Gömülü oynatıcı bulundu. Safari’de oynatıcının sitesine de izin verip tekrar deneyin.":
-    data.some(f=>f.local) ? "Oynatıcı geçici bir adres kullanıyor. Aktarılabilir MP4 bulunamadı.":
-    "Oynatmayı başlatıp tekrar deneyin.";
-  if(!items.length && browser.permissions?.request){
+  if(!items.length){
     const scanned=new Set(data.map(f=>f.origin));
+    const pending=[];
+    let unavailable=partial || frames.some(f=>f.error);
     for(const origin of new Set(data.flatMap(f=>f.origins||[]))){
       if(scanned.has(origin))continue;
-      const grant=document.createElement("button");
-      grant.textContent=new URL(origin).hostname+" için izin iste";
-      grant.onclick=async()=>{
-        try{
-          if(await browser.permissions.request({origins:[origin+"/*"]})){
-            document.querySelector("div").replaceChildren();
-            await main();
-          }else status.textContent="Oynatıcı izni verilmedi.";
-        }catch{status.textContent="Safari’den oynatıcı sitesi için izin verin."}
-      };
-      document.querySelector("div").append(grant);
+      const permission={origins:[origin+"/*"]};
+      let allowed=granted.has(origin);
+      if(!allowed && browser.permissions?.contains){
+        try {allowed=await browser.permissions.contains(permission)} catch {}
+      }
+      if(allowed || !browser.permissions?.request){unavailable=true;continue}
+      pending.push({origin,permission});
     }
+    status.textContent=data.some(f=>f.blocked) ? "Oynatıcı indirmeye izin vermiyor.":
+      data.some(f=>f.stream) ? "HLS veya DASH akışı bulundu. iPhone sürümü bunu tek dosyaya çeviremiyor.":
+      data.some(f=>f.local) ? "Oynatıcı geçici bir adres kullanıyor. Aktarılabilir MP4 bulunamadı.":
+      data.some(f=>f.videoCount) ? "Video bulundu ancak dosya adresi henüz hazır değil. Oynatmayı başlatıp yeniden tarayın.":
+      pending.length ? "Bazı gömülü sayfalar taranamadı. Yalnızca tanıdığınız oynatıcıya izin verin.":
+      unavailable ? "Safari bazı çerçeveleri tarayamadı. Sayfayı yenileyin ve videoyu oynatıp yeniden tarayın.":
+      "Video bulunamadı. Oynatmayı başlatıp yeniden tarayın.";
+    if(!data.some(f=>f.blocked || f.stream || f.local || f.videoCount)){
+      for(const {origin,permission} of pending){
+        const grant=document.createElement("button");
+        grant.textContent=new URL(origin).hostname+" için izin iste";
+        grant.onclick=async()=>{
+          try {
+            if(!await browser.permissions.request(permission)){
+              status.textContent="Oynatıcı izni verilmedi.";
+              return;
+            }
+            granted.add(origin);
+          } catch {status.textContent="Safari bu site için izin isteğini açamadı.";return}
+          await refresh(granted);
+        };
+        list.append(grant);
+      }
+    }
+    const retry=document.createElement("button");
+    retry.textContent="Yeniden tara";
+    retry.onclick=()=>refresh(granted);
+    list.append(retry);
+    return;
   }
+  status.textContent="İndirme izniniz olan videoyu seçin.";
   for(const item of items.slice(0,24)){
     const button=document.createElement("button");
     button.textContent=item.title;
@@ -102,4 +138,14 @@ async function main(){
     document.querySelector("div").append(button);
   }
 }
-main().catch(()=>{document.querySelector("p").textContent="Safari’de bu sayfa için Kelebek’e izin verin.";});
+async function refresh(granted){
+  try {await main(granted)}
+  catch {
+    document.querySelector("p").textContent="Safari bu sayfayı tarayamadı. Sayfayı yenileyip tekrar deneyin.";
+    const retry=document.createElement("button");
+    retry.textContent="Yeniden tara";
+    retry.onclick=()=>refresh(granted);
+    document.querySelector("div").append(retry);
+  }
+}
+refresh();
