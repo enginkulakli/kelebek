@@ -7,13 +7,19 @@ function detect() {
       if(el.shadowRoot && roots.length<64)roots.push(el.shadowRoot);
     }
   }
-  const videos=roots.flatMap(root=>[...root.querySelectorAll("video")]);
+  const videos=roots.flatMap(root=>[...root.querySelectorAll("video")])
+    .filter(v=>!/^((preRoll|vast)Video_)/i.test(v.id||""));
+  const waiting=!!document.querySelector?.(".play-box-iframe #fimcnt .play-button")?.nodeType;
+  const players=[];
   let blocked = false, stream=false, local=false;
   const origins=[];
   for(const frame of roots.flatMap(root=>[...root.querySelectorAll("iframe[src]")])){
     try{
       const u=new URL(frame.src);
-      if(u.protocol==="https:" && u.origin!==location.origin && !u.port && !u.username && !u.password)origins.push(u.origin);
+      if(u.protocol!=="https:" || u.port || u.username || u.password)continue;
+      if(u.origin!==location.origin)origins.push(u.origin);
+      if(frame.closest?.(".stplayer,.play-box-iframe") && !frame.closest?.("#reklamCodeiframe") &&
+          frame.title==="Video Player")players.push(u.origin);
     }catch{}
   }
   const embedded=origins.length>0;
@@ -62,7 +68,7 @@ function detect() {
   if(!blocked && location.protocol==="https:" && /(^|\.)(threads\.(com|net)|instagram\.com|youtube\.com|youtu\.be|tiktok\.com|facebook\.com|fb\.watch|x\.com|twitter\.com)$/i.test(location.hostname)){
     results.push({url:location.href,title:"Gönderi bağlantısı"});
   }
-  return {videoCount:videos.length,items:results.slice(0,16),blocked,stream,local,embedded,origins,origin:location.origin};
+  return {waiting,players,videoCount:videos.length,items:results.slice(0,16),blocked,stream,local,embedded,origins,origin:location.origin};
 }
 async function main(granted=new Set()){
   const status=document.querySelector("p");
@@ -77,7 +83,33 @@ async function main(granted=new Set()){
     frames=await scan(false);
     partial=true;
   }
-  const data=frames.map(f=>f.result).filter(Boolean);
+  let data=frames.map(f=>f.result).filter(Boolean);
+  const top=frames.find(f=>f.frameId===0)?.result ?? data[0];
+  // A lazy player shell may coexist with unrelated adverts and a trailer.
+  // Follow only its own player and frames nested inside that player.
+  if(top?.players?.length){
+    const allowed=new Set(top.players);
+    const remaining=new Set(data.filter(f=>f!==top));
+    data=[{...top,origins:top.players,items:[],videoCount:0,blocked:false,local:false,stream:false}];
+    let changed=true;
+    while(changed){
+      changed=false;
+      for(const f of remaining){
+        if(!allowed.has(f.origin))continue;
+        remaining.delete(f);
+        data.push(f);
+        for(const child of f.origins||[])allowed.add(child);
+        changed=true;
+      }
+    }
+  }else if(top?.waiting){
+    status.textContent="Oynatıcı henüz yüklenmedi. Bu pencereyi kapatın, sayfadaki oynat düğmesine dokunun ve video başlayınca Kelebek’i açın.";
+    const retry=document.createElement("button");
+    retry.textContent="Yeniden tara";
+    retry.onclick=()=>refresh(granted);
+    list.append(retry);
+    return;
+  }
   const items=[...new Map(data.flatMap(f=>f.items).map(x=>[x.url,x])).values()];
   if(!items.length){
     const scanned=new Set(data.map(f=>f.origin));

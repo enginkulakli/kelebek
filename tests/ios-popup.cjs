@@ -69,6 +69,23 @@ setImmediate(async()=>{
   ctx.document.querySelectorAll=s=>s==='*'?[{shadowRoot:{querySelectorAll:k=>k==='video'?[video]:[]}}]:[];
   video.currentSrc='https://example.org/shadow.mp4';
   assert.equal(ctx.detect().items[0].url,video.currentSrc);
+  const ad={...video,id:'preRollVideo_1',currentSrc:'https://example.org/ad.mp4'};
+  const target={src:'https://watch.example/embed',title:'Video Player',closest:q=>q.includes('.stplayer')?{}:null};
+  const trailer={src:'https://www.youtube.com/embed/trailer',title:'Fragman'};
+  ctx.document.querySelectorAll=s=>s==='video'?[ad]:s==='iframe[src]'?[trailer,target]:[];
+  const detected=ctx.detect();
+  assert.equal(detected.items.length,0);
+  assert.deepEqual([...detected.players],['https://watch.example']);
+  const adFrame={frameId:5,result:{origin:'https://www.youtube.com',items:[{url:trailer.src,title:'Fragman'}]}};
+  frames=[adFrame,{frameId:0,result:{...page,waiting:true}}];
+  await ctx.main();
+  assert.match(status.textContent,/henüz yüklenmedi/);
+  frames=[adFrame,{frameId:0,result:detected},{frameId:2,result:{origin:'https://watch.example',items:[],origins:['https://inner.example']}},
+          {frameId:3,result:{origin:'https://inner.example',items:nested.result.items}}];
+  await buttons[0].onclick();
+  assert.equal(buttons.length,1);
+  assert.equal(buttons[0].textContent,'nested');
+  console.log('IOS_LAZY_PLAYER_AND_AD_FILTER_OK');
   console.log('IOS_FRAME_PERMISSION_RESCAN_OK');
   console.log('IOS_SAFARI_DETECTION_HANDOFF_DRM_OK');
 });
