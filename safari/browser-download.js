@@ -379,20 +379,22 @@ const browserMedia = (() => {
     });
     if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
     try {
-      await relay('begin',{tracks:tracks.map(t=>t.extension),duration:tracks[0].duration,height:choice.height||0,
+      await relay('begin',{tracks:tracks.map(t=>t.extension==='ts' && choice.makeTransmuxer?'mp4':t.extension),duration:tracks[0].duration,height:choice.height||0,
         directMP4:choice.directMP4===true,
         width:choice.width||0,turkish:choice.turkish===true,
         expectsAudio:!!choice.expectsAudio || tracks.length===2});
       choice.started?.();
       try{lifetime=browser.runtime.connect?.({name:'kelebek-transfer:'+jobId});}catch{}
       for(const [track,{parts,extension}] of tracks.entries()){
+        const convert=extension==='ts' && choice.makeTransmuxer?.();
         for(const [partIndex,part] of parts.entries()){
           if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
           await checkpoint();
           const phase=part.mp4?'directMP4':partIndex===0 && extension==='mp4'?'initSegment':'mediaSegment';
-          const result=await during(phase,()=>part.mp4?mp4Response(part,signal):request(part.url,signal,part.range)).catch(error=>{
+          let result=await during(phase,()=>part.mp4?mp4Response(part,signal):request(part.url,signal,part.range)).catch(error=>{
             throw Object.assign(error,{requestUrl:part.url,track,segmentIndex:partIndex});
           });
+          if(convert)result=await during(phase,()=>convert(result,part.range,signal));
           const file=part.mp4?result:null;
           const reader=(file?file.response:result).body.getReader();
           // HTTP readers can yield very small slices. Pack them into bounded
@@ -434,7 +436,7 @@ const browserMedia = (() => {
             if(file.next)parts.push(file.next);
             continue;
           }
-          const length=part.range?part.range.end-part.range.start+1:Number(result.headers.get('Content-Length'));
+          const length=convert?0:part.range?part.range.end-part.range.start+1:Number(result.headers.get('Content-Length'));
           if(!size || (length>0 && length!==size))throw Object.assign(Error('Eksik medya segmenti alındı.'),{phase,reason:'partial'});
           progress(++complete,total,bytes);
         }

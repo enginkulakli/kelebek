@@ -65,6 +65,7 @@ state.control=function(op,index){
     state.message="Listeler denetleniyor…";
     const stop=()=>controller.abort();
     player.addEventListener("encrypted",stop,{once:true});
+    choice.makeTransmuxer=makeTransmuxer;
     choice.paused=()=>paused;
     browserMedia.transfer(crypto.randomUUID(),choice,controller.signal,(done,total,bytes)=>{
       state.message=Math.floor(100*done/total)+"% · "+(bytes/1048576).toFixed(1)+" MB";
