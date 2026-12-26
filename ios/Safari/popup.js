@@ -12,7 +12,14 @@ function detect() {
   const waiting=!!document.querySelector?.(".play-box-iframe #fimcnt .play-button")?.nodeType;
   const players=[];
   let blocked = false, stream=false, local=false;
-  const origins=[];
+  const origins=[],manifests=[];
+  function observe(u,type=""){
+    if(/\.m3u8$/i.test(u.pathname) || /mpegurl/i.test(type)){
+      stream=true;
+      if(u.protocol==="https:" && u.origin===location.origin && !u.username && !u.password && !manifests.includes(u.href))
+        manifests.push(u.href);
+    }
+  }
   for(const frame of roots.flatMap(root=>[...root.querySelectorAll("iframe[src]")])){
     try{
       const u=new URL(frame.src);
@@ -28,6 +35,7 @@ function detect() {
     let u;
     try{u=new URL(link)}catch{return}
     if(u.protocol!=="https:" || u.username || u.password || seen.has(u.href))return;
+    observe(u);
     if(/\.(m3u8|mpd)$/i.test(u.pathname)){stream=true;return}
     if(!/\.(mp4|mov|m4v)$/i.test(u.pathname) && !quality)return;
     seen.add(u.href);
@@ -60,6 +68,7 @@ function detect() {
     const files=new Set();
     for(const e of entries){
       let u;try{u=new URL(e.name)}catch{continue}
+      observe(u,e.contentType);
       if(/\.(m3u8|mpd)$/i.test(u.pathname))stream=true;
       if(/\.mp4$/i.test(u.pathname) && !/[?&](range|bytestart|byteend)=/i.test(e.name))files.add(e.name);
     }
@@ -68,7 +77,7 @@ function detect() {
   if(!blocked && location.protocol==="https:" && /(^|\.)(threads\.(com|net)|instagram\.com|youtube\.com|youtu\.be|tiktok\.com|facebook\.com|fb\.watch|x\.com|twitter\.com)$/i.test(location.hostname)){
     results.push({url:location.href,title:"Gönderi bağlantısı"});
   }
-  return {waiting,players,videoCount:videos.length,items:results.slice(0,16),blocked,stream,local,embedded,origins,origin:location.origin};
+  return {manifests:blocked||videos.length!==1?[]:manifests,active:!!globalThis.__kelebekVOD?.active,waiting,players,videoCount:videos.length,items:results.slice(0,16),blocked,stream,local,embedded,origins,origin:location.origin};
 }
 async function main(granted=new Set()){
   const status=document.querySelector("p");
@@ -110,6 +119,13 @@ async function main(granted=new Set()){
     list.append(retry);
     return;
   }
+  for(const frame of frames){
+    const f=frame.result;
+    if(!f || !data.includes(f) || f.blocked || (!f.active && !f.manifests?.length) || !Number.isInteger(frame.frameId))continue;
+    try {
+      if(await showStream(tab.id,frame.frameId,f,status,list))return;
+    }catch {status.textContent="Safari oynatıcıya erişemedi. Oynatmayı başlatıp yeniden tarayın.";return}
+  }
   const items=[...new Map(data.flatMap(f=>f.items).map(x=>[x.url,x])).values()];
   if(!items.length){
     const scanned=new Set(data.map(f=>f.origin));
@@ -126,7 +142,7 @@ async function main(granted=new Set()){
       pending.push({origin,permission});
     }
     status.textContent=data.some(f=>f.blocked) ? "Oynatıcı indirmeye izin vermiyor.":
-      data.some(f=>f.stream) ? "HLS veya DASH akışı bulundu. iPhone sürümü bunu tek dosyaya çeviremiyor.":
+      data.some(f=>f.stream) ? "Bu akış için oynatıcıyla aynı sitede okunabilir bir HLS listesi bulunamadı.":
       data.some(f=>f.local) ? "Oynatıcı geçici bir adres kullanıyor. Aktarılabilir MP4 bulunamadı.":
       data.some(f=>f.videoCount) ? "Video bulundu ancak dosya adresi henüz hazır değil. Oynatmayı başlatıp yeniden tarayın.":
       pending.length ? "Bazı gömülü sayfalar taranamadı. Yalnızca tanıdığınız oynatıcıya izin verin.":
@@ -169,6 +185,40 @@ async function main(granted=new Set()){
     };
     document.querySelector("div").append(button);
   }
+}
+async function showStream(tabId,frameId,f,status,list){
+  const target={tabId,frameIds:[frameId]};
+  const invoke=async(func,...args)=>{
+    const [reply]=await browser.scripting.executeScript({target,func,args});
+    if(!reply?.result)throw Error("Oynatıcı kapandı.");
+    return reply.result;
+  };
+  const add=(title,action)=>{
+    const button=document.createElement("button");
+    button.textContent=title;
+    button.onclick=()=>action().catch(()=>{status.textContent="Oynatıcıya ulaşılamadı. Sayfayı yenileyin."});
+    list.append(button);
+  };
+  async function control(op,index){
+    const update=await invoke((op,i)=>globalThis.__kelebekVOD.control(op,i),op,index??-1);
+    status.textContent=update.message+(update.active?" · Safari sekmesini açık tutun.":"");
+    list.replaceChildren();
+    if(update.active){
+      add(update.paused?"Devam et":"Duraklat",()=>control(update.paused?"resume":"pause"));
+      add("İptal",()=>control("cancel"));
+      clearTimeout(control.timer);
+      control.timer=setTimeout(()=>control("status").catch(()=>{status.textContent="Oynatıcı kapandı."}),1200);
+    }else add("Yeniden tara",()=>refresh());
+  }
+  if(f.active){await control("status");return true}
+  await browser.scripting.executeScript({target,files:["ios-player.js"]});
+  const result=await invoke(urls=>globalThis.__kelebekVOD.scan(urls),f.manifests);
+  if(result.active){await control("status");return true}
+  if(!result.choices?.length && !result.message)return false;
+  status.textContent=result.message||"İndirme izniniz olan kaliteyi seçin. Aktarım boyunca Safari sekmesi açık kalmalı.";
+  for(const item of result.choices||[])add(item.label,()=>control("start",item.index));
+  add("Yeniden tara",()=>refresh());
+  return true;
 }
 async function refresh(granted){
   try {await main(granted)}

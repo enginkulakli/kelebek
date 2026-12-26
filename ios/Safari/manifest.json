@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Kelebek",
-  "version": "0.1.4",
+  "version": "0.1.5",
+  "background": {"scripts":["relay.js"],"persistent":false},
   "description": "İzinli videoyu Kelebek’e aktarın.",
   "optional_host_permissions": ["https://*/*"],
   "permissions": ["activeTab", "scripting", "nativeMessaging"],

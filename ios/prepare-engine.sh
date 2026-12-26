@@ -19,3 +19,4 @@ for platform in iphoneos iphonesimulator; do
 export EFFECTIVE_PLATFORM_NAME=-$platform CODESIGNING_FOLDER_PATH="$PWD/../build/engine/$platform"
 bash embed-engine.sh
 done
+bash prepare-player.sh

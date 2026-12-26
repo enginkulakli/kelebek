@@ -37,3 +37,66 @@ enum Inbox {
         }
     }
 }
+
+// Safari writes one transaction per job. Only a committed directory is visible to the app.
+struct SafariVOD:Codable {
+    let id:UUID
+    let origin:URL
+    let tracks:Int
+    let height:Int
+    let duration:Double
+    var index=0
+    var sizes:[UInt64]=[0,0]
+    static func directory(_ id:UUID,ready:Bool)throws ->URL {
+        try Inbox.folder().appendingPathComponent(id.uuidString+(ready ? ".ready":".partial"),isDirectory:true)
+    }
+    static func handle(_ message:[String:Any])throws -> [String:Any] {
+        let bad=Problem("Safari video aktarımı eksik veya sırası hatalı.")
+        guard let raw=message["jobId"] as? String,let id=UUID(uuidString:raw),
+              let origin=try? checked(message["origin"] as? String ?? ""),origin.scheme=="https",
+              let action=message["action"] as? String else{throw bad}
+        let dir=try directory(id,ready:false),ready=try directory(id,ready:true)
+        let metadata=dir.appendingPathComponent("info.json")
+        let fm=FileManager.default
+        let ok:[String:Any]=["ok":true,"jobId":raw]
+        if action=="browser-hls-begin" {
+            guard let types=message["tracks"] as? [String],(1...2).contains(types.count),types.allSatisfy({$0=="mp4"}) else{
+                throw Problem("Bu akış iPhone’da desteklenmiyor. Şifresiz parçalı MP4 gerekli.")
+            }
+            guard let height=message["height"] as? Int,(0...16384).contains(height),
+                  let duration=message["duration"] as? Double,duration>0,duration<86400,
+                  !fm.fileExists(atPath:ready.path),!fm.fileExists(atPath:dir.path) else{throw bad}
+            try fm.createDirectory(at:dir,withIntermediateDirectories:false)
+            let state=SafariVOD(id:id,origin:origin,tracks:types.count,height:height,duration:duration)
+            try JSONEncoder().encode(state).write(to:metadata,options:.atomic)
+            return ok
+        }
+        if action=="browser-hls-abort" {
+            if fm.fileExists(atPath:dir.path) {try fm.removeItem(at:dir)}
+            return ok
+        }
+        var state=try JSONDecoder().decode(Self.self,from:Data(contentsOf:metadata))
+        guard state.origin==origin,let index=message["index"] as? Int,index==state.index else{throw bad}
+        if action=="browser-hls-commit" {
+            guard state.sizes.prefix(state.tracks).allSatisfy({$0>0}) else{throw bad}
+            try fm.moveItem(at:dir,to:ready)
+            return ok
+        }
+        guard action=="browser-hls-chunk",let track=message["track"] as? Int,(0..<state.tracks).contains(track),
+              (track==0 ? state.sizes[1]==0 : state.sizes[0]>0),
+              let base64=message["data"] as? String,base64.count<=87400,
+              let bytes=Data(base64Encoded:base64),(1...65536).contains(bytes.count) else{throw bad}
+        let part=dir.appendingPathComponent(String(track))
+        if state.sizes[track]==0 {
+            guard fm.createFile(atPath:part.path,contents:nil) else{throw bad}
+        }
+        let file=try FileHandle(forWritingTo:part)
+        defer {try? file.close()}
+        guard try file.seekToEnd()==state.sizes[track] else{throw bad}
+        try file.write(contentsOf:bytes)
+        state.sizes[track]+=UInt64(bytes.count)
+        state.index+=1
+        try JSONEncoder().encode(state).write(to:metadata,options:.atomic)
+        return ok
+    }
+}

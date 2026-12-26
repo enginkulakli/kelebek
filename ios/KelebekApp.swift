@@ -157,13 +157,14 @@ private struct Home:View {
             if !row.note.isEmpty {Text(row.note).font(.caption)}
             HStack {
                 if [.active,.retry].contains(row.phase) {Button("Duraklat"){transfers.pause(row.id)}}
-                if [.paused,.failed].contains(row.phase) {Button("Devam et"){transfers.resume(row.id)}}
+                if row.vodDuration==nil && [.paused,.failed].contains(row.phase) {Button("Devam et"){transfers.resume(row.id)}}
                 if [.active,.retry,.paused,.failed].contains(row.phase) {Button("İptal",role:.destructive){transfers.cancel(row.id)}}
                 if row.phase == .cancelled {Button("Kaydı kaldır"){transfers.remove(row.id)}}
             }.buttonStyle(.bordered).controlSize(.small)
         }.padding(.vertical,6)
     }
     private func refresh(){
+        transfers.importSafari()
         var seen=Set<URL>()
         inbox=Inbox.pending().filter{seen.insert($0.1).inserted}
         if !inbox.isEmpty && text.isEmpty {tab=0}

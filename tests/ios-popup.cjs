@@ -34,6 +34,10 @@ setImmediate(async()=>{
   assert.equal(ctx.detect().items.length,1);
   ctx.performance.getEntriesByType=()=>[{initiatorType:"fetch",name:"https://example.org/v.m3u8"}];
   assert(ctx.detect().stream);
+  assert.equal(ctx.detect().manifests.length,0);
+  ctx.performance.getEntriesByType=()=>[{initiatorType:"fetch",name:"https://player.example/playlist.m3u8?key=a"}];
+  assert.equal(ctx.detect().manifests[0],"https://player.example/playlist.m3u8?key=a");
+  video.mediaKeys={};assert.equal(ctx.detect().manifests.length,0);delete video.mediaKeys;
   const nested={result:{items:[{url:"https://example.org/nested.mp4",title:"nested"}]}};
   ctx.browser.scripting.executeScript=async({target})=>{assert(target.allFrames);return [{result:{items:[]}},nested,nested]};
   buttons.length=0;await ctx.main();assert.equal(buttons.length,1);

@@ -13,6 +13,7 @@ struct Download:Identifiable,Codable {
     var url:URL
     var audioURL:URL?
     var fetchingAudio:Bool?
+    var vodDuration:Double?
     var videoPart:URL {file.appendingPathExtension("video.mp4")}
     var audioPart:URL {file.appendingPathExtension("audio.m4a")}
     var merged:URL {file.appendingPathExtension("merged.mp4")}
@@ -93,6 +94,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             }
         }
         ready=true
+        importSafari()
         save()
         #if DEBUG && targetEnvironment(simulator)
         if let fixture=ProcessInfo.processInfo.environment["KELEBEK_SIM_TEST"],let url=URL(string:fixture),
@@ -125,6 +127,34 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             lastSave=Date()
             return true
         }catch{warning="İndirme geçmişi kaydedilemedi.";return false}
+    }
+    func importSafari(){
+        guard ready,writable,let folder=try? Inbox.folder(),
+              let dirs=try? fm.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil) else{return}
+        for dir in dirs {
+            if dir.pathExtension=="partial",let modified=try? dir.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate,
+               modified.timeIntervalSinceNow < -86400 {try? fm.removeItem(at:dir)}
+            guard dir.pathExtension=="ready" else{continue}
+            do {
+                let info=try JSONDecoder().decode(SafariVOD.self,from:Data(contentsOf:dir.appendingPathComponent("info.json")))
+                guard info.id.uuidString==dir.deletingPathExtension().lastPathComponent else{continue}
+                if index(info.id) != nil {try? fm.removeItem(at:dir);continue}
+                var row=Download(id:info.id,source:info.origin,url:info.origin,audioURL:info.tracks==2 ? info.origin:nil,
+                    vodDuration:info.duration,quality:info.height>0 ? "\(info.height)p · HLS":"HLS",height:info.height,title:info.origin.host ?? "Safari")
+                for i in 0..<info.tracks {
+                    let source=dir.appendingPathComponent(String(i))
+                    let dest=i==0 ? row.videoPart:row.audioPart
+                    guard try source.resourceValues(forKeys:[.fileSizeKey]).fileSize==Int(info.sizes[i]) else{throw Problem("Eksik parça")}
+                    if fm.fileExists(atPath:dest.path){try fm.removeItem(at:dest)}
+                    try fm.copyItem(at:source,to:dest)
+                }
+                row.phase = .checking
+                jobs.insert(row,at:0)
+                guard save() else{jobs.removeFirst();return}
+                try? fm.removeItem(at:dir)
+                validate(row.id)
+            }catch{warning="Safari aktarımı alınamadı. Depolama alanını kontrol edin."}
+        }
     }
     func flush(){save()}
     func add(_ source:URL,_ choice:MediaChoice) {
@@ -178,6 +208,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     }
     func resume(_ id:UUID) {
         guard let i=index(id),[.paused,.failed].contains(jobs[i].phase),!stopping.contains(id) else{return}
+        guard jobs[i].vodDuration==nil else{warning="Safari’de oynatıcıdan yeniden aktarın.";return}
         jobs[i].attempts=0
         let row=jobs[i]
         if row.phase == .failed && row.note.contains("403") && SocialLink.site(row.source) == .youtube {
@@ -320,7 +351,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         }
         verificationTasks[id]=Task { @MainActor in
             var merged=true
-            if row.audioURL != nil && !fm.fileExists(atPath:row.file.path) {
+            if (row.audioURL != nil || row.vodDuration != nil) && !fm.fileExists(atPath:row.file.path) {
                 jobs[i].note="Ses ve görüntü birleştiriliyor…"
                 do {try await Self.combine(row)} catch {merged=false}
             }
@@ -376,13 +407,14 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     static func combine(_ row:Download) async throws {
         let composition=AVMutableComposition()
         var duration:Double?
-        for (url,type) in [(row.videoPart,AVMediaType.video),(row.audioPart,AVMediaType.audio)] {
+        for (url,type) in [(row.videoPart,AVMediaType.video),(row.audioURL==nil ? row.videoPart:row.audioPart,AVMediaType.audio)] {
             let asset=AVURLAsset(url:url)
             guard try await !asset.load(.hasProtectedContent),
                   let track=try await asset.loadTracks(withMediaType:type).first,
                   let output=composition.addMutableTrack(withMediaType:type,preferredTrackID:kCMPersistentTrackID_Invalid)
             else {throw Problem("Medya izi eksik.")}
             let range=try measuredRange(asset,track)
+            if let expected=row.vodDuration,abs(expected-range.duration.seconds)>1 {throw Problem("Yayın süresi uyuşmuyor.")}
             if let duration,abs(duration-range.duration.seconds)>0.75 {throw Problem("Ses ve görüntü süreleri uyuşmuyor.")}
             duration=range.duration.seconds
             try output.insertTimeRange(range,of:track,at:.zero)

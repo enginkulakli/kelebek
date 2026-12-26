@@ -93,3 +93,9 @@ GitHub sunucusunda X, TikTok, Facebook ve Instagram örnekleri için sırasıyla
 Yukarıdaki 0.1.0 bağımlılık listesi bu sürüm için değişti. Derlemeden önce depo kökünde `bash ios/prepare-engine.sh` çalıştırın. Python 3.13, yt-dlp 2026.11.23 ve certifi uygulamaya gömülür. Python derleme sırasında paketlenir, çalışma anında kod veya eklenti indirilmez. Deno ve FFmpeg iPhone içinde çalıştırılmaz. Kurulum betiği Apple Silicon Mac içindir.
 
 YouTube çözümleyicisi açık, korumasız doğrudan MP4 görüntü ve AAC ses izlerini ayıklar. Uygulama erişimi kontrol eder ve izin verilen seçenekleri gösterir. URLSession aktarımından sonra AVFoundation izleri yeniden kodlamadan birleştirir. AV1 seçimi donanım desteğine bağlıdır. Canlı, korumalı ve özel içerik desteklenmez. Yalnızca indirme izniniz olan içerikleri kullanın. Bu geliştirme sürümünün App Store dağıtımı için içerik sağlayıcı izinleri ve üçüncü taraf lisansları ayrıca değerlendirilmelidir.
+
+## iOS 0.1.5 (6) Safari HLS denemesi
+
+Derleme öncesi `bash ios/prepare-engine.sh` masaüstü HLS okuyucusuyla iOS oynatıcı kodunu paketler. Yalnızca bu iki JavaScript dosyası değiştiyse `bash ios/prepare-player.sh` yeterlidir. Uzantı, izinli tek oynatıcının aynı kaynaktan okuduğu sonlu ve şifresiz fMP4 listelerini değerlendirir. MPEG-TS, DASH ve şifreli yayınlar desteklenmez. Safari sekmesini açık tutun. Aktarım bittiğinde Kelebek’i açın. Uygulama ses, görüntü ve süreyi denetleyip doğrulanan dosyayı geçmişe ekler. Sekme kapandığında Safari aktarımının devamı garanti edilmez.
+
+Kontrollü testte 12 saniyelik fMP4 parçaları JavaScript ile sıralandı ve yerel Swift testinde birleştirildi. Bu test iPhone’daki Safari ile yerel mesajlaşmayı kapsamıyor. Gerçek film indirmesi doğrulanamadı.
