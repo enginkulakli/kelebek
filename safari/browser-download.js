@@ -363,15 +363,21 @@ const browserMedia = (() => {
       let result;
       // Release races a new click when a frame closes. Retry only an
       // explicit capacity refusal, never a lost or ambiguous begin reply.
-      for(const delay of action==='begin'?[0,350,1000,2000]:[0]){
+      const replay=action==='chunk' && choice.retryChunkAck===true;
+      for(const delay of action==='begin'?[0,350,1000,2000]:replay?[0,300,900,2000]:[0]){
         if(delay){
           await new Promise(resolve=>setTimeout(resolve,delay));
           if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
         }
         try {result=await browser.runtime.sendMessage({action:'browser-hls-'+action,jobId,...fields});}
-        catch {fail('Safari uzantısıyla iletişim kesildi.','content-message');}
+        catch {
+          if(!replay)fail('Safari uzantısıyla iletişim kesildi.','content-message');
+          result=null;
+        }
+        if(replay && result==null)continue;
         if(result?.ok || result?.reason!=='busy')break;
       }
+      if(replay && result==null)fail('Safari, '+(fields.index+1)+'. veri bloğunu dört denemede onaylamadı.','no-ack');
       if(!result?.ok)fail(result?.error || 'Kelebek aktarımı onaylamadı.',result?.reason || 'no-ack');
       if(typeof result.jobId!=='string' || result.jobId.toLowerCase()!==jobId.toLowerCase())
         fail('Kelebek farklı bir işlem kimliği döndürdü.','invalid-response');

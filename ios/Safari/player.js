@@ -65,6 +65,7 @@ state.control=function(op,index){
     state.message="Listeler denetleniyor…";
     const stop=()=>controller.abort();
     player.addEventListener("encrypted",stop,{once:true});
+    choice.retryChunkAck=true;
     choice.makeTransmuxer=makeTransmuxer;
     choice.paused=()=>paused;
     browserMedia.transfer(crypto.randomUUID(),choice,controller.signal,(done,total,bytes)=>{

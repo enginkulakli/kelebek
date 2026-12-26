@@ -45,12 +45,17 @@ struct SafariVOD:Codable {
     let tracks:Int
     let height:Int
     let duration:Double
+    private static let writer=NSLock()
+    var lastTrack:Int?
+    var lastLength:Int?
     var index=0
     var sizes:[UInt64]=[0,0]
     static func directory(_ id:UUID,ready:Bool)throws ->URL {
         try Inbox.folder().appendingPathComponent(id.uuidString+(ready ? ".ready":".partial"),isDirectory:true)
     }
     static func handle(_ message:[String:Any])throws -> [String:Any] {
+        writer.lock()
+        defer {writer.unlock()}
         let bad=Problem("Safari video aktarımı eksik veya sırası hatalı.")
         guard let raw=message["jobId"] as? String,let id=UUID(uuidString:raw),
               let origin=try? checked(message["origin"] as? String ?? ""),origin.scheme=="https",
@@ -76,9 +81,9 @@ struct SafariVOD:Codable {
             return ok
         }
         var state=try JSONDecoder().decode(Self.self,from:Data(contentsOf:metadata))
-        guard state.origin==origin,let index=message["index"] as? Int,index==state.index else{throw bad}
+        guard state.origin==origin,let index=message["index"] as? Int,index>=0 else{throw bad}
         if action=="browser-hls-commit" {
-            guard state.sizes.prefix(state.tracks).allSatisfy({$0>0}) else{throw bad}
+            guard index==state.index,state.sizes.prefix(state.tracks).allSatisfy({$0>0}) else{throw bad}
             try fm.moveItem(at:dir,to:ready)
             return ok
         }
@@ -87,6 +92,18 @@ struct SafariVOD:Codable {
               let base64=message["data"] as? String,base64.count<=87400,
               let bytes=Data(base64Encoded:base64),(1...65536).contains(bytes.count) else{throw bad}
         let part=dir.appendingPathComponent(String(track))
+        // Only acknowledge a replay of the exact last durable block.
+        if index==state.index-1 {
+            guard state.lastTrack==track,state.lastLength==bytes.count,
+                  state.sizes[track]>=UInt64(bytes.count) else{throw bad}
+            let previous=try FileHandle(forReadingFrom:part)
+            defer {try? previous.close()}
+            guard try previous.seekToEnd()==state.sizes[track] else{throw bad}
+            try previous.seek(toOffset:state.sizes[track]-UInt64(bytes.count))
+            guard try previous.read(upToCount:bytes.count)==bytes else{throw bad}
+            return ok
+        }
+        guard index==state.index else{throw bad}
         if state.sizes[track]==0 {
             guard fm.createFile(atPath:part.path,contents:nil) else{throw bad}
         }
@@ -95,6 +112,8 @@ struct SafariVOD:Codable {
         guard try file.seekToEnd()==state.sizes[track] else{throw bad}
         try file.write(contentsOf:bytes)
         state.sizes[track]+=UInt64(bytes.count)
+        state.lastTrack=track
+        state.lastLength=bytes.count
         state.index+=1
         try JSONEncoder().encode(state).write(to:metadata,options:.atomic)
         return ok
