@@ -208,7 +208,7 @@ async function showStream(tabId,frameId,f,status,list){
   };
   async function control(op,index){
     const update=await invoke((op,i)=>globalThis.__kelebekVOD.control(op,i),op,index??-1);
-    status.textContent=update.message+(update.active?" · Safari sekmesini açık tutun.":"");
+    status.textContent=update.message+(update.active && !update.handoff?" · Safari sekmesini açık tutun.":"");
     list.replaceChildren();
     if(update.active){
       add(update.paused?"Devam et":"Duraklat",()=>control(update.paused?"resume":"pause"));
@@ -223,8 +223,12 @@ async function showStream(tabId,frameId,f,status,list){
   if(result.active){await control("status");return true}
   if(!result.choices?.length && !result.message)return false;
   status.textContent=result.message||"İndirme izniniz olan kaliteyi seçin. İndirmeyi başlatmak için ardından Kelebek’i açın.";
-  for(const item of result.choices||[])add(item.label+" · Kelebek",()=>control("handoff",item.index));
-  for(const item of result.choices||[])add(item.label+" · Safari (sekme açık)",()=>control("start",item.index));
+  const labels=new Set();
+  for(const item of result.choices||[]){
+    if(labels.has(item.label))continue;
+    labels.add(item.label);
+    add(item.label+" · İndir",()=>control("handoff",item.index));
+  }
   add("Yeniden tara",()=>refresh());
   return true;
 }
@@ -261,13 +265,28 @@ async function earlyControl(player){
     render("Kullanılamıyor","Safari açılışta taramayı desteklemiyor. Oynatırken yeniden tarayın.");
     return;
   }
+  const pref="off:"+host;
+  async function register(ids){
+    const base={id,matches,allFrames:true,runAt:"document_start",js:["observe.js"],persistAcrossSessions:true};
+    try{
+      await api.registerContentScripts([base,{...base,id:ids[1],world:"MAIN",js:["headers.js"]}]);
+    }catch{
+      await api.registerContentScripts([base]);
+      return "Temel tarama etkin. Sayfayı yenileyin.";
+    }
+    return "İlk kullanım için sayfayı bir kez yenileyin.";
+  }
   async function sync(note=""){
     try {
       const ids=[id,"kelebek-headers-"+host];
       const scripts=await api.getRegisteredContentScripts({ids});
       const registered=scripts.some(script=>script.id===id);
-      const allowed=registered && (!browser.permissions?.contains || await browser.permissions.contains({origins:matches}));
-      render(allowed?"Açık":"Kapalı",host+" · "+(note || (allowed?"Bu oturumda kapatmak için dokunun.":"Açmak için dokunun.")),async()=>{
+      const permitted=browser.permissions?.contains ? await browser.permissions.contains({origins:matches}):registered;
+      const allowed=registered && permitted;
+      if(!registered && permitted && !note && !globalThis.localStorage?.getItem(pref)){
+        try{return sync(await register(ids))}catch{note="Otomatik tarama açılamadı."}
+      }
+      render(allowed?"Açık":"Kapalı",host+" · "+(note || (allowed?"Kapatmak için dokunun.":"Açmak için dokunun.")),async()=>{
         button.disabled=true;
         try {
           if(allowed){
@@ -276,16 +295,10 @@ async function earlyControl(player){
             if(browser.permissions?.request && !await browser.permissions.request({origins:matches})){
               return sync("Site izni verilmedi.");
             }
-            if(!registered){
-              const base={id,matches,allFrames:true,runAt:"document_start",js:["observe.js"],persistAcrossSessions:false};
-              try{
-                await api.registerContentScripts([base,{...base,id:ids[1],world:"MAIN",js:["headers.js"]}]);
-              }catch{
-                await api.registerContentScripts([base]);
-                return sync("Yalnızca temel tarama kullanılabilir. Sayfayı yenileyin.");
-              }
-            }
+            globalThis.localStorage?.removeItem(pref);
+            if(!registered)return sync(await register(ids));
           }
+          if(allowed)globalThis.localStorage?.setItem(pref,"1");
           await sync("Değişikliğin uygulanması için sayfayı yenileyin.");
         }catch{await sync("Ayar değiştirilemedi. Safari site iznini kontrol edin.")}
       });

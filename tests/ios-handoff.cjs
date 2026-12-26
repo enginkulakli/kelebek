@@ -19,6 +19,22 @@ vm.runInContext(fs.readFileSync('build/ios-player.js','utf8'),ctx);
   assert.equal(JSON.parse(Buffer.from(messages[1].data,'base64'))[0].urls.length,3);
   if(process.argv[2])fs.writeFileSync(process.argv[2],JSON.stringify(messages));
   console.log('IOS_HANDOFF_PLAN_OK');
+  messages.length=0;
+  const cdn=manifest.replace('0.ts','#EXT-X-BYTERANGE:1024@128\nhttps://cdn.example/track.ts');
+  ctx.fetch=async (url,opts)=>{
+    if(url.endsWith('.m3u8'))return new Response(cdn);
+    assert.equal(opts.credentials,'omit');
+    assert.equal(opts.headers.Range,'bytes=128-1151');
+    return {status:206,type:'cors',headers:new Headers({'Content-Range':'bytes 128-1151/2048'})};
+  };
+  await api.scan(['https://player.example/cdn.m3u8']);
+  api.control('handoff',0);
+  while(api.active)await new Promise(r=>setTimeout(r,5));
+  assert.equal(messages[0]?.plan,true,api.message);
+  const track=JSON.parse(Buffer.from(messages[1].data,'base64'))[0];
+  assert.deepEqual(track.ranges[0],{start:128,end:1151});
+  assert.equal(track.urls[0],'https://cdn.example/track.ts');
+  console.log('IOS_CORS_RANGE_PLAN_OK');
   const size=process.env.LONG_TEST?16*1024*1024:1024;
   ctx.fetch=async url=>{
     if(url.endsWith('.m3u8'))return new Response(manifest.replace('#EXT-X-ENDLIST','#EXTINF:1,\n3.ts\n#EXTINF:1,\n4.ts\n#EXTINF:1,\n5.ts\n#EXT-X-ENDLIST').replaceAll('EXTINF:4','EXTINF:3').replace(/\.ts/g,'.m4s').replace('#EXTM3U','#EXTM3U\n#EXT-X-MAP:URI="init.mp4"'));

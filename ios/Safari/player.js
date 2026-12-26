@@ -66,9 +66,12 @@ state.control=function(op,index){
     const stop=()=>controller.abort();
     player.addEventListener("encrypted",stop,{once:true});
     choice.handoff=op==="handoff";
+    state.handoff=choice.handoff;
+    choice.onBrowserOnly=()=>{state.handoff=false;state.message="Bu kaynak Safari gerektiriyor. Sekmeyi açık tutun."};
     choice.readSegment=readSegment;
     choice.retryChunkAck=true;
-    let at=Date.now(),previous=0,speed="";
+    const started=Date.now();
+    let at=started,previous=0,speed="",finished=0,completedBytes=0;
     choice.makeTransmuxer=makeTransmuxer;
     choice.paused=()=>paused;
     browserMedia.transfer(crypto.randomUUID(),choice,controller.signal,(done,total,bytes)=>{
@@ -79,12 +82,17 @@ state.control=function(op,index){
         at=now;previous=bytes;
       }
       const percent=done===total?"100":done/total<0.001 && bytes?"<0,1":(Math.floor(1000*done/total)/10).toLocaleString("tr-TR");
-      state.message=percent+"% · "+(bytes/1048576).toFixed(1)+" MB aktarıldı"+speed;
+      if(done>finished){finished=done;completedBytes=bytes}
+      const estimate=done>=2 && done<total?completedBytes*total/done:0;
+      const rate=bytes/Math.max(1,(Date.now()-started)/1000);
+      const seconds=rate>0?Math.ceil((estimate-bytes)/rate):0;
+      const extra=estimate>bytes?" / ≈"+(estimate/1048576).toFixed(1)+" MB · Kalan ≈"+Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0"):"";
+      state.message=percent+"% · "+(bytes/1048576).toFixed(1)+" MB"+extra+speed;
     }).then(()=>{state.message=choice.handoff?"İndirme listesi kaydedildi. Sekmeyi kapatabilirsiniz. İndirmeyi başlatmak için Kelebek’i açın.":"Aktarıldı. Dosyayı doğrulamak için Kelebek’i açın.";})
       .catch(error=>{state.message=controller.signal.aborted?"İptal edildi.":error.message;})
       .finally(()=>{state.active=false;player.removeEventListener("encrypted",stop);});
   }
-  return {message:state.message,active:state.active,paused};
+  return {message:state.message,active:state.active,handoff:state.handoff,paused};
 };
 globalThis.__kelebekVOD=state;
 

@@ -143,6 +143,8 @@ setImmediate(async()=>{
   frames=[{frameId:0,result:page},{frameId:1,result:blob}];
   await ctx.main();
   assert.match(toggle.textContent,/Kullanılamıyor/);
+  const prefs=new Map();
+  ctx.localStorage={getItem:k=>prefs.get(k),setItem:(k,v)=>prefs.set(k,v),removeItem:k=>prefs.delete(k)};
   let scripts=[],allowed=false;
   Object.assign(ctx.browser.scripting,{
     getRegisteredContentScripts:async()=>scripts,
@@ -156,7 +158,8 @@ setImmediate(async()=>{
   await toggle.onclick();
   assert.match(hint.textContent,/verilmedi/);
   allowed=true;
-  await toggle.onclick();
+  await ctx.main();
+  assert.equal(scripts[0].persistAcrossSessions,true);
   assert.equal(scripts[1].world,'MAIN');
   assert.equal(scripts[1].js[0],'headers.js');
   assert.equal(scripts[0].runAt,'document_start');
@@ -165,7 +168,11 @@ setImmediate(async()=>{
   assert.match(toggle.textContent,/Açık/);
   await toggle.onclick();
   assert.match(toggle.textContent,/Kapalı/);
+  await ctx.main();
   assert.equal(scripts.length,0);
+  await toggle.onclick();
+  assert.equal(scripts.length,2);
+  console.log('IOS_DEFAULT_ON_AND_OPTOUT_OK');
   console.log('IOS_EARLY_SCAN_TOGGLE_OK');
   console.log('IOS_LAZY_PLAYER_AND_AD_FILTER_OK');
   console.log('IOS_FRAME_PERMISSION_RESCAN_OK');

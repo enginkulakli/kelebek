@@ -386,13 +386,35 @@ const browserMedia = (() => {
     if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
     try {
       if(choice.handoff){
-        const plan=tracks.map(t=>({ts:t.extension==='ts',urls:t.parts.map(part=>{
-          if(part.range || !sameHost(part.url))fail('Bu kaynak için Safari seçeneğini kullanın.','unsupported');
-          return part.url;
-        })}));
-        function sameHost(value){return new URL(value).origin===origin}
+        const plan=tracks.map(t=>({ts:t.extension==='ts',urls:t.parts.map(p=>p.url),
+          ranges:t.parts.map(p=>p.range?{start:p.range.start,end:p.range.end}:null)}));
         const bytes=new TextEncoder().encode(JSON.stringify(plan));
-        if(bytes.length>8*1024*1024)fail('Liste çok büyük. Safari seçeneğini kullanın.','unsupported');
+        const hosts=new Map();
+        for(const t of tracks)for(const p of t.parts){
+          const u=new URL(p.url);
+          if(u.origin!==origin && !hosts.has(u.origin))hosts.set(u.origin,p);
+        }
+        // Check a real GET per CDN with browser CORS enforcement. Native checks
+        // every response again. No cookies, authorization or redirects.
+        let supported=hosts.size<=8 && bytes.length<=8*1024*1024;
+        for(const [host,part] of hosts){
+          if(!supported)break;
+          const u=new URL(host);
+          if(u.port || !/\.[a-z]{2,}$/i.test(u.hostname) || /\.(local|internal|localhost)$/i.test(u.hostname)){
+            supported=false;break;
+          }
+          try{
+            const probe=await request(part.url,signal,part.range);
+            await probe.body?.cancel();
+          }catch(e){
+            if(signal.aborted || e.http===401 || e.http===403)throw e;
+            supported=false;
+          }
+        }
+        if(!supported){
+          choice.handoff=false;
+          choice.onBrowserOnly?.();
+        }else{
         await relay('begin',{plan:true,tracks:['mp4'],duration:tracks[0].duration,height:choice.height||0});
         for(let n=0;n<bytes.length;n+=49152){
           await checkpoint();
@@ -401,6 +423,7 @@ const browserMedia = (() => {
         }
         await checkpoint();
         return await relay('commit',{index});
+        }
       }
       await relay('begin',{tracks:tracks.map(t=>t.extension==='ts' && choice.makeTransmuxer?'mp4':t.extension),duration:tracks[0].duration,height:choice.height||0,
         directMP4:choice.directMP4===true,

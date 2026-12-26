@@ -157,13 +157,13 @@ private struct Home:View {
             HStack {
                 Text(row.phase.rawValue)
                 Spacer()
-                if let f=row.sample.fraction {Text("%\(Int(f*100))").monospacedDigit()}
+                if row.partIndex==nil,let f=row.sample.fraction {Text("%\(Int(f*100))").monospacedDigit()}
             }.font(.subheadline)
             if let n=row.partIndex,let count=row.partCount {
                 ProgressView(value:Double(n)/Double(count))
                 Text(String(format:"%%%.1f",100*Double(n)/Double(count))).font(.caption)
             }else if let f=row.sample.fraction {ProgressView(value:f)}else if row.phase == .active {ProgressView()}
-            Text(row.phase == .active ? row.sample.detail:TransferSample.amount(Double(row.sample.bytes))+" · "+row.quality)
+            Text(row.phase == .active ? (row.partIndex != nil ? row.sample.detail.replacingOccurrences(of:" / ",with:" / ≈").replacingOccurrences(of:"Kalan ",with:"Kalan ≈"):row.sample.detail):TransferSample.amount(Double(row.sample.bytes))+" · "+row.quality)
                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             if !row.note.isEmpty {Text(row.note).font(.caption)}
             HStack {

@@ -202,10 +202,16 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             }
             plans[id]=plan
             var request=URLRequest(url:plan.url(n))
+            if let r=plan.span(n){request.setValue("bytes=\(r.start)-\(r.end)",forHTTPHeaderField:"Range")}
+            if plan.url(n).host != row.source.host || plan.url(n).port != row.source.port {
+                request.setValue(row.source.absoluteString,forHTTPHeaderField:"Origin")
+            }
             request.httpShouldHandleCookies=false
             request.cachePolicy = .reloadIgnoringLocalCacheData
             task=session.downloadTask(with:request)
-            jobs[i].sample=TransferSample(bytes:row.savedBytes ?? 0,total:nil,speed:0)
+            let saved=row.savedBytes ?? 0
+            let estimate=n>=2 ? saved*Int64(plan.count)/Int64(n):nil
+            jobs[i].sample=TransferSample(bytes:saved,total:estimate,speed:delay>0 ? 0:row.sample.speed)
         } else if let data=try? Data(contentsOf:row.resumeFile), !data.isEmpty {
             task=session.downloadTask(withResumeData:data)
         } else {
@@ -216,7 +222,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         task.taskDescription=id.uuidString
         if delay>0 {task.earliestBeginDate=Date().addingTimeInterval(Double(delay))}
         jobs[i].phase=delay==0 ? .active:.retry
-        jobs[i].note=delay==0 ? "":"Ağ hatası · Yeniden deneme \(row.attempts)/\(Recovery.delays.count)"
+        jobs[i].note=delay==0 ? (row.partIndex==nil ? "":"Kelebek devraldı · Safari kapatılabilir"):"Ağ hatası · Yeniden deneme \(row.attempts)/\(Recovery.delays.count)"
         tasks[id]=task
         if row.partIndex==nil || meters[id]==nil {meters[id]=RateMeter()}
         _=meters[id]?.update(jobs[i].sample.bytes,total:jobs[i].sample.total)
@@ -315,7 +321,9 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         jobs[i].phase = .active
         if let n=jobs[i].partIndex,let count=jobs[i].partCount {
             jobs[i].note="Parça \(n+1)/\(count) · Safari kapatılabilir"
-            jobs[i].sample=meters[id,default:RateMeter()].update((jobs[i].savedBytes ?? 0)+bytes,total:nil)
+            let saved=jobs[i].savedBytes ?? 0
+            let estimate:Int64?=n>=2 ? saved*Int64(count)/Int64(n):nil
+            jobs[i].sample=meters[id,default:RateMeter()].update(saved+bytes,total:estimate)
             return
         }
         jobs[i].note=jobs[i].audioURL==nil ? "" : (jobs[i].fetchingAudio==true ? "Ses · 2/2":"Görüntü · 1/2")
@@ -361,11 +369,13 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             let size=Int64(try location.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0)
             let headers=http.allHeaderFields.reduce(into:[String:String]()){$0[String(describing:$1.key).lowercased()]=String(describing:$1.value)}
             let start=http.statusCode==206 ? Int64(headers["content-range"]?.split(separator:" ").last?.split(separator:"-").first ?? "") ?? -1:0
-            guard Recovery.complete(status:http.statusCode,headers:headers,size:size,start:start),
-                  !(http.mimeType ?? "").hasPrefix("text/") else{throw Problem("Dosya eksik veya sunucu video göndermedi.")}
+            guard !(http.mimeType ?? "").hasPrefix("text/") else{throw Problem("Sunucu video göndermedi.")}
             if let n=row.partIndex,let count=row.partCount {
-                guard http.statusCode==200,size<=24*1024*1024,http.url==task.originalRequest?.url else{
-                    throw Problem("Parça doğrulanamadı. Safari seçeneğini deneyin.")
+                let plan=try plans[row.id] ?? HLSPlan.read(row.folder,origin:row.source)
+                guard plan.accepts(http,index:n,source:row.source,size:size),
+                      http.url==task.originalRequest?.url,
+                      (headers["content-length"].flatMap(Int64.init) ?? size)==size else{
+                    throw Problem("Parça boyutu veya sunucunun erişim izni doğrulanamadı.")
                 }
                 let dest=row.folder.appendingPathComponent("part-\(n)")
                 if fm.fileExists(atPath:dest.path){try fm.removeItem(at:dest)}
@@ -375,6 +385,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
                 if n+1<count { self.start(row.id);return }
                 jobs[i].phase = .checking;meters[row.id]=nil;save();validate(row.id);return
             }
+            guard Recovery.complete(status:http.statusCode,headers:headers,size:size,start:start) else{throw Problem("Dosya eksik.")}
             let target=row.audioURL==nil ? row.file : (row.fetchingAudio==true ? row.audioPart:row.videoPart)
             if fm.fileExists(atPath:target.path) {try fm.removeItem(at:target)}
             try fm.moveItem(at:location,to:target)
