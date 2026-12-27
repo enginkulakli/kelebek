@@ -10,7 +10,11 @@ class Handler(BaseHTTPRequestHandler):
         case,number=self.path.strip('/').split('/')
         n=int(number)
         time.sleep(.12 if n%3==0 else .06)
-        if case=='reject' and n==1 and not self.server.rejected:
+        if case=='temporary' and n==1 and not self.server.temporary:
+            self.server.temporary=True
+            self.send_error(503)
+            return
+        if case=='reject'  and n==1 and not self.server.rejected:
             self.server.rejected=True
             self.send_error(429)
             return
@@ -42,7 +46,14 @@ final class Transfers:NSObject,URLSessionDownloadDelegate,@unchecked Sendable {
     var stopping=Set<UUID>()
     lazy var session=URLSession(configuration:.ephemeral,delegate:self,delegateQueue:.main)
     func index(_ id:UUID)->Int?{0}
-    @discardableResult func save()->Bool{true}
+    @discardableResult func save()->Bool{
+        if let row=jobs.first,let first=row.partIndex,first>4 && first<12 {
+            if mode=="temporary" {precondition(!serial.contains(row.id))}
+            if mode=="reject" {precondition(serial.contains(row.id))}
+            precondition(row.sample.speed>0)
+        }
+        return true
+    }
     func finishTime(_ id:UUID,_ success:Bool){}
     func failure(_ i:Int,_ message:String,transient:Bool){fatalError(message)}
     var started=Date()
@@ -73,7 +84,7 @@ final class Transfers:NSObject,URLSessionDownloadDelegate,@unchecked Sendable {
         }
         print(mode,Date().timeIntervalSince(started))
         if mode=="reject"{exit(0)}
-        run(mode=="serial" ? "parallel":"reject")
+        run(mode=="serial" ? "parallel":mode=="parallel" ? "temporary":"reject")
     }
 '''+section('    private func jobID(', '        if UIApplication.shared.applicationState == .background {scheduleRefresh()}')+'''
     }
@@ -87,11 +98,12 @@ engine.run("serial")
 dispatchMain()
 '''
 with tempfile.TemporaryDirectory() as path,ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
+    server.temporary=False
     server.rejected=False
     Thread(target=server.serve_forever,daemon=True).start()
     file=Path(path)/'main.swift'
     file.write_text(swift)
     subprocess.run(['xcrun','swiftc','-module-cache-path','build/expiration-cache','shared/TransferCore.swift',str(file),'-o',path+'/test'],check=True)
     subprocess.run([path+'/test',path,str(server.server_port)],check=True,timeout=25)
-    assert server.rejected
+    assert server.rejected and server.temporary
     server.shutdown()

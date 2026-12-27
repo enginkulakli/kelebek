@@ -71,6 +71,8 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     private var tasks=[UUID:URLSessionDownloadTask]()
     private var ahead=[UUID:[Int:URLSessionDownloadTask]]()
     private var serial=Set<UUID>()
+    private var retryParallelAt=[UUID:Int]()
+    private var retriedParallel=Set<UUID>()
     private var checking=Set<UUID>()
     private var verificationTasks=[UUID:Task<Void,Never>]()
     private var timeGrants=[UUID:UIBackgroundTaskIdentifier]()
@@ -343,8 +345,26 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     private func stopAhead(_ id:UUID){
         ahead.removeValue(forKey:id)?.values.forEach{$0.cancel()}
     }
+    private func slowDown(_ row:Download,temporary:Bool){
+        let id=row.id
+        serial.insert(id)
+        retryParallelAt[id]=nil
+        if temporary,let first=row.partIndex,retriedParallel.insert(id).inserted {
+            retryParallelAt[id]=first+3
+        }
+        stopAhead(id)
+    }
+    private func clearLimits(_ id:UUID){
+        serial.remove(id)
+        retryParallelAt[id]=nil
+        retriedParallel.remove(id)
+    }
     private func prefetch(_ row:Download){
         let id=row.id
+        if let threshold=retryParallelAt[id],let first=row.partIndex,first>=threshold {
+            serial.remove(id)
+            retryParallelAt[id]=nil
+        }
         guard ready,!serial.contains(id),let first=row.partIndex,
               let plan=plans[id] ?? (try? HLSPlan.read(row.folder,origin:row.source)),
               first>=0,first<plan.count else{return}
@@ -394,7 +414,8 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         jobs[i].note=delay==0 ? (row.partIndex==nil ? "":"Kelebek devraldı · Safari kapatılabilir"):"Ağ hatası · Yeniden deneme \(row.attempts)/\(Recovery.delays.count)"
         tasks[id]=task
         if row.partIndex==nil || meters[id]==nil {meters[id]=RateMeter()}
-        _=meters[id]?.update(jobs[i].sample.bytes,total:jobs[i].sample.total)
+        let measured=meters[id,default:RateMeter()].update(jobs[i].sample.bytes,total:jobs[i].sample.total)
+        if row.partIndex != nil && delay==0 {jobs[i].sample=measured}
         guard save() else{stopAhead(id);task.cancel();tasks[id]=nil;jobs[i].phase = .failed;finishTime(id,false);return}
         if task.state == .suspended {task.resume()}
         if delay==0 {prefetch(row)}
@@ -427,6 +448,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     func resume(_ id:UUID) {
         guard let i=index(id),[.paused,.failed].contains(jobs[i].phase),!stopping.contains(id) else{return}
         if let n=jobs[i].partIndex {
+            clearLimits(id)
             jobs[i].attempts=0
             if n==jobs[i].partCount {jobs[i].phase = .checking;validate(id)}else{start(id)}
             return
@@ -461,7 +483,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         jobs[i].phase = .cancelled;jobs[i].note=""
         jobs[i].cleanParts()
         plans[id]=nil;try? fm.removeItem(at:jobs[i].folder)
-        stopAhead(id);serial.remove(id)
+        stopAhead(id);clearLimits(id)
         tasks.removeValue(forKey:id)?.cancel()
         meters[id]=nil
         try? fm.removeItem(at:jobs[i].resumeFile)
@@ -473,7 +495,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         do {
             if fm.fileExists(atPath:row.file.path){try fm.removeItem(at:row.file)}
             try? fm.removeItem(at:row.resumeFile)
-            plans[id]=nil;try? fm.removeItem(at:row.folder)
+            clearLimits(id);plans[id]=nil;try? fm.removeItem(at:row.folder)
             jobs.remove(at:i);save()
         }catch{warning="Dosya silinemedi."}
     }
@@ -530,7 +552,10 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         guard let e=error as NSError?,let i=current(task) else{return}
         let id=jobs[i].id
         if let n=partNumber(task),n != jobs[i].partIndex {
-            serial.insert(id);stopAhead(id);return
+            slowDown(jobs[i],temporary:e.domain==NSURLErrorDomain &&
+                [NSURLErrorTimedOut,NSURLErrorNetworkConnectionLost,NSURLErrorNotConnectedToInternet,
+                 NSURLErrorCannotConnectToHost,NSURLErrorDNSLookupFailed].contains(e.code))
+            return
         }
         record(e.userInfo[NSURLSessionDownloadTaskResumeData] as? Data,id)
         let temporary=e.domain==NSURLErrorDomain && [NSURLErrorTimedOut,NSURLErrorNetworkConnectionLost,
@@ -550,9 +575,15 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
                 var buffered=row.bufferedParts ?? [:]
                 buffered[n]=size
                 jobs[i].bufferedParts=buffered
+                let bytes=received(jobs[i])
+                jobs[i].sample=meters[row.id,default:RateMeter()].update(bytes,total:row.sample.total)
                 prefetch(jobs[i])
                 save()
-            } catch {serial.insert(row.id);stopAhead(row.id)}
+            } catch {
+                let http=task.response as? HTTPURLResponse
+                let transient=[408,500,502,503,504].contains(http?.statusCode ?? 0)
+                slowDown(row,temporary:transient && http?.value(forHTTPHeaderField:"Retry-After")==nil)
+            }
             return
         }
         guard let http=task.response as? HTTPURLResponse else{
@@ -560,7 +591,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         }
         tasks[row.id]=nil;if row.partIndex==nil {meters[row.id]=nil}
         guard [200,206].contains(http.statusCode) else {
-            if row.partIndex != nil && http.statusCode==429 {serial.insert(row.id)}
+            if row.partIndex != nil && http.statusCode==429 {slowDown(row,temporary:false)}
             if http.statusCode==403,SocialLink.site(row.source) == .youtube {
                 failure(i,"YouTube erişimi reddetti (HTTP 403). Devam et ile bağlantıyı yenileyebilirsiniz.",transient:false)
                 return
@@ -587,7 +618,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
                 jobs[i].savedBytes=saved
                 jobs[i].partIndex=next;jobs[i].attempts=0
                 if next<count {self.start(row.id);return}
-                serial.remove(row.id);stopAhead(row.id)
+                clearLimits(row.id);stopAhead(row.id)
                 jobs[i].sample=TransferSample(bytes:saved,total:saved,speed:0)
                 jobs[i].phase = .checking;meters[row.id]=nil;save();validate(row.id);return
             }
@@ -677,7 +708,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
                 failure(i,"Video eksik, korumalı veya oynatılamıyor.",transient:false);return
             }
             row.cleanParts()
-            plans[id]=nil;try? fm.removeItem(at:row.folder)
+            clearLimits(id);plans[id]=nil;try? fm.removeItem(at:row.folder)
             if let size=try? row.file.resourceValues(forKeys:[.fileSizeKey]).fileSize {
                 jobs[i].sample=TransferSample(bytes:Int64(size),total:Int64(size),speed:0)
             }
