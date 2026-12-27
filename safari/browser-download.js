@@ -400,24 +400,46 @@ const browserMedia = (() => {
         }
         // Check a real GET per CDN with browser CORS enforcement. Native checks
         // every response again. No cookies, authorization or redirects.
-        let supported=hosts.size<=8 && bytes.length<=8*1024*1024;
-        for(const [host,part] of hosts){
-          if(!supported)break;
-          const u=new URL(host);
-          if(u.port || !/\.[a-z]{2,}$/i.test(u.hostname) || /\.(local|internal|localhost)$/i.test(u.hostname)){
-            supported=false;break;
-          }
-          try{
-            const probe=await request(part.url,signal,part.range);
-            await probe.body?.cancel();
-          }catch(e){
-            if(signal.aborted || e.http===401 || e.http===403)throw e;
-            supported=false;
+        // Limit concurrent probes, independently of the number of CDN hosts.
+        // Reject oversized plans before starting any extra network requests.
+        let reason=bytes.length>8*1024*1024?'Aktarım listesi 8 MB sınırını aşıyor.':
+          hosts.size>64?'Yayın 64’ten fazla medya sunucusu kullanıyor.':'';
+        const queue=hosts.entries();
+        async function probeNext(){
+          while(!reason){
+            const next=queue.next();
+            if(next.done)return;
+            const [host,part]=next.value;
+            const u=new URL(host);
+            if(u.port || !/\.[a-z]{2,}$/i.test(u.hostname) || /\.(local|internal|localhost)$/i.test(u.hostname)){
+              reason='Medya sunucusunun adresi uygulamaya aktarılamıyor.';
+              return;
+            }
+            for(let attempt=0;attempt<2;attempt++){
+              try{
+                const probe=await request(part.url,signal,part.range,attempt===1);
+                // The headers already established CORS and the requested range.
+                // A WebKit error while discarding the body cannot undo that check.
+                try{await probe.body?.cancel()}catch{}
+                break;
+              }catch(e){
+                if(signal.aborted || e.http===401 || e.http===403){reason='Erişim reddedildi.';throw e;}
+                if(!attempt && (e.reason==='cors-or-network' || e.http===404)){
+                  await new Promise(resolve=>setTimeout(resolve,350));
+                  continue;
+                }
+                reason=e.http?'Sunucu kontrolü HTTP '+e.http+' döndürdü.':
+                  e.reason==='range'?'Sunucu parça aralığını doğrulamadı.':'Sunucu erişimi doğrulanamadı.';
+                return;
+              }
+            }
           }
         }
-        if(!supported){
+        await Promise.all(Array.from({length:Math.min(3,hosts.size)},probeNext));
+        if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
+        if(reason){
           choice.handoff=false;
-          choice.onBrowserOnly?.();
+          choice.onBrowserOnly?.(reason);
         }else{
         await relay('begin',{plan:true,tracks:['mp4'],duration:tracks[0].duration,height:choice.height||0});
         for(let n=0;n<bytes.length;n+=49152){

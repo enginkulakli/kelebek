@@ -82,7 +82,8 @@ state.control=function(op,index){
     choice.iosNative=true;
     choice.handoff=op==="handoff";
     state.handoff=choice.handoff;
-    choice.onBrowserOnly=()=>{state.handoff=false;state.message="Bu kaynak Safari gerektiriyor. Sekmeyi açık tutun."};
+    let fallback="";
+    choice.onBrowserOnly=reason=>{state.handoff=false;fallback=reason+" Safari ile devam ediliyor. ";state.message=fallback};
     choice.readSegment=readSegment;
     choice.retryChunkAck=true;
     const started=Date.now();
@@ -102,7 +103,7 @@ state.control=function(op,index){
       const rate=bytes/Math.max(1,(Date.now()-started)/1000);
       const seconds=rate>0?Math.ceil((estimate-bytes)/rate):0;
       const extra=estimate>bytes?" / ≈"+(estimate/1048576).toFixed(1)+" MB · Kalan ≈"+Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0"):"";
-      state.message=percent+"% · "+(bytes/1048576).toFixed(1)+" MB"+extra+speed;
+      state.message=fallback+percent+"% · "+(bytes/1048576).toFixed(1)+" MB"+extra+speed;
     }).then(()=>{state.message=choice.handoff?"İndirme listesi kaydedildi. Sekmeyi kapatabilirsiniz. İndirmeyi başlatmak için Kelebek’i açın.":"Aktarıldı. Dosyayı doğrulamak için Kelebek’i açın.";})
       .catch(error=>{state.message=controller.signal.aborted?"İptal edildi.":error.message;})
       .finally(()=>{state.active=false;player.removeEventListener("encrypted",stop);});
