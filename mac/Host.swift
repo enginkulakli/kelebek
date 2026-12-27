@@ -80,6 +80,18 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
     switch m["action"] as? String {
     case "probe":
         if !wake,m["checkAccess"] as? Bool==true{
+            let options=mp4Options(u,m["playerOrigin"] as? String)
+            if !options.isEmpty {
+                let args=["-q","-g","-fsS","--max-time","10","--max-filesize","64","--proto","=https",
+                          "--range","0-63","-D","-","-o","/dev/null"]+options+["--",u.absoluteString]
+                if let response=try? run("/usr/bin/curl",args) {
+                    let fields=headers(String(decoding:response,as:UTF8.self))
+                    if fields["content-range"]?.lowercased().hasPrefix("bytes 0-63/")==true,
+                       fields["content-type"]?.lowercased().split(separator:";").first=="video/mp4" {
+                        return ["accessible":true,"usePlayerRoot":true]
+                    }
+                }
+            }
             let result=try? run("/usr/bin/curl",["-q","-fsIL","--max-time","5","--proto","=http,https","--proto-redir","=http,https","--",u.absoluteString])
             let mime=result.map{String(decoding:$0,as:UTF8.self).lowercased().components(separatedBy:"http/").last ?? ""} ?? ""
             if direct(u),mime.contains("content-type: video/mp4"){return ["accessible":true]}
@@ -99,6 +111,11 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
         var job=Job(url:u.absoluteString,format:f,quality:String((m["quality"] as? String ?? f).prefix(150)),title:String((m["title"] as? String ?? u.lastPathComponent).prefix(200)))
         job.autoContainer=true
         job.safariMP4 = !wake && m["safariMP4"] as? Bool==true && f=="best" && u.scheme=="https"
+        if job.safariMP4==true,m["usePlayerRoot"] as? Bool==true {
+            let origin=m["playerOrigin"] as? String
+            guard !mp4Options(u,origin).isEmpty else{throw Problem("Oynatıcı değişti. Yeniden tarayın.")}
+            job.mp4Origin=origin
+        }
         job.expectsAudio=m["expectsAudio"] as? Bool
         if !wake, m["matchedHLS"] as? Bool==true,let height=m["height"] as? Int,(1...16384).contains(height) {
             job.matchedHLS=true;job.expectedHeight=height

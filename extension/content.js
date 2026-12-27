@@ -312,6 +312,7 @@
             const native=new Option('Kelebek · MP4 · Sekmeden bağımsız','best');
             const access=managed && await chrome.runtime.sendMessage({action:'probe',url:src,jobId:op,checkAccess:true}).catch(()=>null);
             if(current!==sequence)return;
+            browserChoices[0].usePlayerRoot=access?.usePlayerRoot===true;
             select.replaceChildren(...(access?.accessible?[native]:[local]));
             note.textContent=access?.accessible?'Kelebek devralınca sekmeyi kapatabilirsiniz.':'Bu MP4 yalnızca Safari’den okunabiliyor. Sekmeyi açık tutun.';
             select.hidden=send.hidden=false;
@@ -530,7 +531,7 @@
       const choice=match?browserChoices?.[Number(match[1])]:null;
       const metadata=choice?{matchedHLS:true,height:choice.height,width:choice.width,
         duration:Number.isFinite(video.duration)?video.duration:undefined}:{};
-      try {const r=await chrome.runtime.sendMessage({action:'enqueue',url:target,safariMP4:!!browserChoices?.[0]?.directMP4,format:match?match[2]:select.value,
+      try {const r=await chrome.runtime.sendMessage({action:'enqueue',url:target,safariMP4:!!browserChoices?.[0]?.directMP4,usePlayerRoot:browserChoices?.[0]?.usePlayerRoot===true,format:match?match[2]:select.value,
         title:title || 'Safari videosu',jobId,traceSession,events:batch(),quality:select.selectedOptions[0]?.text?.replace(/^Kelebek · /,''),
         expectsAudio:!!(video.audioTracks?.length || video.webkitAudioDecodedByteCount>0 || choice?.expectsAudio),...metadata});
         if(sendingPage!==route() || sequence!==sentSequence){

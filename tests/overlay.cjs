@@ -179,7 +179,7 @@ for(const f of ['source','content'])vm.runInContext(fs.readFileSync('extension/'
   ctx.chrome.runtime.sendMessage=async m=>{
     actions.push(m);
     if(m.action==='sources')return [{url:hls?urls[2]:active,method:'network',http:hls?200:206,at:Date.now()/1000}];
-    if(m.action==='probe' && m.checkAccess)return {accessible:true};
+    if(m.action==='probe' && m.checkAccess)return {accessible:true,usePlayerRoot:true};
     if(m.action==='probe' && m.renditions){
       assert.equal(m.renditions[0].audio,urls[0]);
       return {matches:{0:'1080+tur'}};
@@ -194,6 +194,7 @@ for(const f of ['source','content'])vm.runInContext(fs.readFileSync('extension/'
   await button.onclick({isTrusted:true});
   assert.equal(select.value,'best');
   await submit.onclick({isTrusted:true});await idle();
+  assert(actions.some(m=>m.action==='enqueue' && m.safariMP4 && m.usePlayerRoot));
   assert.match(note.textContent,/1.20 MB\/s/);
   assert.match(note.textContent,/Sekmeyi kapatabilirsiniz/);
   player2.handlers.loadstart();

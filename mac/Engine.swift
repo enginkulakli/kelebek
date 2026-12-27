@@ -63,6 +63,7 @@ struct Job: Codable, Identifiable {
     var hlsOrigin:URL?
     var preferOffline:Bool?
     var safariMP4:Bool?
+    var mp4Origin:String?
 }
 func browserTransferFolder(_ id:UUID)->URL {
     support.appendingPathComponent("SafariAktarim",isDirectory:true).appendingPathComponent(id.uuidString,isDirectory:true)
@@ -677,7 +678,14 @@ func eraseFiles(_ job:Job)throws {
     if let out=job.output,fm.fileExists(atPath:out.path){try fm.removeItem(at:out.verifiedURL())}
     if let path=job.folderPath,let dir=try partialDirectory(job,URL(fileURLWithPath:path),create:false){let lease=try TransferLease(dir);try withExtendedLifetime(lease){try cleanWork(dir)}}
 }
-private func headers(_ text:String)->[String:String]{
+// Safari supplies the frame origin, never the page path, query or cookies.
+// Keep the same headers for probe, transfer and resume. Never redirect a referer.
+func mp4Options(_ target:URL,_ origin:String?) -> [String] {
+    guard let origin, target.scheme=="https",let ref=try? checked(origin),
+          ref.scheme=="https",let host=ref.host,!host.isEmpty,origin=="https://"+host else{return []}
+    return ["--referer",origin+"/","--max-redirs","0"]
+}
+func headers(_ text:String)->[String:String]{
     var result=[String:String]()
     for line in text.components(separatedBy:.newlines){
         if line.hasPrefix("HTTP/"){result.removeAll();continue}
@@ -793,7 +801,8 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
         let tmp=work.appendingPathComponent("veri"), headFile=work.appendingPathComponent("yanit")
         let meta=work.appendingPathComponent("dogrulama")
         let prior=(try? String(contentsOf:meta,encoding:.utf8)) ?? validator(headers((try? String(contentsOf:headFile,encoding:.isoLatin1)) ?? ""))
-        let h=try? run("/usr/bin/curl",["-q","-g","-fsIL","--max-time","8","--proto","=http,https","--proto-redir","=http,https","--",u.absoluteString])
+        let options=mp4Options(u,job.safariMP4==true ? job.mp4Origin:nil)
+        let h=try? run("/usr/bin/curl",["-q"]+options+["-g","-fsIL","--max-time","8","--proto","=http,https","--proto-redir","=http,https","--",u.absoluteString])
         let current=headers(String(decoding:h ?? Data(),as:UTF8.self))
         var total=current["content-length"].flatMap(Int64.init)
         // Foundation can cache resourceValues on the same URL while curl is writing.
@@ -804,7 +813,7 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
         let existing=receivedBytes()
         let p=Process(),pipe=Pipe()
         p.executableURL=URL(fileURLWithPath:"/usr/bin/curl")
-        var args=["-fsSL","--proto","=http,https","--proto-redir","=http,https","--connect-timeout","15","--speed-time","30","--speed-limit","1","-D",headFile.path,"-o",tmp.path,"-w","%{content_type}"]
+        var args=["-q","-g"]+options+["-fsSL","--proto","=http,https","--proto-redir","=http,https","--connect-timeout","15","--speed-time","30","--speed-limit","1","-D",headFile.path,"-o",tmp.path,"-w","%{content_type}"]
         if existing>0 {
             guard let prior=prior,validator(current)==nil || validator(current)==prior else{throw Problem("Kaynak önceki veriyi doğrulamadı. Kısmi dosya korundu. Yeniden Başlat seçeneğini kullanın.")}
             try prior.write(to:meta,atomically:true,encoding:.utf8)

@@ -57,8 +57,8 @@ jobs:
       - run: scripts/package-mac.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-0.4.1-25-macOS-arm64
-          path: build/Kelebek-0.4.1-macOS-arm64.pkg
+          name: Kelebek-0.4.2-26-macOS-arm64
+          path: build/Kelebek-0.4.2-macOS-arm64.pkg
           if-no-files-found: error
       - run: swiftc -swift-version 5 -parse-as-library shared/*.swift tests/shared.swift -o build/shared && build/shared
       - run: swiftc -swift-version 5 shared/*.swift mac/Engine.swift tests/main.swift -o build/test-transfer && python3 tests/live-links.py
@@ -92,6 +92,6 @@ jobs:
           test "$(plutil -extract KelebekGitCommit raw build/root/Kelebek.app/Contents/Info.plist)" = "$GITHUB_SHA"
           grep -Fq "$GITHUB_SHA" build/root/Kelebek.app/Contents/PlugIns/KelebekSafari.appex/Contents/Resources/background.js
           test "$(plutil -extract CFBundleVersion raw build/root/Kelebek.app/Contents/Info.plist)" = "$(plutil -extract CFBundleVersion raw build/root/Kelebek.app/Contents/PlugIns/KelebekSafari.appex/Contents/Info.plist)"
-          pkgutil --payload-files build/Kelebek-0.4.1-macOS-arm64.pkg > build/pkg-files.txt
+          pkgutil --payload-files build/Kelebek-0.4.2-macOS-arm64.pkg > build/pkg-files.txt
           grep -F 'PlugIns/KelebekSafari.appex/Contents/MacOS/KelebekSafari' build/pkg-files.txt
           grep -F 'PlugIns/KelebekSafari.appex/Contents/Resources/block-stream.js' build/pkg-files.txt
