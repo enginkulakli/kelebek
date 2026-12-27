@@ -12,6 +12,7 @@ struct Download:Identifiable,Codable {
     let source:URL
     var url:URL
     var audioURL:URL?
+    var playerOrigin:String?
     var fetchingAudio:Bool?
     var vodDuration:Double?
     var partIndex:Int?
@@ -186,7 +187,8 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             warning="Bu indirme zaten listede.";return
         }
         let name=SocialLink.site(source)?.rawValue ?? source.deletingPathExtension().lastPathComponent
-        let job=Download(source:source,url:choice.url,audioURL:choice.audioURL,quality:choice.label,height:choice.height,title:name.isEmpty ? "Video" : String(name.prefix(90)))
+        let origin=source==choice.url ? Inbox.playerOrigin(for:source):nil
+        let job=Download(source:source,url:choice.url,audioURL:choice.audioURL,playerOrigin:origin,quality:choice.label,height:choice.height,title:name.isEmpty ? "Video" : String(name.prefix(90)))
         jobs.insert(job,at:0)
         guard save() else {jobs.removeFirst();return}
         start(job.id)
@@ -216,7 +218,12 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             task=session.downloadTask(withResumeData:data)
         } else {
             let target=row.fetchingAudio==true ? (row.audioURL ?? row.url):row.url
-            task=session.downloadTask(with:Resolver.request(target,source:row.source))
+            var request=Resolver.request(target,source:row.source)
+            if target==row.source,let root=Inbox.playerRoot(row.playerOrigin) {
+                request.setValue(root,forHTTPHeaderField:"Referer")
+                request.httpShouldHandleCookies=false
+            }
+            task=session.downloadTask(with:request)
             jobs[i].sample=TransferSample(bytes:0,total:nil,speed:0)
         }
         task.taskDescription=id.uuidString
