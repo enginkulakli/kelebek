@@ -119,6 +119,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             try fm.createDirectory(at:Self.root,withIntermediateDirectories:true)
             if fm.fileExists(atPath:state.path) {jobs=try JSONDecoder().decode([Download].self,from:Data(contentsOf:state))}
         }catch{writable=false;warning="Geçmiş okunamadı. Kayıtlar korundu.";return}
+        backgroundQueue=UIApplication.shared.applicationState == .background
         let config=URLSessionConfiguration.background(withIdentifier:"tr.kelebek.indir.mobile.downloads.v1")
         config.sessionSendsLaunchEvents=true
         config.isDiscretionary=false
@@ -163,6 +164,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         if refreshing != nil || UIApplication.shared.applicationState == .active {refreshTransfers()}
         importSafari()
         save()
+        finishEvents()
         #if DEBUG && targetEnvironment(simulator)
         if let fixture=ProcessInfo.processInfo.environment["KELEBEK_SIM_TEST"],let url=URL(string:fixture),
            url.host=="127.0.0.1",url.scheme=="http",url.user==nil,url.password==nil {
@@ -309,7 +311,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
                         self.finishTime(id,false)
                         // The processing grant is separate from the background
                         // URLSession. Only an explicit user pause cancels its task.
-                        self.flush()
+                        self.enterBackgroundIfNeeded()
                     }
                 }
                 self.report(id)
@@ -353,6 +355,10 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     private func markExpiration(_ id:UUID){
         guard let i=index(id),tasks[id] != nil else{return}
         jobs[i].processingExpired=true
+    }
+    private func enterBackgroundIfNeeded(){
+        if UIApplication.shared.applicationState == .background {enterBackground()}
+        else {flush()}
     }
     func enterBackground(){
         backgroundQueue=true
@@ -431,7 +437,10 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         guard buffered<96*1024*1024 else{return}
         // Submit a bounded batch before suspension. URLSession schedules the network work.
         let tune=pipeline[id,default:Pipeline()]
-        let depth=backgroundQueue && tune.hold==0 && tune.limit>=3 ? 18:tune.limit
+        // Queue work while foreground execution is still available. A slow
+        // sample limits foreground concurrency, not the OS handoff horizon.
+        // Keep explicit server backoff (serial) and the disk cap above.
+        let depth=backgroundQueue ? 48:tune.limit
         for n in (first+1)..<min(first+Self.windowSize,plan.count) where ahead[id]?[n]==nil && row.bufferedParts?[n]==nil {
             // Reserve one slot for the first missing part.
             if (ahead[id]?.count ?? 0)>=depth-1 {break}
@@ -461,7 +470,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     }
     private func watchHead(_ id:UUID,_ task:URLSessionDownloadTask,_ n:Int,_ baseline:Int,_ bytes:Int64){
         DispatchQueue.main.asyncAfter(deadline:.now()+2.5) { [weak self,weak task] in
-            guard let self,let task,self.tasks[id] === task,task.state == .running,
+            guard let self,let task,!self.backgroundQueue,self.tasks[id] === task,task.state == .running,
                   let i=self.index(id),self.jobs[i].partIndex==n,self.jobs[i].phase == .active,
                   !self.serial.contains(id),self.jobs[i].attempts==0 else{return}
             let now=task.countOfBytesReceived
@@ -920,10 +929,16 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         }catch{return false}
     }
 
-    func backgroundCompletion(_ callback:@escaping ()->Void) {completion=callback;finishEvents()}
+    func backgroundCompletion(_ callback:@escaping ()->Void) {
+        completion=callback
+        if UIApplication.shared.applicationState == .background {backgroundQueue=true}
+        finishEvents()
+    }
     func urlSessionDidFinishEvents(forBackgroundURLSession session:URLSession){finishedEvents=true;finishEvents()}
     private func finishEvents(){
-        guard checking.isEmpty,finishedEvents,let callback=completion else{return}
+        guard ready,checking.isEmpty,finishedEvents,let callback=completion else{return}
+        // Submit the next batch before returning execution time to iOS.
+        if UIApplication.shared.applicationState == .background {enterBackground()}
         completion=nil;finishedEvents=false;callback()
     }
 }

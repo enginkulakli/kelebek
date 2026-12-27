@@ -9,7 +9,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         case,number=self.path.strip('/').split('/')
         n=int(number)
-        if case=='idle':
+        if case=='background' and n==0:
+            self.server.background_heads+=1
+            time.sleep(3)
+        elif case=='idle':
             self.server.idle.append(time.monotonic())
             time.sleep(1.8 if n<6 else .08)
         elif case=='stall':
@@ -42,7 +45,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
-            assert (case in ('stall','partial') and n==0) or (case in ('temporary','reject') and n==2)
+            assert (case in ('stall','partial') and n==0) or (case in ('temporary','reject') and n==2), (case,n)
 
 s=Path('ios/Transfers.swift').read_text()
 def section(a,b):
@@ -86,9 +89,10 @@ final class Transfers:NSObject,URLSessionDownloadDelegate,@unchecked Sendable {
         precondition(tuning.limit==6)
         for _ in 0..<6 {tuning.completed(100,now:7)}
         precondition(tuning.limit==5)
+        backgroundQueue=false
         mode=name
         let base=URL(string:"http://127.0.0.1:"+CommandLine.arguments[2]+"/"+name+"/")!
-        let count=name=="stall" ? 100:18
+        let count=name=="stall" ? 100:(name=="background" ? 64:18)
         let urls=(0..<count).map{base.appendingPathComponent(String($0))}
         let row=Download(source:base,url:urls[0],partIndex:0,partCount:count,savedBytes:0,quality:"",height:0,title:"")
         var probe=row
@@ -105,9 +109,10 @@ final class Transfers:NSObject,URLSessionDownloadDelegate,@unchecked Sendable {
         start(row.id)
         if mode=="background" {
             backgroundQueue=true
+            pipeline[row.id]=Pipeline(limit:2,hold:2)
             prefetch(row)
-            precondition(ahead[row.id]?.count==17)
-            backgroundQueue=false
+            precondition(ahead[row.id]?.count==47)
+
         }
     }
     func validate(_ id:UUID){
@@ -138,6 +143,7 @@ dispatchMain()
 '''
 with tempfile.TemporaryDirectory() as path,ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
     server.idle=[]
+    server.background_heads=0
     server.partial=0
     server.first=0
     server.starts=[]
@@ -148,6 +154,7 @@ with tempfile.TemporaryDirectory() as path,ThreadingHTTPServer(('127.0.0.1',0),H
     file.write_text(swift)
     subprocess.run(['xcrun','swiftc','-module-cache-path','build/expiration-cache','shared/TransferCore.swift',str(file),'-o',path+'/test'],check=True)
     subprocess.run([path+'/test',path,str(server.server_port)],check=True,timeout=40)
+    assert server.background_heads==1
     assert server.partial==2
     assert server.rejected and server.temporary
     gap=max(b-a for a,b in zip(server.starts,server.starts[1:]))

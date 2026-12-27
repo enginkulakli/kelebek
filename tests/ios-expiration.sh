@@ -19,7 +19,7 @@ final class Transfers {
         precondition(!success)
         continuing[id]=nil
     }
-    func flush(){saves+=1}
+    func enterBackgroundIfNeeded(){saves+=1}
     func pause(_ id:Int){pauses+=1}
     func attach(_ id:Int,_ active:Grant){
         continuing[id]=active
