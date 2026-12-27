@@ -57,6 +57,28 @@ vm.runInContext(fs.readFileSync('build/ios-player.js','utf8'),ctx);
   assert.equal(JSON.parse(Buffer.from(messages[1].data,'base64'))[0].urls[0],'https://cdn.example/hls/k/token/0.ts');
   player.currentSrc='blob:test';
   console.log('IOS_EXTENSIONLESS_CDN_HANDOFF_OK');
+  const remote='https://media.example/live/main.m3u8?sig=x%2By';
+  ctx.performance={getEntriesByType:()=>[]};
+  assert.equal((await api.scan([remote])).choices.length,0);
+  ctx.performance.getEntriesByType=()=>[{name:remote,responseEnd:100,initiatorType:'fetch'}];
+  const observed=ctx.detect();
+  assert.deepEqual([...observed.manifests],[remote]);
+  ctx.fetch=async()=>new Response(manifest);
+  assert.equal((await api.scan(observed.manifests)).choices.length,0);
+  ctx.fetch=async (url,opts)=>{
+    assert.equal(opts.credentials,'omit');
+    assert.equal(opts.mode,'cors');
+    assert.equal(opts.referrerPolicy,'strict-origin-when-cross-origin');
+    return Object.defineProperty(new Response(url===remote?manifest:'segment'),'type',{value:'cors'});
+  };
+  messages.length=0;
+  assert.equal((await api.scan(observed.manifests)).choices.length,1);
+  api.control('handoff',0);
+  while(api.active)await new Promise(r=>setTimeout(r,5));
+  assert.equal(messages.at(-1)?.action,'browser-hls-commit',api.message);
+  assert.equal(messages[0].plan,true);
+  delete ctx.performance;
+  console.log('IOS_BLOB_OBSERVED_CDN_CORS_OK');
   const size=process.env.LONG_TEST?16*1024*1024:1024;
   ctx.fetch=async url=>{
     if(url.endsWith('.m3u8'))return new Response(manifest.replace('#EXT-X-ENDLIST','#EXTINF:1,\n3.ts\n#EXTINF:1,\n4.ts\n#EXTINF:1,\n5.ts\n#EXT-X-ENDLIST').replaceAll('EXTINF:4','EXTINF:3').replace(/\.ts/g,'.m4s').replace('#EXTM3U','#EXTM3U\n#EXT-X-MAP:URI="init.mp4"'));

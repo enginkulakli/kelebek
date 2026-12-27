@@ -10,7 +10,8 @@
     if(e.responseStatus && e.responseStatus!==200)return;
     let u;
     try{u=new URL(e.name)}catch{return}
-    if(u.origin!==location.origin || u.protocol!=="https:" || u.username || u.password)return;
+    if(u.protocol!=="https:" || u.username || u.password)return;
+    if(u.origin!==location.origin && !["fetch","xmlhttprequest","video"].includes(e.initiatorType))return;
     const entry={name:u.href,responseEnd:e.responseEnd,responseStatus:e.responseStatus,
       initiatorType:e.initiatorType,contentType:e.contentType};
     if(!/\.m3u8$/i.test(u.pathname) && !/mpegurl/i.test(e.contentType||""))return;

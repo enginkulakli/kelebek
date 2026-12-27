@@ -309,6 +309,9 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             plans[id]=plan
             var request=URLRequest(url:plan.url(n))
             if let r=plan.span(n){request.setValue("bytes=\(r.start)-\(r.end)",forHTTPHeaderField:"Range")}
+            if let root=Inbox.playerRoot(row.source.absoluteString) {
+                request.setValue(root,forHTTPHeaderField:"Referer")
+            }
             if plan.url(n).host != row.source.host || plan.url(n).port != row.source.port {
                 request.setValue(row.source.absoluteString,forHTTPHeaderField:"Origin")
             }
@@ -478,6 +481,11 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         guard [200,206].contains(http.statusCode) else {
             if http.statusCode==403,SocialLink.site(row.source) == .youtube {
                 failure(i,"YouTube erişimi reddetti (HTTP 403). Devam et ile bağlantıyı yenileyebilirsiniz.",transient:false)
+                return
+            }
+            if http.statusCode==404 {
+                let part=row.partIndex.map{"HLS parçası "+String($0+1)} ?? "Video dosyası"
+                failure(i,part+" bulunamadı (HTTP 404). Safari’de sayfayı yenileyip asıl videoyu tekrar aktarın.",transient:false)
                 return
             }
             failure(i,"Sunucu HTTP \(http.statusCode) döndürdü. Bağlantıyı kontrol edin.",transient:Recovery.retryable.contains(http.statusCode))

@@ -82,15 +82,25 @@ function detect() {
     const files=new Set();
     const otherSources=new Set(roots.flatMap(root=>[...root.querySelectorAll("video")])
       .flatMap(v=>[v.currentSrc,v.src,...Array.from(v.querySelectorAll("source[src]"),s=>s.src)]));
+    // A blob can replace a playlist on the same element. Only suppress old
+    // direct files here. Playlist candidates still need VOD/duration checks.
     const previous=globalThis.__kelebekPreviousMedia;
     const cutoff=globalThis.__kelebekMediaBoundary||0;
     for(const e of entries){
-      if(otherSources.has(e.name) || previous?.has(e.name))continue;
+
       let u;try{u=new URL(e.name)}catch{continue}
-      observe(u,e.contentType);
+      const observedCDN=e.responseEnd>0 && (!e.responseStatus || e.responseStatus===200) &&
+        ["fetch","xmlhttprequest","video"].includes(e.initiatorType) && !u.port &&
+        /\.[a-z]{2,}$/i.test(u.hostname) && !/\.(local|internal|localhost)$/i.test(u.hostname);
+      observe(u,e.contentType,observedCDN);
       if(/\.(m3u8|mpd)$/i.test(u.pathname))stream=true;
-      if(cutoff && e.responseEnd<=cutoff)continue;
+      if(otherSources.has(e.name) || previous?.has(e.name) || (cutoff && e.responseEnd<=cutoff))continue;
       if(["video","fetch","xmlhttprequest"].includes(e.initiatorType) && /\.mp4$/i.test(u.pathname) && !/[?&](range|bytestart|byteend)=/i.test(e.name))files.add(e.name);
+    }
+    if(!manifests.length){
+      for(const source of videos[0].querySelectorAll("source[src]")){
+        try{observe(new URL(source.src),source.type||"")}catch{}
+      }
     }
     if(!stream && files.size===1)add([...files][0]," · MP4 adayı");
   }
@@ -169,7 +179,7 @@ async function main(granted=new Set()){
       pending.push({origin,permission});
     }
     status.textContent=data.some(f=>f.blocked) ? "Oynatıcı indirmeye izin vermiyor.":
-      data.some(f=>f.stream) ? "Bu akış için oynatıcıyla aynı sitede okunabilir bir HLS listesi bulunamadı.":
+      data.some(f=>f.stream) ? "Bu akış için okunabilir bir HLS listesi bulunamadı.":
       data.some(f=>f.local) ? "Oynatıcı geçici bir adres kullanıyor. Okunabilir HLS listesi veya MP4 bulunamadı.":
       data.some(f=>f.videoCount) ? "Video bulundu ancak dosya adresi henüz hazır değil. Oynatmayı başlatıp yeniden tarayın.":
       pending.length ? "Bazı gömülü sayfalar taranamadı. Yalnızca tanıdığınız oynatıcıya izin verin.":

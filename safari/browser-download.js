@@ -189,9 +189,9 @@ const browserMedia = (() => {
     .map(([,key,val])=>[key,val.replace(/^"|"$/g,'')]));
   const isTurkish=track=>/^(tr|tur)(-|$)/i.test(track?.LANGUAGE||'');
   async function formats(raw, signal, revalidate=false, currentMedia=null) {
-    // Only the iOS player's exact HTTPS currentSrc may enter via a CDN.
+    // iOS passes exact HTTPS media URLs observed in the active frame.
     // request() still requires a credential-free, browser-verified CORS response.
-    const url=link(raw,location.href,raw!==currentMedia || !/^https:\/\//i.test(raw)), lines=await playlist(url,signal,revalidate), choices=[];
+    const url=link(raw,location.href,!currentMedia?.has(raw) || !/^https:\/\//i.test(raw)), lines=await playlist(url,signal,revalidate), choices=[];
     const children=new Set();
     const groups=lines.filter(x=>x.startsWith('#EXT-X-MEDIA:')).map(attrs).filter(x=>x.TYPE==='AUDIO');
     for(const group of groups)if(group.URI)children.add(link(group.URI,url));
