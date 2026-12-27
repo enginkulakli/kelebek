@@ -13,10 +13,10 @@ function detect() {
   const players=[];
   let blocked = false, stream=false, local=false;
   const origins=[],manifests=[];
-  function observe(u,type=""){
+  function observe(u,type="",current=false){
     if(/\.m3u8$/i.test(u.pathname) || /mpegurl/i.test(type)){
       stream=true;
-      if(u.protocol==="https:" && u.origin===location.origin && !u.username && !u.password && !manifests.includes(u.href))
+      if(u.protocol==="https:" && (current || u.origin===location.origin) && !u.username && !u.password && !manifests.includes(u.href))
         manifests.push(u.href);
     }
   }
@@ -31,11 +31,16 @@ function detect() {
   }
   const embedded=origins.length>0;
   const seen=new Set();
-  function add(link,quality=""){
+  function add(link,quality="",current=false){
     let u;
     try{u=new URL(link)}catch{return}
     if(u.protocol!=="https:" || u.username || u.password || seen.has(u.href))return;
-    observe(u);
+    if(current){
+      const type=globalThis.performance?.getEntriesByName?.(u.href)?.at(-1)?.contentType || "";
+      const likely=/\/hls\//i.test(u.pathname) && !/\.(mp4|mov|m4v)$/i.test(u.pathname) && !/^video\/(mp4|quicktime|x-m4v)$/i.test(type);
+      observe(u,likely?"application/vnd.apple.mpegurl":type,true);
+      if(manifests.includes(u.href))return;
+    }else observe(u);
     if(/\.(m3u8|mpd)$/i.test(u.pathname)){stream=true;return}
     if(!/\.(mp4|mov|m4v)$/i.test(u.pathname) && !quality)return;
     seen.add(u.href);
@@ -59,7 +64,7 @@ function detect() {
     if (v.mediaKeys || v.controlsList?.contains("nodownload")) {blocked=true;continue;}
     const current=v.currentSrc || v.src;
     if(current?.startsWith("blob:"))local=true;
-    add(current,v.videoHeight ? " · "+v.videoHeight+"p":"");
+    add(current,v.videoHeight ? " · "+v.videoHeight+"p":"",true);
     for(const source of v.querySelectorAll("source[src]"))add(source.src);
   }
   // Only use resource timing for a single, unrestricted blob player.

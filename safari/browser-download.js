@@ -188,8 +188,10 @@ const browserMedia = (() => {
   const attrs = line => Object.fromEntries([...line.matchAll(/([A-Z0-9-]+)=("[^"]*"|[^,]+)/g)]
     .map(([,key,val])=>[key,val.replace(/^"|"$/g,'')]));
   const isTurkish=track=>/^(tr|tur)(-|$)/i.test(track?.LANGUAGE||'');
-  async function formats(raw, signal, revalidate=false) {
-    const url=link(raw,location.href,true), lines=await playlist(url,signal,revalidate), choices=[];
+  async function formats(raw, signal, revalidate=false, currentMedia=null) {
+    // Only the iOS player's exact HTTPS currentSrc may enter via a CDN.
+    // request() still requires a credential-free, browser-verified CORS response.
+    const url=link(raw,location.href,raw!==currentMedia || !/^https:\/\//i.test(raw)), lines=await playlist(url,signal,revalidate), choices=[];
     const children=new Set();
     const groups=lines.filter(x=>x.startsWith('#EXT-X-MEDIA:')).map(attrs).filter(x=>x.TYPE==='AUDIO');
     for(const group of groups)if(group.URI)children.add(link(group.URI,url));
@@ -220,9 +222,9 @@ const browserMedia = (() => {
       snapshot:lines.includes('#EXT-X-ENDLIST') && !unique.length ? {lines,at:Date.now()} : undefined};
   }
 
-  async function discover(urls,explicit,signal,observations=[]){
+  async function discover(urls,explicit,signal,observations=[],currentMedia=null){
     async function read(url,index,revalidate=false){
-      try{return {url,index,...await during('qualityManifest',()=>formats(url,signal,revalidate))};}
+      try{return {url,index,...await during('qualityManifest',()=>formats(url,signal,revalidate,currentMedia))};}
       catch(error){return {url,index,error};}
     }
     const entries=await Promise.all(urls.map((url,index)=>read(url,index)));

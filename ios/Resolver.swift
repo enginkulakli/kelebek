@@ -49,12 +49,14 @@ enum Resolver {
         return results
     }
 
+    static var playlistHint:Problem {Problem("HLS için videoyu Safari’de yeniden oynatın ve Kelebek uzantısında kaliteyi seçip İndir’e dokunun. Eski bağlantıyı listeden kaldırabilirsiniz.")}
     static func resolve(_ raw:String) async throws -> [MediaChoice] {
         let url=SocialLink.normalized(Inbox.canonical(try SocialLink.input(raw)))
         guard url.scheme=="https" else {throw Problem("HTTPS bağlantısı gerekli.")}
         let ext=url.pathExtension.lowercased()
         if ["mp4","mov","m4v"].contains(ext) {return [MediaChoice(url:url,label:"Özgün kalite",height:0)]}
-        if ["m3u8","mpd","webm"].contains(ext) {
+        if ext=="m3u8" {throw playlistHint}
+        if ["mpd","webm"].contains(ext) {
             throw Problem("Bu akışın Dosyalar’a aktarımı için Mac sürümünü kullanın.")
         }
         guard let site=SocialLink.site(url) else {
@@ -64,6 +66,8 @@ enum Resolver {
             let session=URLSession(configuration:.ephemeral)
             defer {session.finishTasksAndInvalidate()}
             let (_,response)=try await session.data(for:request)
+            if response.mimeType?.lowercased().contains("mpegurl")==true ||
+                (url.path.lowercased().contains("/hls/") && response.mimeType?.hasPrefix("video/") != true) {throw playlistHint}
             guard let http=response as? HTTPURLResponse,http.statusCode==200,
                   ["video/mp4","video/quicktime","video/x-m4v"].contains(response.mimeType ?? ""),
                   response.url?.scheme=="https" else {throw Problem("Doğrudan bir MP4, MOV veya M4V bağlantısı seçin.")}

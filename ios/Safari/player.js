@@ -33,9 +33,9 @@ state.scan=async function(urls){
   if(!canRead(player))return {};
   const src=player.currentSrc||player.src;
   if(!src || (!src.startsWith("blob:") && !urls.includes(src)))return {};
-  const candidates=[...new Set(urls.filter(browserMedia.sameOrigin))].slice(0,8);
+  const candidates=[...new Set(urls.filter(url=>browserMedia.sameOrigin(url) || (url===src && /^https:\/\//i.test(src))))].slice(0,8);
   const entries=await browserMedia.discover(candidates,
-    candidates.includes(src)?src:null,new AbortController().signal,recentReads(candidates));
+    candidates.includes(src)?src:null,new AbortController().signal,recentReads(candidates),src);
   for(const entry of entries)if(!entry.error)confirmed.set(entry.url,Date.now()/1000);
   if(entries.length && entries.every(entry=>entry.error?.http===404))
     return {choices:[],message:"Kalite listesi bulunamadı (HTTP 404). Sayfayı yenileyip videoyu oynatın ve yeniden tarayın."};
