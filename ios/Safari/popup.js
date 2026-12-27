@@ -44,7 +44,9 @@ function detect() {
     if(/\.(m3u8|mpd)$/i.test(u.pathname)){stream=true;return}
     if(!/\.(mp4|mov|m4v)$/i.test(u.pathname) && !quality)return;
     seen.add(u.href);
-    results.push({url:u.href,title:u.hostname+quality});
+    const playerOrigin=current && location.protocol==="https:" && !location.port &&
+      /\.(mp4|mov|m4v)$/i.test(u.pathname) ? location.origin : undefined;
+    results.push({url:u.href,title:u.hostname+quality,playerOrigin});
   }
   const code=/(^|\.)threads\.(com|net)$/i.test(location.hostname) &&
     location.pathname?.match(/\/(?:post|t)\/([\w-]+)/)?.[1];
@@ -190,7 +192,7 @@ async function main(granted=new Set()){
     button.onclick=async()=>{
       button.disabled=true;
       try {
-        const reply=await browser.runtime.sendNativeMessage("tr.kelebek.indir.mobile",{url:item.url});
+        const reply=await browser.runtime.sendNativeMessage("tr.kelebek.indir.mobile",{url:item.url,playerOrigin:item.playerOrigin});
         status.textContent=reply?.ok ? "Kelebek’e eklendi. Uygulamayı açıp indirmeyi başlatın." : reply?.error || "Aktarım onaylanmadı.";
       }catch{status.textContent="Kelebek bağlantısı kurulamadı.";}
       finally{button.disabled=false;}
