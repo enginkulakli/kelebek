@@ -79,6 +79,7 @@ state.control=function(op,index){
     state.message="Listeler denetleniyor…";
     const stop=()=>controller.abort();
     player.addEventListener("encrypted",stop,{once:true});
+    choice.iosNative=true;
     choice.handoff=op==="handoff";
     state.handoff=choice.handoff;
     choice.onBrowserOnly=()=>{state.handoff=false;state.message="Bu kaynak Safari gerektiriyor. Sekmeyi açık tutun."};

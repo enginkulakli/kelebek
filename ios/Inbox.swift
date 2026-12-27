@@ -150,7 +150,11 @@ struct HLSPlan:Codable {
         let start,end:Int64
         var valid:Bool {start>=0 && end>=start && end<9007199254740992 && end-start<24*1024*1024}
     }
-    struct Track:Codable {let ts:Bool;let urls:[URL];let ranges:[Span?]?}
+    struct Track:Codable {let ts:Bool;let urls:[URL];let ranges:[Span?]?
+        var playlist:URL?
+        var language:String?
+        var expectsAudio:Bool?
+    }
     func span(_ n:Int)->Span? {
         let k=tracks[0].urls.count
         return n<k ? tracks[0].ranges?[n]:tracks[1].ranges?[n-k]
@@ -176,7 +180,7 @@ struct HLSPlan:Codable {
             if let ranges=track.ranges {
                 guard ranges.count==track.urls.count,ranges.allSatisfy({$0?.valid ?? true}) else{return false}
             }
-            return (1...10000).contains(track.urls.count) && track.urls.allSatisfy{
+            return (1...10000).contains(track.urls.count) && (track.urls+[track.playlist].compactMap{$0}).allSatisfy{
                 $0.scheme=="https" && (($0.host==origin.host && $0.port==origin.port) ||
                     ($0.port==nil && $0.host?.range(of:#"(?i)\.(?!local$|internal$|localhost$)[a-z]{2,}$"#,options:.regularExpression) != nil)) &&
                 $0.user==nil && $0.password==nil && $0.absoluteString.utf8.count<=16384

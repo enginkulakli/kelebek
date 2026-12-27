@@ -10,7 +10,7 @@ final class AppDelegate:NSObject,UIApplicationDelegate,UNUserNotificationCenterD
         return true
     }
     func application(_ application:UIApplication,handleEventsForBackgroundURLSession identifier:String,completionHandler:@escaping ()->Void) {
-        Transfers.shared.backgroundCompletion(completionHandler)
+        Transfers.shared.backgroundCompletion(identifier,completionHandler)
     }
     func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,
                                 withCompletionHandler handler:@escaping(UNNotificationPresentationOptions)->Void) {
@@ -129,9 +129,13 @@ private struct Home:View {
                             }
                         }
                         HStack(spacing:24) {
+                            if row.offlinePackage != nil {
+                                Button("MP4 olarak yeniden indir"){transfers.makeMP4(row.id)}
+                            } else {
                             ShareLink(item:row.file){Label("Paylaş",systemImage:"square.and.arrow.up")}
                             Button {exporting=row} label:{Label("Dosyalar",systemImage:"folder")}
                             Button {photos(row)} label:{Label("Fotoğraflar",systemImage:"photo")}
+                            }
                             Spacer()
                             Button(role:.destructive){deleting=row} label:{Label("Sil",systemImage:"trash")}
                         }.labelStyle(.iconOnly).font(.title3)
@@ -143,7 +147,7 @@ private struct Home:View {
         }
         .onAppear {refresh()}
         .onChange(of:phase){_,p in if p == .active {refresh()}}
-        .sheet(item:$playing){row in Player(file:row.file)}
+        .sheet(item:$playing){row in Player(file:row.offlinePackage ?? row.file)}
         .sheet(item:$exporting){row in Exporter(url:row.file)}
         .alert("Fotoğraflar",isPresented:Binding(get:{!photoResult.isEmpty},set:{if !$0 {photoResult=""}})){
             Button("Tamam"){photoResult=""}

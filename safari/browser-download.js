@@ -211,7 +211,7 @@ const browserMedia = (() => {
       const track=pool.find(x=>x.DEFAULT==='YES') || pool[0];
       const part=a.RESOLUTION?.match(/^(\d+)x(\d+)$/);
       const expectsAudio=!!a.AUDIO || /(?:^|,\s*)(?:mp4a|ac-3|ec-3|opus|flac|aac)/i.test(a.CODECS||'');
-      choices.push({video, audio:track?.URI?link(track.URI,url):null,expectsAudio,
+      choices.push({video, nativeMaster:url, nativeAudio:track?.LANGUAGE, audio:track?.URI?link(track.URI,url):null,expectsAudio,
                     turkish:isTurkish(track),width:Number(part?.[1]||0),
                     height:Number(part?.[2]||0), bandwidth:Number(a.BANDWIDTH)||0});
     }
@@ -388,7 +388,9 @@ const browserMedia = (() => {
     if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
     try {
       if(choice.handoff){
-        const plan=tracks.map(t=>({ts:t.extension==='ts',urls:t.parts.map(p=>p.url),
+        const plan=tracks.map((t,i)=>({...(i===0 && choice.iosNative ? {
+          playlist:choice.nativeMaster||choice.video,language:choice.nativeAudio,expectsAudio:!!choice.expectsAudio
+        }:{}),ts:t.extension==='ts',urls:t.parts.map(p=>p.url),
           ranges:t.parts.map(p=>p.range?{start:p.range.start,end:p.range.end}:null)}));
         const bytes=new TextEncoder().encode(JSON.stringify(plan));
         const hosts=new Map();

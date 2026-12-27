@@ -19,7 +19,18 @@ struct Download:Identifiable,Codable {
     var partIndex:Int?
     var partCount:Int?
     var savedBytes:Int64?
+    var nativeID:UUID?
+    var packagePath:String?
+    var nativeFraction:Double?
+    var offlinePackage:URL? {
+        guard let path=packagePath else{return nil}
+        let home=URL(fileURLWithPath:NSHomeDirectory(),isDirectory:true)
+        let file=home.appendingPathComponent(path).standardizedFileURL
+        guard file.path.hasPrefix(home.path+"/"),file.pathExtension=="movpkg" else{return nil}
+        return file
+    }
     var downloadFraction:Double? {
+        if let f=nativeFraction {return f}
         if let n=partIndex,let count=partCount,count>0 {
             return min(1,Double(n+(bufferedParts?.count ?? 0))/Double(count))
         }
@@ -113,6 +124,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     private var completion:(()->Void)?
     private var finishedEvents=false
 
+    private let native=OfflineHLS()
     override private init() {
         super.init()
         do {
@@ -128,9 +140,11 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         config.httpMaximumConnectionsPerHost=6
         config.timeoutIntervalForResource=86400
         session=URLSession(configuration:config,delegate:self,delegateQueue:.main)
-        session.getAllTasks { list in
+        native.owner=self
+        native.restore { self.session.getAllTasks { list in
             DispatchQueue.main.async { self.restore(list) }
-        }
+        }}
+
     }
 
     private func restore(_ list:[URLSessionTask]) {
@@ -149,8 +163,14 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         }
         for row in jobs {
             guard let i=index(row.id) else {continue}
+            if let key=row.nativeID {
+                if native.running[key] != nil || native.verifying.contains(key) {continue}
+                if row.offlinePackage != nil {nativeFinished(key,nil)}
+                else if row.phase != .paused {fallback(i)}
+                continue
+            }
             if row.phase == .checking {validate(row.id)}
-            if row.phase == .done && !fm.fileExists(atPath:row.file.path) {
+            if row.phase == .done && !fm.fileExists(atPath:(row.offlinePackage ?? row.file).path) {
                 jobs[i].phase = .failed;jobs[i].note="Dosya bulunamadı."
             }
             if [.active,.retry].contains(row.phase) && tasks[row.id]==nil {
@@ -160,6 +180,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             }
         }
         ready=true
+        native.finishEvents()
         for row in jobs where row.partIndex != nil && tasks[row.id] != nil {prefetch(row)}
         if refreshing != nil || UIApplication.shared.applicationState == .active {refreshTransfers()}
         importSafari()
@@ -225,7 +246,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
                     guard save() else{jobs.removeFirst();return}
                     plans[row.id]=plan
                     try? fm.removeItem(at:dir)
-                    start(row.id)
+                    if !startNative(row,plan) {start(row.id)}
                     continue
                 }
                 for i in 0..<info.tracks {
@@ -275,6 +296,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         catch{pendingRefresh=false} // URLSession works independently of refresh permission.
     }
     func refreshTransfers(){
+        native.sample()
         backgroundQueue=UIApplication.shared.applicationState == .background
         guard ready else{return}
         for (id,task) in tasks {
@@ -361,6 +383,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         else {flush()}
     }
     func enterBackground(){
+        native.sample()
         backgroundQueue=true
         for row in jobs where row.phase == .active && row.partIndex != nil && tasks[row.id] != nil {
             prefetch(row)
@@ -540,6 +563,9 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         report(id)
     }
     func pause(_ id:UUID) {
+        if let i=index(id),let key=jobs[i].nativeID,jobs[i].phase == .active {
+            native.running[key]?.suspend();jobs[i].phase = .paused;save();return
+        }
         guard let i=index(id),let task=tasks.removeValue(forKey:id) else{return}
         finishTime(id,false)
         if jobs[i].partIndex != nil {
@@ -563,6 +589,10 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     }
     func resume(_ id:UUID) {
         guard let i=index(id),[.paused,.failed].contains(jobs[i].phase),!stopping.contains(id) else{return}
+        if let key=jobs[i].nativeID {
+            guard let task=native.running[key] else{jobs[i].phase = .active;fallback(i);return}
+            jobs[i].phase = .active;save();task.resume();return
+        }
         if let n=jobs[i].partIndex {
             clearLimits(id)
             jobs[i].attempts=0
@@ -596,6 +626,11 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     func cancel(_ id:UUID) {
         guard let i=index(id),![.checking,.done].contains(jobs[i].phase) else{return}
         finishTime(id,false)
+        if let key=jobs[i].nativeID {
+            jobs[i].nativeID=nil
+            native.stop(key)
+            discardPackage(i)
+        }
         jobs[i].phase = .cancelled;jobs[i].note=""
         jobs[i].cleanParts()
         plans[id]=nil;try? fm.removeItem(at:jobs[i].folder)
@@ -609,6 +644,8 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         guard let i=index(id),[.done,.cancelled,.failed].contains(jobs[i].phase) else{return}
         let row=jobs[i]
         do {
+            if let package=row.offlinePackage,fm.fileExists(atPath:package.path){try fm.removeItem(at:package)}
+            try? fm.removeItem(at:row.folder)
             if fm.fileExists(atPath:row.file.path){try fm.removeItem(at:row.file)}
             try? fm.removeItem(at:row.resumeFile)
             clearLimits(id);plans[id]=nil;try? fm.removeItem(at:row.folder)
@@ -777,7 +814,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         return size
     }
     func continueChecks() {
-        for job in jobs where job.phase == .checking {validate(job.id)}
+        for job in jobs where job.phase == .checking && job.nativeID==nil {validate(job.id)}
     }
     private func releaseTime(_ id:UUID) {
         if let grant=timeGrants.removeValue(forKey:id),grant != .invalid {
@@ -929,7 +966,8 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         }catch{return false}
     }
 
-    func backgroundCompletion(_ callback:@escaping ()->Void) {
+    func backgroundCompletion(_ identifier:String,_ callback:@escaping ()->Void) {
+        if identifier==OfflineHLS.identifier {native.completion=callback;native.finishEvents();return}
         completion=callback
         if UIApplication.shared.applicationState == .background {backgroundQueue=true}
         finishEvents()
@@ -992,5 +1030,198 @@ extension HLSPlan {
                 number+=1
             }
         }
+    }
+}
+
+// The system owns the package and all network work. Never move a .movpkg.
+private final class OfflineHLS:NSObject,AVAssetDownloadDelegate,@unchecked Sendable {
+    static let identifier="tr.kelebek.indir.mobile.offline.v1"
+    weak var owner:Transfers?
+    var running=[UUID:AVAssetDownloadTask]()
+    var completion:(()->Void)?
+    var verifying=Set<UUID>()
+    private var delivered=false
+    private var timer:Timer?
+    lazy var session:AVAssetDownloadURLSession = {
+        let config=URLSessionConfiguration.background(withIdentifier:Self.identifier)
+        config.sessionSendsLaunchEvents=true
+        config.isDiscretionary=false
+        config.httpCookieStorage=nil
+        config.httpShouldSetCookies=false
+        config.urlCredentialStorage=nil
+        return AVAssetDownloadURLSession(configuration:config,assetDownloadDelegate:self,delegateQueue:.main)
+    }()
+    func restore(_ done:@escaping ()->Void){
+        session.getAllTasks { list in
+            DispatchQueue.main.async {
+                for case let task as AVAssetDownloadTask in list where task.state != .completed && task.state != .canceling {
+                    guard let key=UUID(uuidString:task.taskDescription ?? ""),
+                          let row=self.owner?.jobs.first(where:{$0.nativeID==key}),
+                          row.phase == .active || row.phase == .paused,
+                          self.running[key]==nil else{task.cancel();continue}
+                    self.track(key,task)
+                    if row.phase == .active && task.state == .suspended {task.resume()}
+                    if row.phase == .paused && task.state == .running {task.suspend()}
+                }
+                done()
+            }
+        }
+    }
+    func track(_ key:UUID,_ task:AVAssetDownloadTask){
+        running[key]=task
+        if timer==nil {
+            timer=Timer.scheduledTimer(withTimeInterval:1,repeats:true){[weak self] _ in self?.sample()}
+        }
+    }
+    func sample(){
+        for (key,task) in running where task.state == .running {
+            owner?.nativeProgress(key,task.progress.fractionCompleted,task.countOfBytesReceived)
+        }
+    }
+    func stop(_ key:UUID){
+        let task=running.removeValue(forKey:key)
+        if task?.state != .completed {task?.cancel()}
+        if running.isEmpty {timer?.invalidate();timer=nil}
+    }
+    func urlSession(_ session:URLSession,assetDownloadTask task:AVAssetDownloadTask,willDownloadTo location:URL){
+        owner?.nativeLocation(task,location)
+    }
+    func urlSession(_ session:URLSession,assetDownloadTask task:AVAssetDownloadTask,didFinishDownloadingTo location:URL){
+        owner?.nativeLocation(task,location)
+    }
+    func urlSession(_ session:URLSession,task:URLSessionTask,didCompleteWithError error:Error?){
+        guard let key=UUID(uuidString:task.taskDescription ?? "") else{return}
+        stop(key)
+        owner?.nativeFinished(key,error)
+    }
+    func urlSessionDidFinishEvents(forBackgroundURLSession session:URLSession){delivered=true;finishEvents()}
+    func finishEvents(){
+        guard delivered,owner?.ready==true,verifying.isEmpty,let callback=completion else{return}
+        completion=nil;delivered=false;callback()
+    }
+}
+
+extension Transfers {
+    private func startNative(_ row:Download,_ plan:HLSPlan)->Bool {
+        guard let i=index(row.id),let track=plan.tracks.first,let url=track.playlist,
+              url.scheme=="https",row.height>0 || plan.tracks.count==1 else{return false}
+        // A separate rendition must be selected explicitly; keep the original
+        // exact-track downloader when the master lacks a language tag.
+        if plan.tracks.count>1 && (track.language ?? "").isEmpty {return false}
+        let key=UUID()
+        jobs[i].nativeID=key
+        jobs[i].nativeFraction=0
+        jobs[i].note="iOS çevrimdışı indirme hazırlanıyor"
+        guard save() else{jobs[i].nativeID=nil;jobs[i].nativeFraction=nil;return false}
+        Task { @MainActor in
+            let asset=AVURLAsset(url:url,options:[AVURLAssetHTTPCookiesKey:[HTTPCookie]()])
+            let config=AVAssetDownloadConfiguration(asset:asset,title:row.title)
+            if row.height>0 {
+                let predicate=AVAssetVariantQualifier.predicate(forPresentationHeight:CGFloat(row.height),operatorType:.equalTo)
+                config.primaryContentConfiguration.variantQualifiers=[AVAssetVariantQualifier(predicate:predicate)]
+            }
+            if let language=track.language {
+                let group=try? await asset.loadMediaSelectionGroup(for:.audible)
+                guard let group,let selection=(try? await asset.load(.preferredMediaSelection))?.mutableCopy() as? AVMutableMediaSelection,
+                      let option=group.options.first(where:{$0.extendedLanguageTag?.lowercased()==language.lowercased()}) else{
+                    if let j=index(row.id),jobs[j].nativeID==key,jobs[j].phase == .active {fallback(j)}
+                    return
+                }
+                selection.select(option,in:group)
+                config.primaryContentConfiguration.mediaSelections=[selection]
+            }
+            guard let j=index(row.id),jobs[j].nativeID==key,jobs[j].phase == .active else{return}
+            let task=native.session.makeAssetDownloadTask(downloadConfiguration:config)
+            task.taskDescription=key.uuidString
+            native.track(key,task)
+            jobs[j].note="iOS çevrimdışı indirme · Safari kapatılabilir"
+            save();task.resume()
+        }
+        return true
+    }
+    fileprivate func nativeLocation(_ task:AVAssetDownloadTask,_ location:URL){
+        guard let key=UUID(uuidString:task.taskDescription ?? ""),let i=jobs.firstIndex(where:{$0.nativeID==key}),
+              location.isFileURL,location.pathExtension=="movpkg" else{return}
+        let home=URL(fileURLWithPath:NSHomeDirectory()).resolvingSymlinksInPath().path+"/"
+        let path=location.resolvingSymlinksInPath().path
+        guard path.hasPrefix(home) else{return}
+        jobs[i].packagePath=String(path.dropFirst(home.count));save()
+    }
+    fileprivate func nativeProgress(_ key:UUID,_ fraction:Double,_ bytes:Int64){
+        guard let i=jobs.firstIndex(where:{$0.nativeID==key}),jobs[i].phase == .active,fraction.isFinite else{return}
+        let f=max(jobs[i].nativeFraction ?? 0,min(0.999,fraction))
+        let amount=max(jobs[i].sample.bytes,bytes)
+        let total=f>0.001 && amount>0 ? Int64(min(1e18,Double(amount)/f)):nil
+        jobs[i].nativeFraction=f
+        let id=jobs[i].id
+        jobs[i].sample=meters[id,default:RateMeter()].update(amount,total:total)
+        if Date().timeIntervalSince(lastSave)>5 {save()}
+    }
+    private func discardPackage(_ i:Int){
+        if let url=jobs[i].offlinePackage {try? fm.removeItem(at:url)}
+        jobs[i].packagePath=nil;jobs[i].nativeFraction=nil
+    }
+    private func fallback(_ i:Int){
+        let id=jobs[i].id
+        if let key=jobs[i].nativeID {native.stop(key)}
+        discardPackage(i);jobs[i].nativeID=nil;meters[id]=nil
+        jobs[i].sample=TransferSample(bytes:0,total:nil,speed:0)
+        if jobs[i].phase == .paused {save();return}
+        start(id)
+    }
+    fileprivate func nativeFinished(_ key:UUID,_ error:Error?){
+        guard let i=jobs.firstIndex(where:{$0.nativeID==key}),!native.verifying.contains(key) else{return}
+        let row=jobs[i]
+        guard error==nil,let url=row.offlinePackage else{fallback(i);return}
+        native.verifying.insert(key);jobs[i].phase = .checking;save()
+        Task { @MainActor in
+            defer {native.verifying.remove(key);native.finishEvents()}
+            let asset=AVURLAsset(url:url)
+            do {
+                let plan=try HLSPlan.read(row.folder,origin:row.source)
+                guard asset.assetCache?.isPlayableOffline==true,try await asset.load(.isPlayable),
+                      try await !asset.load(.hasProtectedContent),
+                      let video=try await asset.loadTracks(withMediaType:.video).first,
+                      let expected=row.vodDuration,expected>0,
+                      abs(try await asset.load(.duration).seconds-expected)<3,
+                      let size=try? await video.load(.naturalSize),size.height>0,
+                      row.height==0 || Int(size.height)==row.height else{throw Problem("Eksik HLS")}
+                if row.audioURL != nil || plan.tracks.first?.expectsAudio==true {
+                    guard try await !asset.loadTracks(withMediaType:.audio).isEmpty else{throw Problem("Ses eksik")}
+                }
+                let bytes=await Task.detached {
+                    let files=FileManager.default.enumerator(at:url,includingPropertiesForKeys:[.fileSizeKey])
+                    var sum:Int64=0
+                    while let file=files?.nextObject() as? URL {
+                        sum+=Int64((try? file.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0)
+                    }
+                    return sum
+                }.value
+                guard bytes>0,let j=index(row.id),jobs[j].nativeID==key else{throw Problem("Paket eksik")}
+                jobs[j].phase = .done;jobs[j].completed=Date();jobs[j].nativeID=nil
+                jobs[j].nativeFraction=1;jobs[j].note="";meters[row.id]=nil
+                jobs[j].sample=TransferSample(bytes:bytes,total:bytes,speed:0)
+                save()
+                let c=UNMutableNotificationContent()
+                c.title="İndirme tamamlandı";c.body=row.title;c.sound = .default
+                try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:row.id.uuidString,content:c,trigger:nil))
+            } catch {
+                if let j=index(row.id),jobs[j].nativeID==key {fallback(j)}
+            }
+        }
+    }
+    func makeMP4(_ id:UUID){
+        guard let i=index(id),jobs[i].phase == .done,jobs[i].offlinePackage != nil else{return}
+        var row=jobs[i]
+        guard !jobs.contains(where:{$0.url==row.url && ![.done,.cancelled].contains($0.phase)}) else{warning="Bu indirme zaten listede.";return}
+        let old=row.folder
+        row.id=UUID();row.packagePath=nil;row.nativeFraction=nil;row.completed=nil;row.phase = .active
+        row.title+=" · MP4";row.sample=TransferSample(bytes:0,total:nil,speed:0)
+        do {
+            try fm.copyItem(at:old,to:row.folder)
+            jobs.insert(row,at:0)
+            guard save() else{jobs.removeFirst();try? fm.removeItem(at:row.folder);return}
+            start(row.id)
+        } catch {warning="MP4 için Safari’den yeniden aktarın."}
     }
 }
