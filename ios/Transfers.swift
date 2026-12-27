@@ -19,6 +19,7 @@ struct Download:Identifiable,Codable {
     var partIndex:Int?
     var partCount:Int?
     var savedBytes:Int64?
+    var bufferedParts:[Int:Int64]?
     var folder:URL {Transfers.root.appendingPathComponent(id.uuidString+".hls",isDirectory:true)}
     var videoPart:URL {file.appendingPathExtension("video.mp4")}
     var audioPart:URL {file.appendingPathExtension("audio.m4a")}
@@ -55,6 +56,8 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     private var plans=[UUID:HLSPlan]()
     private var meters=[UUID:RateMeter]()
     private var tasks=[UUID:URLSessionDownloadTask]()
+    private var ahead=[UUID:[Int:URLSessionDownloadTask]]()
+    private var serial=Set<UUID>()
     private var checking=Set<UUID>()
     private var verificationTasks=[UUID:Task<Void,Never>]()
     private var timeGrants=[UUID:UIBackgroundTaskIdentifier]()
@@ -84,10 +87,16 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
 
     private func restore(_ list:[URLSessionTask]) {
         for case let task as URLSessionDownloadTask in list {
-            guard let id=task.taskDescription.flatMap(UUID.init(uuidString:)),let i=index(id),
+            guard let id=jobID(task),let i=index(id),
                   [.active,.retry].contains(jobs[i].phase),task.state != .completed,task.state != .canceling else{continue}
-            if let current=tasks[id],current !== task {task.cancel();continue}
-            tasks[id]=task
+            if let n=partNumber(task),let first=jobs[i].partIndex,n != first {
+                guard n>first,n<min(first+3,jobs[i].partCount ?? 0),jobs[i].bufferedParts?[n]==nil else{task.cancel();continue}
+                if let old=ahead[id]?[n],old !== task {task.cancel();continue}
+                ahead[id,default:[:]][n]=task
+            } else {
+                if let current=tasks[id],current !== task {task.cancel();continue}
+                tasks[id]=task
+            }
             if task.state == .suspended {task.resume()}
         }
         for row in jobs {
@@ -103,6 +112,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             }
         }
         ready=true
+        for row in jobs where row.partIndex != nil && tasks[row.id] != nil {prefetch(row)}
         if refreshing != nil || UIApplication.shared.applicationState == .active {refreshTransfers()}
         importSafari()
         save()
@@ -300,6 +310,48 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         start(job.id)
     }
 
+    private func jobID(_ task:URLSessionTask)->UUID? {
+        guard let raw=task.taskDescription?.split(separator:":").first else{return nil}
+        return UUID(uuidString:String(raw))
+    }
+    private func partNumber(_ task:URLSessionTask)->Int? {
+        guard let fields=task.taskDescription?.split(separator:":"),fields.count==2 else{return nil}
+        return Int(fields[1])
+    }
+    private func partRequest(_ row:Download,_ plan:HLSPlan,_ n:Int)->URLRequest {
+        var request=URLRequest(url:plan.url(n))
+        if let r=plan.span(n){request.setValue("bytes=\(r.start)-\(r.end)",forHTTPHeaderField:"Range")}
+        if let root=Inbox.playerRoot(row.source.absoluteString) {
+            request.setValue(root,forHTTPHeaderField:"Referer")
+        }
+        if plan.url(n).host != row.source.host || plan.url(n).port != row.source.port {
+            request.setValue(row.source.absoluteString,forHTTPHeaderField:"Origin")
+        }
+        request.httpShouldHandleCookies=false
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        return request
+    }
+    private func stopAhead(_ id:UUID){
+        ahead.removeValue(forKey:id)?.values.forEach{$0.cancel()}
+    }
+    private func prefetch(_ row:Download){
+        let id=row.id
+        guard ready,!serial.contains(id),let first=row.partIndex,
+              let plan=plans[id] ?? (try? HLSPlan.read(row.folder,origin:row.source)),
+              first>=0,first<plan.count else{return}
+        plans[id]=plan
+        for n in (first+1)..<min(first+3,plan.count) where ahead[id]?[n]==nil && row.bufferedParts?[n]==nil {
+            let task=session.downloadTask(with:partRequest(row,plan,n))
+            task.taskDescription=id.uuidString+":"+String(n)
+            ahead[id,default:[:]][n]=task
+            task.resume()
+        }
+    }
+    private func received(_ row:Download)->Int64 {
+        let buffered=row.bufferedParts?.values.reduce(Int64(0),+) ?? 0
+        let pending=ahead[row.id]?.values.reduce(Int64(0)){$0+max(0,$1.countOfBytesReceived)} ?? 0
+        return (row.savedBytes ?? 0)+buffered+pending+max(0,tasks[row.id]?.countOfBytesReceived ?? 0)
+    }
     private func start(_ id:UUID, delay:Int=0) {
         guard let i=index(id),tasks[id]==nil,!stopping.contains(id) else{return}
         let row=jobs[i]
@@ -309,20 +361,10 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
                 failure(i,"İndirme listesi okunamadı.",transient:false);return
             }
             plans[id]=plan
-            var request=URLRequest(url:plan.url(n))
-            if let r=plan.span(n){request.setValue("bytes=\(r.start)-\(r.end)",forHTTPHeaderField:"Range")}
-            if let root=Inbox.playerRoot(row.source.absoluteString) {
-                request.setValue(root,forHTTPHeaderField:"Referer")
-            }
-            if plan.url(n).host != row.source.host || plan.url(n).port != row.source.port {
-                request.setValue(row.source.absoluteString,forHTTPHeaderField:"Origin")
-            }
-            request.httpShouldHandleCookies=false
-            request.cachePolicy = .reloadIgnoringLocalCacheData
-            task=session.downloadTask(with:request)
+            task=ahead[id]?.removeValue(forKey:n) ?? session.downloadTask(with:partRequest(row,plan,n))
             let saved=row.savedBytes ?? 0
             let estimate=n>=2 ? saved*Int64(plan.count)/Int64(n):nil
-            jobs[i].sample=TransferSample(bytes:saved,total:estimate,speed:delay>0 ? 0:row.sample.speed)
+            jobs[i].sample=TransferSample(bytes:received(row)+max(0,task.countOfBytesReceived),total:estimate,speed:delay>0 ? 0:row.sample.speed)
         } else if let data=try? Data(contentsOf:row.resumeFile), !data.isEmpty {
             task=session.downloadTask(withResumeData:data)
         } else {
@@ -335,15 +377,16 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             task=session.downloadTask(with:request)
             jobs[i].sample=TransferSample(bytes:0,total:nil,speed:0)
         }
-        task.taskDescription=id.uuidString
+        task.taskDescription=id.uuidString+(row.partIndex.map{":"+String($0)} ?? "")
         if delay>0 {task.earliestBeginDate=Date().addingTimeInterval(Double(delay))}
         jobs[i].phase=delay==0 ? .active:.retry
         jobs[i].note=delay==0 ? (row.partIndex==nil ? "":"Kelebek devraldı · Safari kapatılabilir"):"Ağ hatası · Yeniden deneme \(row.attempts)/\(Recovery.delays.count)"
         tasks[id]=task
         if row.partIndex==nil || meters[id]==nil {meters[id]=RateMeter()}
         _=meters[id]?.update(jobs[i].sample.bytes,total:jobs[i].sample.total)
-        guard save() else{task.cancel();tasks[id]=nil;jobs[i].phase = .failed;finishTime(id,false);return}
-        task.resume()
+        guard save() else{stopAhead(id);task.cancel();tasks[id]=nil;jobs[i].phase = .failed;finishTime(id,false);return}
+        if task.state == .suspended {task.resume()}
+        if delay==0 {prefetch(row)}
         if UIApplication.shared.applicationState == .background {scheduleRefresh()}
         requestTime(id)
         report(id)
@@ -352,6 +395,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         guard let i=index(id),let task=tasks.removeValue(forKey:id) else{return}
         finishTime(id,false)
         if jobs[i].partIndex != nil {
+            stopAhead(id)
             jobs[i].phase = .paused;jobs[i].note="Tamamlanan parçalar korundu."
             task.cancel();save();return
         }
@@ -406,6 +450,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         jobs[i].phase = .cancelled;jobs[i].note=""
         jobs[i].cleanParts()
         plans[id]=nil;try? fm.removeItem(at:jobs[i].folder)
+        stopAhead(id);serial.remove(id)
         tasks.removeValue(forKey:id)?.cancel()
         meters[id]=nil
         try? fm.removeItem(at:jobs[i].resumeFile)
@@ -429,8 +474,13 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         } else {try? fm.removeItem(at:jobs[i].resumeFile)}
     }
     private func current(_ task:URLSessionTask)->Int? {
-        guard let id=task.taskDescription.flatMap(UUID.init(uuidString:)),let i=index(id),
+        guard let id=jobID(task),let i=index(id),
               [.active,.retry].contains(jobs[i].phase), !stopping.contains(id) else{return nil}
+        if let n=partNumber(task),let first=jobs[i].partIndex,n != first {
+            guard n>first,n<min(first+3,jobs[i].partCount ?? 0),jobs[i].bufferedParts?[n]==nil else{return nil}
+            if !ready && ahead[id]?[n]==nil {ahead[id,default:[:]][n]=task as? URLSessionDownloadTask}
+            return ahead[id]?[n] === task ? i:nil
+        }
         if !ready && tasks[id]==nil {tasks[id]=task as? URLSessionDownloadTask}
         guard tasks[id]===task else{return nil}
         return i
@@ -445,7 +495,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             jobs[i].note="Parça \(n+1)/\(count) · Safari kapatılabilir"
             let saved=jobs[i].savedBytes ?? 0
             let estimate:Int64?=n>=2 ? saved*Int64(count)/Int64(n):nil
-            jobs[i].sample=meters[id,default:RateMeter()].update(saved+bytes,total:estimate)
+            jobs[i].sample=meters[id,default:RateMeter()].update(received(jobs[i]),total:estimate)
             return
         }
         jobs[i].note=jobs[i].audioURL==nil ? "" : (jobs[i].fetchingAudio==true ? "Ses · 2/2":"Görüntü · 1/2")
@@ -454,6 +504,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     }
     private func failure(_ i:Int,_ message:String,transient:Bool) {
         let id=jobs[i].id
+        stopAhead(id)
         tasks[id]=nil;meters[id]=nil
         let count=jobs[i].attempts
         if transient && count<Recovery.delays.count {
@@ -467,6 +518,9 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     func urlSession(_ session:URLSession,task:URLSessionTask,didCompleteWithError error:Error?) {
         guard let e=error as NSError?,let i=current(task) else{return}
         let id=jobs[i].id
+        if let n=partNumber(task),n != jobs[i].partIndex {
+            serial.insert(id);stopAhead(id);return
+        }
         record(e.userInfo[NSURLSessionDownloadTaskResumeData] as? Data,id)
         let temporary=e.domain==NSURLErrorDomain && [NSURLErrorTimedOut,NSURLErrorNetworkConnectionLost,
             NSURLErrorNotConnectedToInternet,NSURLErrorCannotConnectToHost,NSURLErrorCannotFindHost,NSURLErrorDNSLookupFailed,
@@ -475,12 +529,26 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     }
     func urlSession(_ session:URLSession,downloadTask task:URLSessionDownloadTask,didFinishDownloadingTo location:URL) {
         guard let i=current(task) else{return}
+        let row=jobs[i]
+        // A speculative failure never discards the current part. Retry in order.
+        if let n=partNumber(task),n != row.partIndex {
+            do {
+                guard let http=task.response as? HTTPURLResponse else{throw Problem("HTTP")}
+                let size=try storePart(row,n,http,location,task)
+                ahead[row.id]?[n]=nil
+                var buffered=row.bufferedParts ?? [:]
+                buffered[n]=size
+                jobs[i].bufferedParts=buffered
+                save()
+            } catch {serial.insert(row.id);stopAhead(row.id)}
+            return
+        }
         guard let http=task.response as? HTTPURLResponse else{
             failure(i,"Medya yanıtı doğrulanamadı.",transient:false);return
         }
-        let row=jobs[i]
         tasks[row.id]=nil;if row.partIndex==nil {meters[row.id]=nil}
         guard [200,206].contains(http.statusCode) else {
+            if row.partIndex != nil && http.statusCode==429 {serial.insert(row.id)}
             if http.statusCode==403,SocialLink.site(row.source) == .youtube {
                 failure(i,"YouTube erişimi reddetti (HTTP 403). Devam et ile bağlantıyı yenileyebilirsiniz.",transient:false)
                 return
@@ -494,25 +562,27 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             return
         }
         do {
+            if let n=row.partIndex,let count=row.partCount {
+                let stored=try storePart(row,n,http,location,task)
+                var saved=(row.savedBytes ?? 0)+stored
+                var next=n+1
+                while next<count,let expected=jobs[i].bufferedParts?.removeValue(forKey:next) {
+                    let file=row.folder.appendingPathComponent("part-\(next)")
+                    guard let actual=try? file.resourceValues(forKeys:[.fileSizeKey]).fileSize,
+                          Int64(actual)==expected else{break}
+                    saved+=expected;next+=1
+                }
+                jobs[i].savedBytes=saved
+                jobs[i].partIndex=next;jobs[i].attempts=0
+                if next<count {self.start(row.id);return}
+                serial.remove(row.id);stopAhead(row.id)
+                jobs[i].sample=TransferSample(bytes:saved,total:saved,speed:0)
+                jobs[i].phase = .checking;meters[row.id]=nil;save();validate(row.id);return
+            }
             let size=Int64(try location.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0)
             let headers=http.allHeaderFields.reduce(into:[String:String]()){$0[String(describing:$1.key).lowercased()]=String(describing:$1.value)}
             let start=http.statusCode==206 ? Int64(headers["content-range"]?.split(separator:" ").last?.split(separator:"-").first ?? "") ?? -1:0
             guard !(http.mimeType ?? "").hasPrefix("text/") else{throw Problem("Sunucu video göndermedi.")}
-            if let n=row.partIndex,let count=row.partCount {
-                let plan=try plans[row.id] ?? HLSPlan.read(row.folder,origin:row.source)
-                guard plan.accepts(http,index:n,source:row.source,size:size),
-                      http.url==task.originalRequest?.url,
-                      (headers["content-length"].flatMap(Int64.init) ?? size)==size else{
-                    throw Problem("Parça boyutu veya sunucunun erişim izni doğrulanamadı.")
-                }
-                let dest=row.folder.appendingPathComponent("part-\(n)")
-                if fm.fileExists(atPath:dest.path){try fm.removeItem(at:dest)}
-                try fm.moveItem(at:location,to:dest)
-                jobs[i].savedBytes=(row.savedBytes ?? 0)+size
-                jobs[i].partIndex=n+1;jobs[i].attempts=0
-                if n+1<count { self.start(row.id);return }
-                jobs[i].phase = .checking;meters[row.id]=nil;save();validate(row.id);return
-            }
             guard Recovery.complete(status:http.statusCode,headers:headers,size:size,start:start) else{throw Problem("Dosya eksik.")}
             let target=row.audioURL==nil ? row.file : (row.fetchingAudio==true ? row.audioPart:row.videoPart)
             if fm.fileExists(atPath:target.path) {try fm.removeItem(at:target)}
@@ -528,6 +598,21 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             record(nil,row.id);save()
             validate(row.id)
         }catch{failure(i,(error as? Problem)?.message ?? "Video kaydedilemedi. Boş alanı kontrol edin.",transient:false)}
+    }
+    private func storePart(_ row:Download,_ n:Int,_ http:HTTPURLResponse,_ location:URL,_ task:URLSessionTask)throws->Int64 {
+        let size=Int64(try location.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0)
+        let headers=http.allHeaderFields.reduce(into:[String:String]()){$0[String(describing:$1.key).lowercased()]=String(describing:$1.value)}
+        guard !(http.mimeType ?? "").hasPrefix("text/") else{throw Problem("Sunucu video göndermedi.")}
+        let plan=try plans[row.id] ?? HLSPlan.read(row.folder,origin:row.source)
+        guard plan.accepts(http,index:n,source:row.source,size:size),
+              http.url==task.originalRequest?.url,
+              (headers["content-length"].flatMap(Int64.init) ?? size)==size else{
+            throw Problem("Parça boyutu veya sunucunun erişim izni doğrulanamadı.")
+        }
+        let dest=row.folder.appendingPathComponent("part-\(n)")
+        if fm.fileExists(atPath:dest.path){try fm.removeItem(at:dest)}
+        try fm.moveItem(at:location,to:dest)
+        return size
     }
     func continueChecks() {
         for job in jobs where job.phase == .checking {validate(job.id)}
