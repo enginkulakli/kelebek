@@ -109,6 +109,35 @@ function detect() {
   }
   return {playing:playing.length>0,manifests:blocked||videos.length!==1?[]:manifests,active:!!globalThis.__kelebekVOD?.active,waiting,players,videoCount:videos.length,items:results.slice(0,16),blocked,stream,local,embedded,origins,origin:location.origin};
 }
+// Resource Timing can omit the MIME type. Recover it from the same frame's
+// HTTP cache only. Never replay arbitrary player requests over the network.
+async function cachedLists(){
+  const urls=new Set(), hints=new Set();
+  const entries=[...(globalThis.__kelebekUnknown?.values()||[]),...performance.getEntriesByType("resource")];
+  for(const e of entries.reverse()){
+    if(!["fetch","xmlhttprequest","video"].includes(e.initiatorType) ||
+       (e.responseStatus && e.responseStatus!==200))continue;
+    let u;
+    try{u=new URL(e.name)}catch{continue}
+    if(u.protocol!=="https:" || u.origin!==location.origin || u.username || u.password ||
+       /\.(ts|m4s|cmfv|cmfa|mp4|aac|jpg|png|webp)$/i.test(u.pathname))continue;
+    if(/\/hls\/|\/(master|playlist|manifest)(?:[./]|$)/i.test(u.pathname) &&
+       !/^(video|image)\//i.test(e.contentType||""))hints.add(u.href);
+    else if(!e.contentType || /octet-stream|text\/plain/i.test(e.contentType))urls.add(u.href);
+  }
+  const candidates=[...hints,...urls].slice(0,12);
+  const found=await Promise.all(candidates.map(async url=>{
+    try{
+      const req=new Request(url,{mode:"same-origin",cache:"only-if-cached",redirect:"error",credentials:"omit"});
+      if(req.cache!=="only-if-cached")return;
+      const response=await fetch(req);
+      response.body?.cancel().catch(()=>{});
+      if(response.status===200 && /^(application|audio)\/(x-|vnd\.apple\.)?mpegurl(?:;|$)/i.test(response.headers.get("content-type")||""))return url;
+    }catch{}
+  }));
+  return [...new Set([...found.filter(Boolean),...hints])].slice(0,8);
+}
+
 async function main(granted=new Set()){
   const status=document.querySelector("p");
   const list=document.querySelector("div");
@@ -158,7 +187,15 @@ async function main(granted=new Set()){
   }
   for(const frame of frames){
     const f=frame.result;
-    if(!f || !data.includes(f) || f.blocked || (!f.active && !f.manifests?.length) || !Number.isInteger(frame.frameId))continue;
+    if(!f || !data.includes(f) || f.blocked || !Number.isInteger(frame.frameId))continue;
+    if(!f.active && !f.manifests?.length && f.local && f.videoCount===1 && !f.items?.length){
+      try{
+        const hits=await browser.scripting.executeScript({target:{tabId:tab.id,frameIds:[frame.frameId]},func:cachedLists});
+        const urls=hits.find(hit=>hit.frameId===frame.frameId)?.result;
+        if(Array.isArray(urls) && urls.length){f.manifests=urls;f.stream=true}
+      }catch{}
+    }
+    if(!f.active && !f.manifests?.length)continue;
     try {
       if(await showStream(tab.id,frame.frameId,f,status,list))return;
     }catch {status.textContent="Safari oynatıcıya erişemedi. Oynatmayı başlatıp yeniden tarayın.";return}

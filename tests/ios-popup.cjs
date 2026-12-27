@@ -77,7 +77,24 @@ setImmediate(async()=>{
   video.mediaKeys={};
   assert.equal(ctx.detect().manifests.length,0);
   delete video.mediaKeys;
+  const opaque="https://player.example/api/list?sig=a%2Fb";
+  const hlsHint="https://player.example/hls/feature";
+  const reads=[];
+  ctx.Request=Request;
+  ctx.fetch=async req=>{
+    reads.push([req.url,req.cache,req.mode,req.credentials]);
+    return new Response(null,{headers:{"Content-Type":"application/x-mpegURL; charset=utf-8"}});
+  };
+  observe({getEntries:()=>[opaque,hlsHint,hlsHint+".ts","https://ad.example/hls/ad"].map(name=>({
+    name,initiatorType:"fetch",responseStatus:200,responseEnd:10
+  }))});
+  assert.deepEqual([...await ctx.cachedLists()],[hlsHint,opaque]);
+  assert.deepEqual(reads,[hlsHint,opaque].map(url=>[url,"only-if-cached","same-origin","omit"]));
+  ctx.fetch=async()=>{throw Error("no cache")};
+  assert.deepEqual([...await ctx.cachedLists()],[hlsHint]);
+  console.log("IOS_BLOB_CACHE_MIME_OK");
   hide();
+  assert.equal((await ctx.cachedLists()).length,0);
   assert.equal(ctx.detect().manifests.length,0);
   ctx.performance.getEntriesByType=()=>[{name:'https://player.example/stream.m3u8',initiatorType:'other'}];
   assert.equal(ctx.detect().manifests.length,1);

@@ -1,6 +1,6 @@
 (()=>{
   if(globalThis.__kelebekLists || typeof PerformanceObserver!=="function")return;
-  const lists=new Map();
+  const lists=new Map(), unknown=new Map();
   function keep(map,key,value,limit){
     map.delete(key);
     map.set(key,value);
@@ -14,7 +14,14 @@
     if(u.origin!==location.origin && !["fetch","xmlhttprequest","video"].includes(e.initiatorType))return;
     const entry={name:u.href,responseEnd:e.responseEnd,responseStatus:e.responseStatus,
       initiatorType:e.initiatorType,contentType:e.contentType};
-    if(!/\.m3u8$/i.test(u.pathname) && !/mpegurl/i.test(e.contentType||""))return;
+    if(!/\.m3u8$/i.test(u.pathname) && !/mpegurl/i.test(e.contentType||"")){
+      // Keep a separate window so segments cannot evict confirmed playlists.
+      if(u.origin===location.origin && ["fetch","xmlhttprequest"].includes(e.initiatorType) &&
+         !/\.(ts|m4s|cmfv|cmfa|mp4|aac|jpg|png|webp)$/i.test(u.pathname) &&
+         (!e.contentType || /octet-stream|text\/plain/i.test(e.contentType)))
+        keep(unknown,u.href,entry,24);
+      return;
+    }
     keep(lists,u.href,entry,24);
   }
   const observer=new PerformanceObserver(batch=>batch.getEntries().forEach(accept));
@@ -22,6 +29,7 @@
     try{observer.observe({type:"resource",buffered:true})}
     catch{observer.observe({entryTypes:["resource"]})}
     globalThis.__kelebekLists=lists;
+    globalThis.__kelebekUnknown=unknown;
     const previous=globalThis.__kelebekPreviousMedia=new Set();
     const remember=event=>{
       const v=event.target;
@@ -45,6 +53,7 @@
       delete globalThis.__kelebekPreviousMedia;
       delete globalThis.__kelebekPlayer;
       observer.disconnect();
+      unknown.clear();delete globalThis.__kelebekUnknown;
       lists.clear();delete globalThis.__kelebekLists;
     },{once:true});
   }catch{observer.disconnect()}
