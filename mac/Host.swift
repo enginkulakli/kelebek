@@ -79,10 +79,15 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
     }
     switch m["action"] as? String {
     case "probe":
-        if !wake,m["checkAccess"] as? Bool==true,direct(u){
+        if !wake,m["checkAccess"] as? Bool==true{
             let result=try? run("/usr/bin/curl",["-q","-fsIL","--max-time","5","--proto","=http,https","--proto-redir","=http,https","--",u.absoluteString])
             let mime=result.map{String(decoding:$0,as:UTF8.self).lowercased().components(separatedBy:"http/").last ?? ""} ?? ""
-            return ["accessible":mime.contains("content-type: video/mp4")]
+            if direct(u),mime.contains("content-type: video/mp4"){return ["accessible":true]}
+            // HEAD is often disabled and extensionless URLs need a MIME check.
+            let args=["-q","-g","-fsS","--max-time","6","--max-filesize","1","--proto","=https",
+                      "--range","0-0","-D","-","-o","/dev/null","--",u.absoluteString]
+            let reply=(try? run("/usr/bin/curl",args)).map{String(decoding:$0,as:UTF8.self).lowercased()} ?? ""
+            return ["accessible":reply.contains("content-range: bytes 0-0/") && reply.contains("content-type: video/mp4")]
         }
         let info=try probe(u,operation:m["jobId"] as? String,events:events,context:context)
         if !wake,let choices=m["renditions"] as? [[String:Any]] {return ["matches":info.handoff(choices)]}
@@ -93,6 +98,7 @@ func handle(_ m:[String:Any],wake:Bool=true)throws -> [String:Any] {
         guard validID(f) else{throw Problem("Geçersiz format.")}
         var job=Job(url:u.absoluteString,format:f,quality:String((m["quality"] as? String ?? f).prefix(150)),title:String((m["title"] as? String ?? u.lastPathComponent).prefix(200)))
         job.autoContainer=true
+        job.safariMP4 = !wake && m["safariMP4"] as? Bool==true && f=="best" && u.scheme=="https"
         job.expectsAudio=m["expectsAudio"] as? Bool
         if !wake, m["matchedHLS"] as? Bool==true,let height=m["height"] as? Int,(1...16384).contains(height) {
             job.matchedHLS=true;job.expectedHeight=height
@@ -144,6 +150,7 @@ final class BrowserTransfers: @unchecked Sendable {
         let duration:Double?
         let expectsAudio:Bool
         let directMP4:Bool
+        var origin:URL?
         var stream:SafariBlockStream?
         var totalBytes:Int64?
         var lastDigest:SHA256.Digest?
@@ -243,6 +250,15 @@ final class BrowserTransfers: @unchecked Sendable {
                                   turkish:message["turkish"] as? Bool == true,duration:duration,
                                   expectsAudio:tracks.count==2 || message["expectsAudio"] as? Bool == true,directMP4:directMP4)
             var reply:[String:Any]=["ok":true,"jobId":id.uuidString,"replaySafe":true]
+            if message["plan"] as? Bool == true {
+                guard !directMP4,tracks==["mp4"],duration != nil,
+                      let raw=message["playerOrigin"] as? String,let origin=try? checked(raw),
+                      origin.scheme=="https",origin.path.isEmpty,origin.query==nil,origin.fragment==nil else{
+                    try? fm.removeItem(at:folder);throw Problem("Oynatıcı adresi geçersiz.")
+                }
+                transfer.origin=origin
+                reply["plan"]=true
+            }
             if message["blockStream"] as? Bool == true,let stream=try? SafariBlockStream(job:id),
                let descriptor=stream.start() {
                 transfer.stream=stream
@@ -272,7 +288,7 @@ final class BrowserTransfers: @unchecked Sendable {
             guard index==transfer.next else{
                 throw Problem("Safari blok sırası geçersiz.",reason:"out-of-order")
             }
-            guard transfer.bytes.reduce(0,+)+data.count<=8*1024*1024*1024 else{
+            guard transfer.bytes.reduce(0,+)+data.count <= (transfer.origin==nil ? 8*1024*1024*1024 : 8*1024*1024) else{
                 throw Problem("Safari aktarımı 8 GiB sınırına ulaştı.",reason:"size-limit")
             }
             let file=try FileHandle(forWritingTo:folder.appendingPathComponent("\(track)."+transfer.tracks[track]))
@@ -308,6 +324,15 @@ final class BrowserTransfers: @unchecked Sendable {
             job.expectedDuration=transfer.duration
             job.expectsAudio=transfer.expectsAudio
             job.browserBytes=Array(transfer.bytes.prefix(transfer.tracks.count))
+            if let origin=transfer.origin {
+                let temp=folder.appendingPathComponent("0.mp4"),manifest=folder.appendingPathComponent("0")
+                if !fm.fileExists(atPath:manifest.path){try fm.moveItem(at:temp,to:manifest)}
+                let plan=try HLSPlan.read(folder,origin:origin)
+                job.hlsOrigin=origin
+                job.browserTracks=plan.tracks.map{$0.ts ? "ts":"mp4"}
+                job.browserBytes=nil
+                job.detail="Kelebek devraldı. Safari kapatılabilir."
+            }
             try mkdir(inbox)
             try JSONEncoder().encode(job).write(to:inbox.appendingPathComponent(id.uuidString+".json"),options:.atomic)
             transfer.stream?.stop()

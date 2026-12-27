@@ -3,6 +3,7 @@ import SafariServices
 import CryptoKit
 import SwiftUI
 import AppKit
+import AVKit
 import UserNotifications
 import Darwin
 
@@ -197,6 +198,7 @@ class Store: ObservableObject {
                 if !jobs.contains(where:{$0.id==job.id}){
                     meters[job.id]=nil
                     receiving.removeAll{$0.id==job.id}
+                    if job.hlsOrigin != nil {job.preferOffline=UserDefaults.standard.bool(forKey:"offlineHLS")}
                     jobs.insert(job,at:0)
                     do{try save()}catch{jobs.removeFirst();throw error}
                 }
@@ -261,11 +263,12 @@ let sections=["İndirmeler","Tamamlananlar","Bağlantıdan İndir","Ayarlar"]
 struct DownloadRow:View {
     let j:Job
     @ObservedObject var store:Store
+    @LocalState private var playback:AVPlayer?
     let onDelete:()->Void
     var statusText:String {
         let labels=["Devam Edenler":"İndiriliyor","İndirme Kuyruğu":"Bekliyor","Tamamlananlar":"Tamamlandı"]
         let status=labels[j.status] ?? j.status
-        if let actual=j.output?.dimensions,let height=j.expectedHeight,!actual.hasSuffix("×"+String(height)) {
+        if let actual=j.output?.dimensions,let height=j.expectedHeight,height>0,!actual.hasSuffix("×"+String(height)) {
             return "Kaynak "+String(height)+"p bildirdi · Dosya "+actual+" · "+status
         }
         return (j.output?.dimensions ?? j.quality)+" · "+status
@@ -288,7 +291,22 @@ struct DownloadRow:View {
                                     if ["Devam Edenler","Hazırlanıyor","İndirme Kuyruğu","Aktarılıyor","Duraklatıldı","Yarım Kaldı","Hata"].contains(j.status){Button("İptal"){_=store.command(j.id,"cancel")}}
                                     if ["Yarım Kaldı","Duraklatıldı","Hata"].contains(j.status){Button("Devam Ettir"){_=store.command(j.id,"resume")}}
                                     if j.status=="Yarım Kaldı" && j.browserTracks==nil{Button("Yeniden Başlat"){store.resume(j.id,fresh:true)}}
-                                    if j.status=="Tamamlananlar"{Button("Finder’da Göster"){store.reveal(j)}}
+                                    if j.status=="Tamamlananlar" {
+                                        Button("Oynat"){
+                                            do {
+                                                guard let file=try j.output?.verifiedURL() else{store.reveal(j);return}
+                                                if file.pathExtension=="movpkg" {playback=AVPlayer(url:file)}
+                                                else if !NSWorkspace.shared.open(file){store.reveal(j)}
+                                            }catch{store.warning="Dosya açılamadı."}
+                                        }
+                                        .sheet(isPresented:Binding(get:{playback != nil},set:{if !$0 {playback?.pause();playback=nil}})){
+                                            VStack {
+                                                VideoPlayer(player:playback).onAppear{playback?.play()}
+                                                Button("Kapat"){playback?.pause();playback=nil}
+                                            }.frame(minWidth:640,minHeight:400).padding()
+                                        }
+                                        Button("Finder’da Göster"){store.reveal(j)}
+                                    }
                                     Button("Sil"){onDelete()}.disabled(j.status=="Durduruluyor" || store.receiving.contains{$0.id==j.id})
                                 }
                             }
@@ -309,6 +327,7 @@ struct Panel:View {
     @LocalState private var deleteJob:Job?
     @AppStorage("folder") var folder=fm.urls(for:.downloadsDirectory,in:.userDomainMask)[0].path
     @AppStorage("limit") var limit=1
+    @AppStorage("offlineHLS") var offlineHLS=false
     @AppStorage("background") var background=true
     @AppStorage("notify") var notify=true
     @AppStorage("startSound") var startSound="Kanat"
@@ -354,6 +373,8 @@ struct Panel:View {
                     Stepper("Eş zamanlı indirme: "+String(limit),value:$limit,in:1...4)
                     Toggle("Pencere kapanınca arka planda çalış",isOn:$background)
                     DiagnosticControls()
+                    Toggle("Safari HLS için Apple çevrimdışı paketini tercih et",isOn:$offlineHLS)
+                    Text("Uyumlu videolar Kelebek’te oynatılır ve Apple’ın yönettiği klasörde saklanır. MKV veya MP4 için kapalı bırakın.").font(.caption)
                     Text("İndirme Bildirimleri").bold()
                     HStack{Picker("Başlangıç sesi",selection:$startSound){ForEach(["Kanat","Rüzgâr","Sessiz"],id:\.self){Text($0)}};Button("Önizle"){playCompletionSound(startSound)}}
                     Slider(value:$volume,in:0...1){Text("Ses seviyesi")}

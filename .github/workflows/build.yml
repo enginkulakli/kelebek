@@ -40,8 +40,8 @@ jobs:
           path: build/public-media.json
       - uses: actions/upload-artifact@v4
         with:
-          name: Kelebek-0.4.0-macOS-arm64
-          path: build/Kelebek-0.4.0-macOS-arm64.pkg
+          name: Kelebek-0.4.1-macOS-arm64
+          path: build/Kelebek-0.4.1-macOS-arm64.pkg
       - uses: actions/upload-artifact@v4
         with:
           name: Kelebek-Chrome-Edge-0.3.5
@@ -192,7 +192,7 @@ jobs:
           pluginkit -m -A -i tr.kelebek.indir.Safari | grep -F tr.kelebek.indir.Safari
       - name: Validate the shipped bundle with WebKit and query Safari
         run: |
-          pkgutil --expand-full build/Kelebek-0.4.0-macOS-arm64.pkg build/expanded
+          pkgutil --expand-full build/Kelebek-0.4.1-macOS-arm64.pkg build/expanded
           app="$PWD/build/expanded/Payload/Kelebek.app"
           codesign --verify --deep --strict "$app"
           swiftc -parse-as-library tests/safari-bundle.swift -o build/safari-bundle

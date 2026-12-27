@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import AVFoundation
 import Darwin
 
 let fm = FileManager.default
@@ -59,6 +60,9 @@ struct Job: Codable, Identifiable {
     var expectedDuration:Double?
     var expectsAudio:Bool?
     var matchedHLS:Bool?
+    var hlsOrigin:URL?
+    var preferOffline:Bool?
+    var safariMP4:Bool?
 }
 func browserTransferFolder(_ id:UUID)->URL {
     support.appendingPathComponent("SafariAktarim",isDirectory:true).appendingPathComponent(id.uuidString,isDirectory:true)
@@ -126,7 +130,7 @@ private struct MediaCheck {
 // Stream decoded frame metadata. No frames, file paths or probe output enter diagnostics.
 @discardableResult
 private func verifyMedia(_ file:URL,_ job:Job,_ control:TransferControl,
-                         _ progress:(Double,String)->Void)throws -> MediaCheck {
+                         _ progress:(Double,String)->Void, original:URL?=nil, matchingTail:Double?=nil)throws -> MediaCheck {
     guard let probe=toolPath("ffprobe") else{throw Problem("Paket içindeki FFprobe bulunamadı.")}
     let process=Process(),pipe=Pipe()
     process.executableURL=URL(fileURLWithPath:probe)
@@ -199,6 +203,15 @@ private func verifyMedia(_ file:URL,_ job:Job,_ control:TransferControl,
             if aligned && abs(delta)<=0.25 && abs(audio.end-first-duration)<=0.75 {
                 return check
             }
+            // Some muxed VODs end on a short silent picture. Accept only if
+            // decoding the original confirms the same offset within one frame.
+            if aligned, (-0.75 ... -0.25).contains(delta), abs(audio.end-first-duration)<=0.75 {
+                if let reference=matchingTail, abs(reference-delta)<=0.04 { return check }
+                if let source=original {
+                    _=try verifyMedia(source,job,control,progress,matchingTail:delta)
+                    return check
+                }
+            }
             guard aligned,(job.browserTracks?.count==2 || (job.matchedHLS==true && job.format.contains("+"))),delta>0.25,delta<=30,
                   try quietAudioTail(file,from:video.end-min(first,start),seconds:delta,control:control) else {
                 let difference=String(format:"%+.3f",delta)
@@ -222,7 +235,8 @@ func removeBrowserInputs(_ job:Job)throws {
     guard fm.fileExists(atPath:folder.path) else{return}
     guard try folder.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink != true,
           tracks.allSatisfy({["ts","mp4"].contains($0)}) else{throw Problem("Aktarım klasörü doğrulanamadı.")}
-    let expected=Set(tracks.enumerated().map{"\($0.offset)."+$0.element})
+    var expected=Set(tracks.enumerated().map{"\($0.offset)."+$0.element})
+    if job.hlsOrigin != nil {expected.formUnion(["0","checkpoint"])}
     let entries=try fm.contentsOfDirectory(at:folder,includingPropertiesForKeys:[.isRegularFileKey])
     guard try entries.allSatisfy({file in
         let values=try file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])
@@ -304,7 +318,7 @@ private func publishBrowserTransfer(_ job:Job,_ tracks:[String],_ folder:URL,_ c
         process.standardInput=lease.file
         try control.start(process);process.waitUntilExit();try control.check()
         if process.terminationStatus==0 {
-            let check=try verifyMedia(output,job,control,progress)
+            let check=try verifyMedia(output,job,control,progress,original: !separate && job.hlsOrigin != nil ? files[0] : nil)
             try control.check()
             var result=try SavedFile(place(output,folder,filename(job.title),ext))
             result.dimensions=check.dimensions
@@ -618,6 +632,7 @@ final class TransferControl {
 }
 func workDirectory(_ job:Job,_ folder:URL)->URL{folder.appendingPathComponent(".kelebek-"+job.id.uuidString)}
 func hasPartialTransfer(_ job:Job,_ folder:URL)->Bool {
+    if job.hlsOrigin != nil {return fm.fileExists(atPath:browserTransferFolder(job.id).appendingPathComponent("0").path)}
     if let tracks=job.browserTracks {
         return tracks.enumerated().allSatisfy{fm.fileExists(atPath:browserTransferFolder(job.id).appendingPathComponent("\($0.offset)."+$0.element).path)}
     }
@@ -689,7 +704,7 @@ private func checkExtractorResume(_ work:URL, _ url:URL, _ format:String,_ conte
         let matches=formats.filter{formats.count==1 || part.lastPathComponent.contains(".f"+($0["format_id"] as? String ?? "")+".")}
         guard matches.count==1,let media=matches[0]["url"] as? String,let link=try? checked(media) else{throw reason}
         let response=work.appendingPathComponent("aralik-yaniti")
-        var args=["-fsSL","--proto","=http,https","--proto-redir","=http,https","--max-time","20","--max-filesize","4096","-D",response.path,"-r","\(begin)-\(size-1)"]
+        var args=["-q","-g","-fsSL","--proto","=http,https","--proto-redir","=http,https","--max-time","20","--max-filesize","4096","-D",response.path,"-r","\(begin)-\(size-1)"]
         for (k,v) in matches[0]["http_headers"] as? [String:String] ?? [:] where !k.contains("\n") && !v.contains("\n") && !v.contains("\r"){args+=["-H",k+": "+v]}
         guard let tail=try? run("/usr/bin/curl",args+["--",link.absoluteString]),
               let raw=try? String(contentsOf:response,encoding:.isoLatin1),
@@ -718,7 +733,16 @@ func download(_ job:Job,folder:URL,control:TransferControl=TransferControl(),pro
     catch {trace?.finish("download",error);throw error}
 }
 private func performDownload(_ job:Job,folder:URL,control:TransferControl=TransferControl(),trace:MediaTrace?,progress:@escaping(Double,String)->Void)throws -> SavedFile {
-    if let tracks=job.browserTracks {return try publishBrowserTransfer(job,tracks,folder,control,progress)}
+    if let tracks=job.browserTracks {
+        var local=job
+        if let origin=job.hlsOrigin {
+            let staging=browserTransferFolder(job.id)
+            if job.preferOffline==true,!fm.fileExists(atPath:staging.appendingPathComponent("checkpoint").path),
+               let offline=try OfflineMovie.fetch(job,origin,control,progress){return offline}
+            local.browserBytes=try receiveHLS(job,origin,tracks,control,progress)
+        }
+        return try publishBrowserTransfer(local,tracks,folder,control,progress)
+    }
     var u=try resolveShare(checked(job.url))
     if job.format.hasPrefix("preview-"),SocialLink.site(u) != nil {
         let choices=try socialPreviews(u)
@@ -765,11 +789,11 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
         throw Problem("Kaynak MKV veya MP4 içine kayıpsız aktarılamadı.")
     }
     let output:URL
-    if direct(u) {
+    if direct(u) || job.safariMP4==true {
         let tmp=work.appendingPathComponent("veri"), headFile=work.appendingPathComponent("yanit")
         let meta=work.appendingPathComponent("dogrulama")
         let prior=(try? String(contentsOf:meta,encoding:.utf8)) ?? validator(headers((try? String(contentsOf:headFile,encoding:.isoLatin1)) ?? ""))
-        let h=try? run("/usr/bin/curl",["-fsIL","--max-time","8","--proto","=http,https","--proto-redir","=http,https","--",u.absoluteString])
+        let h=try? run("/usr/bin/curl",["-q","-g","-fsIL","--max-time","8","--proto","=http,https","--proto-redir","=http,https","--",u.absoluteString])
         let current=headers(String(decoding:h ?? Data(),as:UTF8.self))
         var total=current["content-length"].flatMap(Int64.init)
         // Foundation can cache resourceValues on the same URL while curl is writing.
@@ -853,7 +877,7 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
             }
             throw Problem("Dosya boyutu veya devam aralığı doğrulanamadı. Yeniden Başlat seçeneğini kullanın.",reason:"partial")
         }
-        output=try publish(tmp,u.pathExtension.lowercased())
+        output=try publish(tmp,job.safariMP4==true ? "mp4":u.pathExtension.lowercased())
     } else {
         let context=SafariRequestContext.jobs.object(forKey:job.id as NSUUID)
         try checkExtractorResume(work,u,job.format,context?.source==u ? context:nil)
@@ -955,5 +979,200 @@ final class MediaTrace {
         }
         add(stage,error == nil ? "ok":"fail",fields)
         _=try? traceCommand(["action":"record","op":op,"events":events])
+    }
+}
+
+// A Safari handoff is a finite, validated VOD plan, never a command or a
+// playlist for ffmpeg to fetch. Only the app performs the subsequent GETs.
+private final class HLSRequests:NSObject,URLSessionDownloadDelegate,@unchecked Sendable {
+    func urlSession(_ session:URLSession,task:URLSessionTask,willPerformHTTPRedirection response:HTTPURLResponse,
+                    newRequest request:URLRequest,completionHandler:@escaping(URLRequest?)->Void){completionHandler(nil)}
+    func urlSession(_ session:URLSession,downloadTask:URLSessionDownloadTask,didFinishDownloadingTo location:URL){}
+    func urlSession(_ session:URLSession,downloadTask:URLSessionDownloadTask,didWriteData:Int64,
+                    totalBytesWritten:Int64,totalBytesExpectedToWrite:Int64){
+        if totalBytesWritten>24*1024*1024 {downloadTask.cancel()}
+    }
+}
+private final class HLSRead:@unchecked Sendable {
+    let done=DispatchSemaphore(value:0)
+    var result:Result<Data,Error> = .failure(Problem("Parça alınamadı.",reason:"network"))
+    // Some system resolver configurations only work through the system
+    // curl transport. Preserve the same HTTPS, range, origin and CORS checks.
+    private static func resolveWithCurl(_ request:URLRequest,_ plan:HLSPlan,_ n:Int,_ origin:URL)throws->Data {
+        let destination=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? fm.removeItem(at:destination)}
+        let url=plan.url(n)
+        var args=["-q","-g","-sS","--proto","=https","--max-time","30","--max-filesize","25165824",
+                  "-D","-","-o",destination.path,"-w","\n%{http_code}"]
+        for (key,value) in request.allHTTPHeaderFields ?? [:]{args+=["-H",key+": "+value]}
+        guard let output=try? run("/usr/bin/curl",args+["--",url.absoluteString]) else{
+            throw Problem("Medya sunucusuna ulaşılamadı.",reason:"network")
+        }
+        let text=String(decoding:output,as:UTF8.self)
+        let size=Int64(try destination.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0)
+        guard let code=Int(text.suffix(3)),let http=HTTPURLResponse(url:url,statusCode:code,httpVersion:nil,headerFields:headers(text)),
+              plan.accepts(http,index:n,source:origin,size:size) else{
+            throw Problem("Parça doğrulanamadı (HTTP "+String(text.suffix(3))+").",reason:Recovery.retryable.contains(Int(text.suffix(3)) ?? 0) ? "network":"partial")
+        }
+        return try Data(contentsOf:destination)
+    }
+    init(_ session:URLSession,_ plan:HLSPlan,_ n:Int,_ origin:URL){
+        let url=plan.url(n)
+        var request=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:25)
+        request.setValue(origin.absoluteString+"/",forHTTPHeaderField:"Referer")
+        if url.host != origin.host || url.port != origin.port {request.setValue(origin.absoluteString,forHTTPHeaderField:"Origin")}
+        if let r=plan.span(n){request.setValue("bytes=\(r.start)-\(r.end)",forHTTPHeaderField:"Range")}
+        let original=request
+        session.downloadTask(with:request){file,response,error in
+            if (error as? URLError)?.code == .cannotFindHost {
+                DispatchQueue.global(qos:.utility).async {
+                    self.result=Result{try Self.resolveWithCurl(original,plan,n,origin)}
+                    self.done.signal()
+                }
+                return
+            }
+            defer{self.done.signal()}
+            self.result=Result {
+                guard error==nil,let http=response as? HTTPURLResponse,let file else{throw Problem("Parça bağlantısı kesildi (\((error as NSError?)?.code ?? 0)).",reason:"network")}
+                let size=Int64(try file.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0)
+                guard plan.accepts(http,index:n,source:origin,size:size),
+                      http.expectedContentLength<0 || http.expectedContentLength==size else{
+                    throw Problem("Parça \(n+1) doğrulanamadı (HTTP \(http.statusCode)).",reason:Recovery.retryable.contains(http.statusCode) ? "network":"partial")
+                }
+                return try Data(contentsOf:file)
+            }
+        }.resume()
+    }
+}
+private struct HLSCursor:Codable {
+    var next:Int
+    var sizes:[Int]
+}
+func receiveHLS(_ job:Job,_ origin:URL,_ tracks:[String],_ control:TransferControl,
+                _ progress:(Double,String)->Void)throws->[Int] {
+    let dir=browserTransferFolder(job.id)
+    guard try dir.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink != true else{throw Problem("Geçersiz aktarım klasörü.")}
+    let plan=try HLSPlan.read(dir,origin:origin)
+    guard tracks==plan.tracks.map({$0.ts ? "ts":"mp4"}) else{throw Problem("Aktarım planı değişti.")}
+    let checkpoint=dir.appendingPathComponent("checkpoint")
+    var cursor=HLSCursor(next:0,sizes:Array(repeating:0,count:tracks.count))
+    if fm.fileExists(atPath:checkpoint.path){
+        cursor=try JSONDecoder().decode(HLSCursor.self,from:Data(contentsOf:checkpoint))
+        guard (0...plan.count).contains(cursor.next),cursor.sizes.count==tracks.count,
+              cursor.sizes.allSatisfy({(0...8*1024*1024*1024).contains($0)}) else{throw Problem("Geçersiz devam bilgisi.")}
+    }
+    var files=[FileHandle]()
+    defer{for file in files {try? file.close()}}
+    for (i,ext) in tracks.enumerated(){
+        let path=dir.appendingPathComponent("\(i)."+ext)
+        let fd=Darwin.open(path.path,O_CREAT|O_WRONLY|O_NOFOLLOW,0o600)
+        guard fd>=0 else{throw Problem("Aktarım dosyası açılamadı.")}
+        let file=FileHandle(fileDescriptor:fd,closeOnDealloc:true)
+        files.append(file)
+        let saved=UInt64(cursor.sizes[i])
+        guard try file.seekToEnd()>=saved else{throw Problem("Kısmi dosya eksik.")}
+        try file.truncate(atOffset:saved);try file.seek(toOffset:saved)
+    }
+    let config=URLSessionConfiguration.ephemeral
+    config.httpCookieStorage=nil;config.urlCredentialStorage=nil;config.urlCache=nil
+    config.httpMaximumConnectionsPerHost=4
+    config.timeoutIntervalForResource=90
+    let session=URLSession(configuration:config,delegate:HLSRequests(),delegateQueue:nil)
+    defer{session.invalidateAndCancel()}
+    var pending=[Int:HLSRead](),meter=RateMeter()
+    var bytes=Int64(cursor.sizes.reduce(0,+))
+    _=meter.update(bytes,total:nil)
+    progress(0.8*Double(cursor.next)/Double(plan.count),"Kelebek devraldı · Safari kapatılabilir")
+    for n in cursor.next..<plan.count {
+        try control.check()
+        for k in n..<min(plan.count,n+4) where pending[k]==nil {pending[k]=HLSRead(session,plan,k,origin)}
+        guard let read=pending.removeValue(forKey:n) else{throw Problem("Parça sırası bozuldu.")}
+        while read.done.wait(timeout:.now()+0.1) == .timedOut {try control.check()}
+        try control.check()
+        let data=try read.result.get()
+        let i=n<plan.tracks[0].urls.count ? 0:1
+        bytes+=Int64(data.count)
+        guard bytes<=8*1024*1024*1024 else{throw Problem("Safari aktarımı 8 GiB sınırına ulaştı.")}
+        try files[i].write(contentsOf:data)
+        cursor.sizes[i]+=data.count;cursor.next=n+1
+        try JSONEncoder().encode(cursor).write(to:checkpoint,options:.atomic)
+        let estimate=cursor.next>=2 ? bytes*Int64(plan.count)/Int64(cursor.next):nil
+        let detail=meter.update(bytes,total:estimate).detail.replacingOccurrences(of:" / ",with:" / ≈")
+        progress(0.8*Double(cursor.next)/Double(plan.count),"\(cursor.next)/\(plan.count) parça · "+detail)
+    }
+    return cursor.sizes
+}
+
+// Opt-in, system-managed offline packages. Keep portable MKV/MP4 as the
+// default and retain exact-segment acquisition for ambiguous audio groups.
+private final class OfflineMovie:NSObject,AVAssetDownloadDelegate,@unchecked Sendable {
+    private let done=DispatchSemaphore(value:0)
+    private var location:URL?
+    private var successful=false
+    func urlSession(_ session:URLSession,assetDownloadTask task:AVAssetDownloadTask,willDownloadTo url:URL){location=url}
+    func urlSession(_ session:URLSession,assetDownloadTask task:AVAssetDownloadTask,didFinishDownloadingTo url:URL){location=url}
+    func urlSession(_ session:URLSession,task:URLSessionTask,didCompleteWithError error:Error?){
+        successful=error==nil
+        done.signal()
+    }
+    static func fetch(_ job:Job,_ origin:URL,_ control:TransferControl,_ progress:(Double,String)->Void)throws->SavedFile? {
+        let plan=try HLSPlan.read(browserTransferFolder(job.id),origin:origin)
+        guard let first=plan.tracks.first,let url=first.playlist,let duration=job.expectedDuration,
+              plan.tracks.count==1 || first.language != nil else{return nil}
+        let asset=AVURLAsset(url:url,options:[AVURLAssetHTTPCookiesKey:[HTTPCookie]()])
+        let config=AVAssetDownloadConfiguration(asset:asset,title:job.title)
+        if let h=job.expectedHeight,h>0 {
+            let predicate=AVAssetVariantQualifier.predicate(forPresentationHeight:CGFloat(h),operatorType:.equalTo)
+            config.primaryContentConfiguration.variantQualifiers=[AVAssetVariantQualifier(predicate:predicate)]
+        }
+        if let language=first.language {
+            guard let group=asset.mediaSelectionGroup(forMediaCharacteristic:.audible),
+                  let selection=asset.preferredMediaSelection.mutableCopy() as? AVMutableMediaSelection,
+                  let option=group.options.first(where:{$0.extendedLanguageTag?.lowercased()==language.lowercased()}) else{return nil}
+            selection.select(option,in:group)
+            config.primaryContentConfiguration.mediaSelections=[selection]
+        }
+        try control.check()
+        let delegate=OfflineMovie()
+        let settings=URLSessionConfiguration.background(withIdentifier:"tr.kelebek.indir.offline."+job.id.uuidString)
+        settings.isDiscretionary=false;settings.httpCookieStorage=nil;settings.urlCredentialStorage=nil
+        settings.httpShouldSetCookies=false
+        let queue=OperationQueue();queue.maxConcurrentOperationCount=1
+        let session=AVAssetDownloadURLSession(configuration:settings,assetDownloadDelegate:delegate,delegateQueue:queue)
+        defer{session.finishTasksAndInvalidate()}
+        let task=session.makeAssetDownloadTask(downloadConfiguration:config)
+        task.resume()
+        var meter=RateMeter(),last=Date(),previous:Int64=0
+        var stopping=false
+        while delegate.done.wait(timeout:.now()+0.4) == .timedOut {
+            if stopping {continue}
+            if (try? control.check())==nil || Date().timeIntervalSince(last)>90 {
+                stopping=true;task.cancel();continue
+            }
+            let bytes=max(0,task.countOfBytesReceived)
+            let f=task.progress.fractionCompleted
+            if bytes>previous {previous=bytes;last=Date()}
+            let estimate=f>0.001 && f<=1 && bytes>0 ? Int64(min(1e18,Double(bytes)/f)):nil
+            let sample=meter.update(bytes,total:estimate)
+            progress(f.isFinite ? max(0,min(0.99,f)):0,"Apple çevrimdışı · "+sample.detail.replacingOccurrences(of:" / ",with:" / ≈"))
+        }
+        guard let package=delegate.location,package.isFileURL,package.pathExtension=="movpkg" else{try control.check();return nil}
+        var keep=false
+        defer{if !keep {try? fm.removeItem(at:package)}}
+        try control.check()
+        let local=AVURLAsset(url:package)
+        guard delegate.successful,local.assetCache?.isPlayableOffline==true,local.isPlayable,!local.hasProtectedContent,
+              abs(local.duration.seconds-duration)<3,let video=local.tracks(withMediaType:.video).first,
+              video.naturalSize.height>0, (job.expectedHeight ?? 0)==0 || Int(video.naturalSize.height)==job.expectedHeight,
+              job.expectsAudio != true || !local.tracks(withMediaType:.audio).isEmpty else{return nil}
+        var output=try SavedFile(package)
+        let files=fm.enumerator(at:package,includingPropertiesForKeys:[.fileSizeKey])
+        var size:Int64=0
+        while let file=files?.nextObject() as? URL {size+=Int64((try? file.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0)}
+        guard size>0 else{return nil}
+        output.bytes=size
+        output.dimensions="\(Int(video.naturalSize.width))×\(Int(video.naturalSize.height))"
+        keep=true
+        return output
     }
 }

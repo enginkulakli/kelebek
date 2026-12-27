@@ -51,13 +51,10 @@ s=Path('ios/Transfers.swift').read_text()
 def section(a,b):
     start=s.index(a)
     return s[start:s.index(b,start)]
-plan=Path('ios/Inbox.swift').read_text().split('struct HLSPlan:Codable')[1].split('\n}')[0]
 swift='''
 import Foundation
 enum Inbox {static func playerRoot(_ s:String?)->String?{nil}}
 enum Resolver {static func request(_ u:URL,source:URL)->URLRequest{URLRequest(url:u)}}
-struct HLSPlan:Codable'''+plan+'''
-}
 '''+section('enum Phase:', 'final class Transfers')+'''
 final class Transfers:NSObject,URLSessionDownloadDelegate,@unchecked Sendable {
     static let root=URL(fileURLWithPath:CommandLine.arguments[1])

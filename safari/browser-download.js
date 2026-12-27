@@ -388,7 +388,7 @@ const browserMedia = (() => {
     if(signal.aborted)fail('İndirme iptal edildi.','cancelled');
     try {
       if(choice.handoff){
-        const plan=tracks.map((t,i)=>({...(i===0 && choice.iosNative ? {
+        const plan=tracks.map((t,i)=>({...(i===0 && (choice.iosNative || choice.desktopPlan) ? {
           playlist:choice.nativeMaster||choice.video,language:choice.nativeAudio,expectsAudio:!!choice.expectsAudio
         }:{}),ts:t.extension==='ts',urls:t.parts.map(p=>p.url),
           ranges:t.parts.map(p=>p.range?{start:p.range.start,end:p.range.end}:null)}));
@@ -441,7 +441,9 @@ const browserMedia = (() => {
           choice.handoff=false;
           choice.onBrowserOnly?.(reason);
         }else{
-        await relay('begin',{plan:true,tracks:['mp4'],duration:tracks[0].duration,height:choice.height||0});
+        const accepted=await relay('begin',{plan:true,tracks:['mp4'],duration:tracks[0].duration,height:choice.height||0,
+          width:choice.width||0,turkish:choice.turkish===true,expectsAudio:!!choice.expectsAudio || tracks.length===2});
+        if(choice.desktopPlan && !accepted.plan)fail('Kelebek uygulamasını güncelleyin.','unsupported');
         for(let n=0;n<bytes.length;n+=49152){
           await checkpoint();
           await relay('chunk',{track:0,index,data:btoa(String.fromCharCode(...bytes.subarray(n,n+49152)))});
