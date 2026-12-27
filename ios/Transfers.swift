@@ -32,6 +32,7 @@ struct Download:Identifiable,Codable {
         guard let f=downloadFraction else{return "Video indiriliyor"}
         return "%"+String(min(99,Int(f*100)))+" · Video indiriliyor"
     }
+    var processingExpired:Bool?
     var bufferedParts:[Int:Int64]?
     var folder:URL {Transfers.root.appendingPathComponent(id.uuidString+".hls",isDirectory:true)}
     var videoPart:URL {file.appendingPathExtension("video.mp4")}
@@ -69,6 +70,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     private var plans=[UUID:HLSPlan]()
     private var meters=[UUID:RateMeter]()
     private var tasks=[UUID:URLSessionDownloadTask]()
+    private var backgroundQueue=false
     private static let windowSize=128
     private var ahead=[UUID:[Int:URLSessionDownloadTask]]()
     private struct Pipeline {
@@ -271,14 +273,14 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         catch{pendingRefresh=false} // URLSession works independently of refresh permission.
     }
     func refreshTransfers(){
+        backgroundQueue=UIApplication.shared.applicationState == .background
         guard ready else{return}
         for (id,task) in tasks {
             guard let i=index(id),[.active,.retry].contains(jobs[i].phase) else{continue}
             if task.state == .suspended {task.resume()}
             let received=task.countOfBytesReceived
-            if received>0 && task.state == .running {
-                let offset=jobs[i].partIndex == nil ? 0 : (jobs[i].savedBytes ?? 0)
-                if offset+received>jobs[i].sample.bytes {
+            if task.state == .running {
+                if (jobs[i].partIndex == nil ? received:self.received(jobs[i]))>jobs[i].sample.bytes {
                     urlSession(session,downloadTask:task,didWriteData:0,totalBytesWritten:received,
                                totalBytesExpectedToWrite:task.countOfBytesExpectedToReceive)
                 }
@@ -303,6 +305,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
                 active.expirationHandler={ [weak self,weak active] in
                     DispatchQueue.main.async {
                         guard let self,let active,self.continuing[id] === active else{return}
+                        self.markExpiration(id)
                         self.finishTime(id,false)
                         // The processing grant is separate from the background
                         // URLSession. Only an explicit user pause cancels its task.
@@ -334,9 +337,30 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         let subtitle=row.activityLabel
         if task.subtitle != subtitle {task.updateTitle("Kelebek",subtitle:subtitle)}
         let value=row.phase == .checking ? 9900:min(9900,Int64((row.downloadFraction ?? 0)*10000))
-        if value>progress.completedUnitCount {progress.completedUnitCount=value}
+        var units=value
+        if let total=row.partCount,total>0,row.phase == .active {
+            let running=Array(ahead[id]?.values ?? [:].values)+[tasks[id]].compactMap{$0}
+            let partial=running.reduce(0.0){ sum,t in
+                let expected=t.countOfBytesExpectedToReceive
+                guard expected>0 else{return sum}
+                return sum+min(0.99,Double(max(0,t.countOfBytesReceived))/Double(expected))
+            }
+            units=min(9900,units+Int64(partial*10000/Double(total)))
+        }
+        if units>progress.completedUnitCount {progress.completedUnitCount=units}
     }
 
+    private func markExpiration(_ id:UUID){
+        guard let i=index(id),tasks[id] != nil else{return}
+        jobs[i].processingExpired=true
+    }
+    func enterBackground(){
+        backgroundQueue=true
+        for row in jobs where row.phase == .active && row.partIndex != nil && tasks[row.id] != nil {
+            prefetch(row)
+        }
+        flush()
+    }
     func flush(){save();scheduleRefresh()}
     func add(_ source:URL,_ choice:MediaChoice) {
         guard ready,writable else{return}
@@ -405,9 +429,12 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         // Bound out-of-order files on disk, without blocking the next missing part.
         let buffered=row.bufferedParts?.values.reduce(Int64(0),+) ?? 0
         guard buffered<96*1024*1024 else{return}
+        // Submit a bounded batch before suspension. URLSession schedules the network work.
+        let tune=pipeline[id,default:Pipeline()]
+        let depth=backgroundQueue && tune.hold==0 && tune.limit>=3 ? 18:tune.limit
         for n in (first+1)..<min(first+Self.windowSize,plan.count) where ahead[id]?[n]==nil && row.bufferedParts?[n]==nil {
             // Reserve one slot for the first missing part.
-            if (ahead[id]?.count ?? 0)>=pipeline[id,default:Pipeline()].limit-1 {break}
+            if (ahead[id]?.count ?? 0)>=depth-1 {break}
             let task=session.downloadTask(with:partRequest(row,plan,n))
             task.taskDescription=id.uuidString+":"+String(n)
             ahead[id,default:[:]][n]=task
@@ -430,6 +457,28 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             self.pipeline[id]?.limit+=1
             self.prefetch(self.jobs[i])
             if self.pipeline[id]?.limit != 6 {self.fillIdleSlots(id,head,before)}
+        }
+    }
+    private func watchHead(_ id:UUID,_ task:URLSessionDownloadTask,_ n:Int,_ baseline:Int,_ bytes:Int64){
+        DispatchQueue.main.asyncAfter(deadline:.now()+2.5) { [weak self,weak task] in
+            guard let self,let task,self.tasks[id] === task,task.state == .running,
+                  let i=self.index(id),self.jobs[i].partIndex==n,self.jobs[i].phase == .active,
+                  !self.serial.contains(id),self.jobs[i].attempts==0 else{return}
+            let now=task.countOfBytesReceived
+            let peers=(self.jobs[i].bufferedParts?.count ?? 0)-baseline
+            if now != bytes || peers<2 {
+                self.watchHead(id,task,n,baseline,now)
+                return
+            }
+            if let http=task.response as? HTTPURLResponse {
+                guard [200,206].contains(http.statusCode) else{return}
+            }
+            // Keep large partial downloads. Retry a small stalled segment only once.
+            guard now<=256*1024 else{return}
+            self.tasks[id]=nil
+            task.cancel()
+            self.jobs[i].attempts+=1
+            self.start(id)
         }
     }
     private func start(_ id:UUID, delay:Int=0) {
@@ -474,20 +523,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
                 if !serial.contains(id),pipeline[id]?.hold==0,(pipeline[id]?.limit ?? 6)<6 {
                     fillIdleSlots(id,task,received(jobs[i]))
                 }
-                for (seconds,peers) in [(2,8),(6,2)] {
-                    DispatchQueue.main.asyncAfter(deadline:.now()+Double(seconds)) { [weak self,weak task] in
-                        // A fast peer group can expose a stalled request early.
-                        guard let self,let task,self.tasks[id] === task,
-                              task.state == .running,task.response==nil,task.countOfBytesReceived==0,
-                              let i=self.index(id),self.jobs[i].partIndex==n,
-                              self.jobs[i].phase == .active,!self.serial.contains(id),
-                              (self.jobs[i].bufferedParts?.count ?? 0)>=baseline+peers else{return}
-                        self.tasks[id]=nil
-                        task.cancel()
-                        self.jobs[i].attempts+=1
-                        self.start(id)
-                    }
-                }
+                watchHead(id,task,n,baseline,task.countOfBytesReceived)
             }
         }
         if UIApplication.shared.applicationState == .background {scheduleRefresh()}
@@ -596,7 +632,8 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         jobs[i].phase = .active
         defer {report(id)}
         if let n=jobs[i].partIndex,let count=jobs[i].partCount {
-            jobs[i].note="Parça \(n+1)/\(count) · \(1+(ahead[id]?.count ?? 0)) etkin istek · Safari kapatılabilir"
+            let queue=backgroundQueue ? "planlanan istek":"etkin istek"
+            jobs[i].note="Parça \(n+1)/\(count) · \(1+(ahead[id]?.count ?? 0)) \(queue) · Safari kapatılabilir"
             let saved=jobs[i].savedBytes ?? 0
             let estimate:Int64?=n>=2 ? saved*Int64(count)/Int64(n):nil
             jobs[i].sample=meters[id,default:RateMeter()].update(received(jobs[i]),total:estimate)
@@ -649,6 +686,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
                 let bytes=received(jobs[i])
                 jobs[i].sample=meters[row.id,default:RateMeter()].update(bytes,total:row.sample.total)
                 prefetch(jobs[i])
+                report(row.id)
                 save()
             } catch {
                 let http=task.response as? HTTPURLResponse

@@ -33,9 +33,16 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length',str(len(body)))
         self.end_headers()
         try:
+            if case=='partial' and n==0:
+                self.server.partial+=1
+                if self.server.partial==1:
+                    self.wfile.write(body[:4096])
+                    time.sleep(5)
+                    self.wfile.write(body[4096:])
+                    return
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
-            assert (case=='stall' and n==0) or (case in ('temporary','reject') and n==2)
+            assert (case in ('stall','partial') and n==0) or (case in ('temporary','reject') and n==2)
 
 s=Path('ios/Transfers.swift').read_text()
 def section(a,b):
@@ -62,10 +69,11 @@ final class Transfers:NSObject,URLSessionDownloadDelegate,@unchecked Sendable {
         if let row=jobs.first,let first=row.partIndex,first>4 && first<12 {
             if mode=="temporary" {precondition(!serial.contains(row.id))}
             if mode=="reject" {precondition(serial.contains(row.id))}
-            if mode != "stall" {precondition(row.sample.speed>0)}
+            if mode != "stall" && mode != "partial" && mode != "background" {precondition(row.sample.speed>0)}
         }
         return true
     }
+    func report(_ id:UUID){}
     func finishTime(_ id:UUID,_ success:Bool){}
     func failure(_ i:Int,_ message:String,transient:Bool){fatalError(message)}
     var started=Date()
@@ -95,6 +103,12 @@ final class Transfers:NSObject,URLSessionDownloadDelegate,@unchecked Sendable {
         if name=="serial"{serial.insert(row.id)}
         started=Date()
         start(row.id)
+        if mode=="background" {
+            backgroundQueue=true
+            prefetch(row)
+            precondition(ahead[row.id]?.count==17)
+            backgroundQueue=false
+        }
     }
     func validate(_ id:UUID){
         let count=jobs[0].partCount!
@@ -104,7 +118,9 @@ final class Transfers:NSObject,URLSessionDownloadDelegate,@unchecked Sendable {
             precondition(data==Data(repeating:UInt8(n),count:65536))
         }
         print(mode,Date().timeIntervalSince(started))
-        if mode=="stall"{exit(0)}
+        if mode=="stall"{run("partial");return}
+        if mode=="partial"{run("background");return}
+        if mode=="background"{exit(0)}
         if mode=="reject"{run("idle");return}
         if mode=="idle"{run("stall");return}
         run(mode=="serial" ? "parallel":mode=="parallel" ? "temporary":"reject")
@@ -122,6 +138,7 @@ dispatchMain()
 '''
 with tempfile.TemporaryDirectory() as path,ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
     server.idle=[]
+    server.partial=0
     server.first=0
     server.starts=[]
     server.temporary=False
@@ -131,6 +148,7 @@ with tempfile.TemporaryDirectory() as path,ThreadingHTTPServer(('127.0.0.1',0),H
     file.write_text(swift)
     subprocess.run(['xcrun','swiftc','-module-cache-path','build/expiration-cache','shared/TransferCore.swift',str(file),'-o',path+'/test'],check=True)
     subprocess.run([path+'/test',path,str(server.server_port)],check=True,timeout=40)
+    assert server.partial==2
     assert server.rejected and server.temporary
     gap=max(b-a for a,b in zip(server.starts,server.starts[1:]))
     print("max request gap",round(gap,3))

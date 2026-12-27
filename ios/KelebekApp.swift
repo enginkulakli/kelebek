@@ -26,7 +26,7 @@ final class AppDelegate:NSObject,UIApplicationDelegate,UNUserNotificationCenterD
         WindowGroup {
             Home().environmentObject(transfers)
                 .tint(Color(uiColor:UIColor { traits in traits.userInterfaceStyle == .dark ? UIColor(red:0.44,green:0.97,blue:0.72,alpha:1) : UIColor(red:0.01,green:0.35,blue:0.25,alpha:1) }))
-                .onChange(of:phase){_,next in if next != .active {transfers.flush()}else{transfers.refreshTransfers()}}
+                .onChange(of:phase){_,next in if next == .background {transfers.enterBackground()}else if next == .active {transfers.refreshTransfers()}else{transfers.flush()}}
         }
     }
 }
@@ -166,6 +166,9 @@ private struct Home:View {
             }else if let f=row.sample.fraction {ProgressView(value:f)}else if row.phase == .active {ProgressView()}
             Text(row.phase == .active ? (row.partIndex != nil ? row.sample.detail.replacingOccurrences(of:" / ",with:" / ≈").replacingOccurrences(of:"Kalan ",with:"Kalan ≈"):row.sample.detail):TransferSample.amount(Double(row.sample.bytes))+" · "+row.quality)
                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            if row.processingExpired==true && row.phase == .active {
+                Text("iOS ek çalışma süresini sonlandırdı. İndirme görevi hâlâ etkin.").font(.caption)
+            }
             if !row.note.isEmpty {Text(row.note).font(.caption)}
             HStack {
                 if [.active,.retry].contains(row.phase) {Button("Duraklat"){transfers.pause(row.id)}}

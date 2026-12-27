@@ -13,7 +13,8 @@ struct DispatchQueue {
 }
 final class Transfers {
     var continuing=[Int:Grant]()
-    var saves=0, pauses=0
+    var saves=0, pauses=0, expirations=0
+    func markExpiration(_ id:Int){expirations+=1}
     func finishTime(_ id:Int,_ success:Bool){
         precondition(!success)
         continuing[id]=nil
@@ -34,7 +35,7 @@ old.expirationHandler!()
 precondition(transfers.continuing[1] === current && transfers.saves==0)
 current.expirationHandler!()
 current.expirationHandler!()
-precondition(transfers.continuing.isEmpty && transfers.saves==1 && transfers.pauses==0)
+precondition(transfers.continuing.isEmpty && transfers.saves==1 && transfers.pauses==0 && transfers.expirations==1)
 print("IOS_EXPIRATION_WITHOUT_PAUSE_OK")
 SWIFT
 } > "$tmp/main.swift"
