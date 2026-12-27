@@ -52,6 +52,12 @@ final class Transfers:NSObject,URLSessionDownloadDelegate,@unchecked Sendable {
         let base=URL(string:"http://127.0.0.1:"+CommandLine.arguments[2]+"/"+name+"/")!
         let urls=(0..<18).map{base.appendingPathComponent(String($0))}
         let row=Download(source:base,url:urls[0],partIndex:0,partCount:18,savedBytes:0,quality:"",height:0,title:"")
+        var probe=row
+        probe.partIndex=7
+        probe.bufferedParts=[8:65536,9:65536]
+        precondition(probe.activityLabel=="%50 · Video indiriliyor")
+        probe.phase = .checking
+        precondition(probe.activityLabel=="Video doğrulanıyor")
         jobs=[row]
         try! fm.createDirectory(at:row.folder,withIntermediateDirectories:true)
         plans[row.id]=HLSPlan(tracks:[.init(ts:true,urls:urls,ranges:nil)])

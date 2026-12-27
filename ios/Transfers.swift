@@ -19,6 +19,19 @@ struct Download:Identifiable,Codable {
     var partIndex:Int?
     var partCount:Int?
     var savedBytes:Int64?
+    var downloadFraction:Double? {
+        if let n=partIndex,let count=partCount,count>0 {
+            return min(1,Double(n+(bufferedParts?.count ?? 0))/Double(count))
+        }
+        guard let f=sample.fraction else{return nil}
+        if audioURL != nil {return fetchingAudio==true ? 0.9+0.1*f:0.9*f}
+        return f
+    }
+    var activityLabel:String {
+        if phase == .checking {return "Video doğrulanıyor"}
+        guard let f=downloadFraction else{return "Video indiriliyor"}
+        return "%"+String(min(99,Int(f*100)))+" · Video indiriliyor"
+    }
     var bufferedParts:[Int:Int64]?
     var folder:URL {Transfers.root.appendingPathComponent(id.uuidString+".hls",isDirectory:true)}
     var videoPart:URL {file.appendingPathExtension("video.mp4")}
@@ -90,7 +103,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             guard let id=jobID(task),let i=index(id),
                   [.active,.retry].contains(jobs[i].phase),task.state != .completed,task.state != .canceling else{continue}
             if let n=partNumber(task),let first=jobs[i].partIndex,n != first {
-                guard n>first,n<min(first+3,jobs[i].partCount ?? 0),jobs[i].bufferedParts?[n]==nil else{task.cancel();continue}
+                guard n>first,n<min(first+6,jobs[i].partCount ?? 0),jobs[i].bufferedParts?[n]==nil else{task.cancel();continue}
                 if let old=ahead[id]?[n],old !== task {task.cancel();continue}
                 ahead[id,default:[:]][n]=task
             } else {
@@ -268,7 +281,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             }) else{return}
             registered.insert(id)
         }
-        let request=BGContinuedProcessingTaskRequest(identifier:name,title:"Kelebek",subtitle:"Video indiriliyor")
+        let request=BGContinuedProcessingTaskRequest(identifier:name,title:"Kelebek",subtitle:jobs[i].activityLabel)
         request.strategy = .fail
         requested.insert(id)
         do{try scheduler.submit(request)}catch{requested.remove(id)}
@@ -286,13 +299,9 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         let row=jobs[i]
         let progress=task.progress
         if progress.totalUnitCount != 10000 {progress.totalUnitCount=10000}
-        var fraction=row.sample.fraction ?? 0
-        if let n=row.partIndex,let count=row.partCount,count>0 {
-            fraction=Double(n)/Double(count)
-        }else if row.audioURL != nil {
-            fraction=(row.fetchingAudio==true ? 0.9:0)+fraction*(row.fetchingAudio==true ? 0.1:0.9)
-        }
-        let value=row.phase == .checking ? 9900:Int64(min(1,max(0,fraction))*9800)
+        let subtitle=row.activityLabel
+        if task.subtitle != subtitle {task.updateTitle("Kelebek",subtitle:subtitle)}
+        let value=row.phase == .checking ? 9900:min(9900,Int64((row.downloadFraction ?? 0)*10000))
         if value>progress.completedUnitCount {progress.completedUnitCount=value}
     }
 
@@ -340,7 +349,9 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
               let plan=plans[id] ?? (try? HLSPlan.read(row.folder,origin:row.source)),
               first>=0,first<plan.count else{return}
         plans[id]=plan
-        for n in (first+1)..<min(first+3,plan.count) where ahead[id]?[n]==nil && row.bufferedParts?[n]==nil {
+        for n in (first+1)..<min(first+6,plan.count) where ahead[id]?[n]==nil && row.bufferedParts?[n]==nil {
+            // Keep two requests in flight even if the first segment is slow.
+            if (ahead[id]?.count ?? 0)>=2 {break}
             let task=session.downloadTask(with:partRequest(row,plan,n))
             task.taskDescription=id.uuidString+":"+String(n)
             ahead[id,default:[:]][n]=task
@@ -477,7 +488,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         guard let id=jobID(task),let i=index(id),
               [.active,.retry].contains(jobs[i].phase), !stopping.contains(id) else{return nil}
         if let n=partNumber(task),let first=jobs[i].partIndex,n != first {
-            guard n>first,n<min(first+3,jobs[i].partCount ?? 0),jobs[i].bufferedParts?[n]==nil else{return nil}
+            guard n>first,n<min(first+6,jobs[i].partCount ?? 0),jobs[i].bufferedParts?[n]==nil else{return nil}
             if !ready && ahead[id]?[n]==nil {ahead[id,default:[:]][n]=task as? URLSessionDownloadTask}
             return ahead[id]?[n] === task ? i:nil
         }
@@ -492,7 +503,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         jobs[i].phase = .active
         defer {report(id)}
         if let n=jobs[i].partIndex,let count=jobs[i].partCount {
-            jobs[i].note="Parça \(n+1)/\(count) · Safari kapatılabilir"
+            jobs[i].note="Parça \(n+1)/\(count) · \(1+(ahead[id]?.count ?? 0)) etkin istek · Safari kapatılabilir"
             let saved=jobs[i].savedBytes ?? 0
             let estimate:Int64?=n>=2 ? saved*Int64(count)/Int64(n):nil
             jobs[i].sample=meters[id,default:RateMeter()].update(received(jobs[i]),total:estimate)
@@ -539,6 +550,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
                 var buffered=row.bufferedParts ?? [:]
                 buffered[n]=size
                 jobs[i].bufferedParts=buffered
+                prefetch(jobs[i])
                 save()
             } catch {serial.insert(row.id);stopAhead(row.id)}
             return
