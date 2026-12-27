@@ -29,6 +29,8 @@ setImmediate(async()=>{
   delete video.controlsList;
   ctx.location=new URL("https://player.example/");
   ctx.document.querySelectorAll=()=>[video];
+  ctx.location=new URL("https://player.example/embed?private=1#test");
+  assert.equal(ctx.detect().items[0].playerOrigin,"https://player.example");
   video.currentSrc="blob:test";
   ctx.performance={getEntriesByType:()=>[{initiatorType:"fetch",name:"https://example.org/v.mp4?x=1"}]};
   assert.equal(ctx.detect().items.length,1);
