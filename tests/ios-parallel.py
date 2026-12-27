@@ -9,7 +9,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         case,number=self.path.strip('/').split('/')
         n=int(number)
-        time.sleep(.12 if n%3==0 else .06)
+        if case=='stall':
+            self.server.starts.append(time.monotonic())
+            if n==0:
+                self.server.first+=1
+            time.sleep(10 if n==0 and self.server.first==1 else .2)
+        else:
+            time.sleep(.12 if n%3==0 else .06)
         if case=='temporary' and n==1 and not self.server.temporary:
             self.server.temporary=True
             self.send_error(503)
@@ -23,7 +29,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type","video/mp2t")
         self.send_header('Content-Length',str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            assert case=='stall' and n==0
 
 s=Path('ios/Transfers.swift').read_text()
 def section(a,b):
@@ -50,7 +59,7 @@ final class Transfers:NSObject,URLSessionDownloadDelegate,@unchecked Sendable {
         if let row=jobs.first,let first=row.partIndex,first>4 && first<12 {
             if mode=="temporary" {precondition(!serial.contains(row.id))}
             if mode=="reject" {precondition(serial.contains(row.id))}
-            precondition(row.sample.speed>0)
+            if mode != "stall" {precondition(row.sample.speed>0)}
         }
         return true
     }
@@ -61,10 +70,11 @@ final class Transfers:NSObject,URLSessionDownloadDelegate,@unchecked Sendable {
     func run(_ name:String){
         mode=name
         let base=URL(string:"http://127.0.0.1:"+CommandLine.arguments[2]+"/"+name+"/")!
-        let urls=(0..<18).map{base.appendingPathComponent(String($0))}
-        let row=Download(source:base,url:urls[0],partIndex:0,partCount:18,savedBytes:0,quality:"",height:0,title:"")
+        let count=name=="stall" ? 100:18
+        let urls=(0..<count).map{base.appendingPathComponent(String($0))}
+        let row=Download(source:base,url:urls[0],partIndex:0,partCount:count,savedBytes:0,quality:"",height:0,title:"")
         var probe=row
-        probe.partIndex=7
+        probe.partIndex=count/2-2
         probe.bufferedParts=[8:65536,9:65536]
         precondition(probe.activityLabel=="%50 · Video indiriliyor")
         probe.phase = .checking
@@ -77,13 +87,15 @@ final class Transfers:NSObject,URLSessionDownloadDelegate,@unchecked Sendable {
         start(row.id)
     }
     func validate(_ id:UUID){
-        precondition(jobs[0].savedBytes==18*65536)
-        for n in 0..<18 {
+        let count=jobs[0].partCount!
+        precondition(jobs[0].savedBytes==Int64(count*65536))
+        for n in 0..<count {
             let data=try! Data(contentsOf:jobs[0].folder.appendingPathComponent("part-"+String(n)))
             precondition(data==Data(repeating:UInt8(n),count:65536))
         }
         print(mode,Date().timeIntervalSince(started))
-        if mode=="reject"{exit(0)}
+        if mode=="stall"{exit(0)}
+        if mode=="reject"{run("stall");return}
         run(mode=="serial" ? "parallel":mode=="parallel" ? "temporary":"reject")
     }
 '''+section('    private func jobID(', '        if UIApplication.shared.applicationState == .background {scheduleRefresh()}')+'''
@@ -98,12 +110,17 @@ engine.run("serial")
 dispatchMain()
 '''
 with tempfile.TemporaryDirectory() as path,ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
+    server.first=0
+    server.starts=[]
     server.temporary=False
     server.rejected=False
     Thread(target=server.serve_forever,daemon=True).start()
     file=Path(path)/'main.swift'
     file.write_text(swift)
     subprocess.run(['xcrun','swiftc','-module-cache-path','build/expiration-cache','shared/TransferCore.swift',str(file),'-o',path+'/test'],check=True)
-    subprocess.run([path+'/test',path,str(server.server_port)],check=True,timeout=25)
+    subprocess.run([path+'/test',path,str(server.server_port)],check=True,timeout=40)
     assert server.rejected and server.temporary
+    gap=max(b-a for a,b in zip(server.starts,server.starts[1:]))
+    print("max request gap",round(gap,3))
+    assert gap<2 and server.first==2
     server.shutdown()

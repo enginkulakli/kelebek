@@ -69,6 +69,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     private var plans=[UUID:HLSPlan]()
     private var meters=[UUID:RateMeter]()
     private var tasks=[UUID:URLSessionDownloadTask]()
+    private static let windowSize=128
     private var ahead=[UUID:[Int:URLSessionDownloadTask]]()
     private var serial=Set<UUID>()
     private var retryParallelAt=[UUID:Int]()
@@ -105,7 +106,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             guard let id=jobID(task),let i=index(id),
                   [.active,.retry].contains(jobs[i].phase),task.state != .completed,task.state != .canceling else{continue}
             if let n=partNumber(task),let first=jobs[i].partIndex,n != first {
-                guard n>first,n<min(first+6,jobs[i].partCount ?? 0),jobs[i].bufferedParts?[n]==nil else{task.cancel();continue}
+                guard n>first,n<min(first+Self.windowSize,jobs[i].partCount ?? 0),jobs[i].bufferedParts?[n]==nil else{task.cancel();continue}
                 if let old=ahead[id]?[n],old !== task {task.cancel();continue}
                 ahead[id,default:[:]][n]=task
             } else {
@@ -369,7 +370,10 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
               let plan=plans[id] ?? (try? HLSPlan.read(row.folder,origin:row.source)),
               first>=0,first<plan.count else{return}
         plans[id]=plan
-        for n in (first+1)..<min(first+6,plan.count) where ahead[id]?[n]==nil && row.bufferedParts?[n]==nil {
+        // Bound out-of-order files on disk, without blocking the next missing part.
+        let buffered=row.bufferedParts?.values.reduce(Int64(0),+) ?? 0
+        guard buffered<96*1024*1024 else{return}
+        for n in (first+1)..<min(first+Self.windowSize,plan.count) where ahead[id]?[n]==nil && row.bufferedParts?[n]==nil {
             // Keep two requests in flight even if the first segment is slow.
             if (ahead[id]?.count ?? 0)>=2 {break}
             let task=session.downloadTask(with:partRequest(row,plan,n))
@@ -418,7 +422,25 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         if row.partIndex != nil && delay==0 {jobs[i].sample=measured}
         guard save() else{stopAhead(id);task.cancel();tasks[id]=nil;jobs[i].phase = .failed;finishTime(id,false);return}
         if task.state == .suspended {task.resume()}
-        if delay==0 {prefetch(row)}
+        if delay==0 {
+            prefetch(row)
+            if let n=row.partIndex,row.attempts==0 {
+                let baseline=row.bufferedParts?.count ?? 0
+                DispatchQueue.main.asyncAfter(deadline:.now()+6) { [weak self,weak task] in
+                    // Retry once only if other segments progressed and this request
+                    // still has no response. Ignore stale callbacks after pause/cancel.
+                    guard let self,let task,self.tasks[id] === task,
+                          task.state == .running,task.response==nil,task.countOfBytesReceived==0,
+                          let i=self.index(id),self.jobs[i].partIndex==n,
+                          self.jobs[i].phase == .active,!self.serial.contains(id),
+                          (self.jobs[i].bufferedParts?.count ?? 0)>=baseline+2 else{return}
+                    self.tasks[id]=nil
+                    task.cancel()
+                    self.jobs[i].attempts+=1
+                    self.start(id)
+                }
+            }
+        }
         if UIApplication.shared.applicationState == .background {scheduleRefresh()}
         requestTime(id)
         report(id)
@@ -510,7 +532,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         guard let id=jobID(task),let i=index(id),
               [.active,.retry].contains(jobs[i].phase), !stopping.contains(id) else{return nil}
         if let n=partNumber(task),let first=jobs[i].partIndex,n != first {
-            guard n>first,n<min(first+6,jobs[i].partCount ?? 0),jobs[i].bufferedParts?[n]==nil else{return nil}
+            guard n>first,n<min(first+Self.windowSize,jobs[i].partCount ?? 0),jobs[i].bufferedParts?[n]==nil else{return nil}
             if !ready && ahead[id]?[n]==nil {ahead[id,default:[:]][n]=task as? URLSessionDownloadTask}
             return ahead[id]?[n] === task ? i:nil
         }
