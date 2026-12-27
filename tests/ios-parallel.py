@@ -9,7 +9,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         case,number=self.path.strip('/').split('/')
         n=int(number)
-        if case=='stall':
+        if case=='idle':
+            self.server.idle.append(time.monotonic())
+            time.sleep(1.8 if n<6 else .08)
+        elif case=='stall':
             self.server.starts.append(time.monotonic())
             if n==0:
                 self.server.first+=1
@@ -32,7 +35,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
-            assert case=='stall' and n==0
+            assert (case=='stall' and n==0) or (case in ('temporary','reject') and n==2)
 
 s=Path('ios/Transfers.swift').read_text()
 def section(a,b):
@@ -102,7 +105,8 @@ final class Transfers:NSObject,URLSessionDownloadDelegate,@unchecked Sendable {
         }
         print(mode,Date().timeIntervalSince(started))
         if mode=="stall"{exit(0)}
-        if mode=="reject"{run("stall");return}
+        if mode=="reject"{run("idle");return}
+        if mode=="idle"{run("stall");return}
         run(mode=="serial" ? "parallel":mode=="parallel" ? "temporary":"reject")
     }
 '''+section('    private func jobID(', '        if UIApplication.shared.applicationState == .background {scheduleRefresh()}')+'''
@@ -117,6 +121,7 @@ engine.run("serial")
 dispatchMain()
 '''
 with tempfile.TemporaryDirectory() as path,ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
+    server.idle=[]
     server.first=0
     server.starts=[]
     server.temporary=False
@@ -130,4 +135,7 @@ with tempfile.TemporaryDirectory() as path,ThreadingHTTPServer(('127.0.0.1',0),H
     gap=max(b-a for a,b in zip(server.starts,server.starts[1:]))
     print("max request gap",round(gap,3))
     assert gap<2 and server.first==2
+    assert server.starts[1]-server.starts[0]<1
+    assert server.idle[5]-server.idle[0]<1.8
+    print("six pending requests after", round(server.idle[5]-server.idle[0],3))
     server.shutdown()

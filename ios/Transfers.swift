@@ -397,6 +397,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             serial.remove(id)
             retryParallelAt[id]=nil
         }
+        if pipeline[id]==nil && row.partIndex != nil {pipeline[id]=Pipeline()}
         guard ready,!serial.contains(id),let first=row.partIndex,
               let plan=plans[id] ?? (try? HLSPlan.read(row.folder,origin:row.source)),
               first>=0,first<plan.count else{return}
@@ -417,6 +418,19 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         let buffered=row.bufferedParts?.values.reduce(Int64(0),+) ?? 0
         let pending=ahead[row.id]?.values.reduce(Int64(0)){$0+max(0,$1.countOfBytesReceived)} ?? 0
         return (row.savedBytes ?? 0)+buffered+pending+max(0,tasks[row.id]?.countOfBytesReceived ?? 0)
+    }
+    private func fillIdleSlots(_ id:UUID,_ head:URLSessionDownloadTask,_ before:Int64) {
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.45) { [weak self,weak head] in
+            guard let self,let head,self.tasks[id] === head,head.state == .running,
+                  let i=self.index(id),self.jobs[i].phase == .active,!self.serial.contains(id),
+                  let tune=self.pipeline[id],tune.hold==0,tune.limit<6,
+                  self.ahead[id]?.count==tune.limit-1,self.received(self.jobs[i])==before,
+                  let n=self.jobs[i].partIndex,let count=self.jobs[i].partCount,
+                  count-n-(self.jobs[i].bufferedParts?.count ?? 0)>tune.limit else{return}
+            self.pipeline[id]?.limit+=1
+            self.prefetch(self.jobs[i])
+            if self.pipeline[id]?.limit != 6 {self.fillIdleSlots(id,head,before)}
+        }
     }
     private func start(_ id:UUID, delay:Int=0) {
         guard let i=index(id),tasks[id]==nil,!stopping.contains(id) else{return}
@@ -457,18 +471,22 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             prefetch(row)
             if let n=row.partIndex,row.attempts==0 {
                 let baseline=row.bufferedParts?.count ?? 0
-                DispatchQueue.main.asyncAfter(deadline:.now()+6) { [weak self,weak task] in
-                    // Retry once only if other segments progressed and this request
-                    // still has no response. Ignore stale callbacks after pause/cancel.
-                    guard let self,let task,self.tasks[id] === task,
-                          task.state == .running,task.response==nil,task.countOfBytesReceived==0,
-                          let i=self.index(id),self.jobs[i].partIndex==n,
-                          self.jobs[i].phase == .active,!self.serial.contains(id),
-                          (self.jobs[i].bufferedParts?.count ?? 0)>=baseline+2 else{return}
-                    self.tasks[id]=nil
-                    task.cancel()
-                    self.jobs[i].attempts+=1
-                    self.start(id)
+                if !serial.contains(id),pipeline[id]?.hold==0,(pipeline[id]?.limit ?? 6)<6 {
+                    fillIdleSlots(id,task,received(jobs[i]))
+                }
+                for (seconds,peers) in [(2,8),(6,2)] {
+                    DispatchQueue.main.asyncAfter(deadline:.now()+Double(seconds)) { [weak self,weak task] in
+                        // A fast peer group can expose a stalled request early.
+                        guard let self,let task,self.tasks[id] === task,
+                              task.state == .running,task.response==nil,task.countOfBytesReceived==0,
+                              let i=self.index(id),self.jobs[i].partIndex==n,
+                              self.jobs[i].phase == .active,!self.serial.contains(id),
+                              (self.jobs[i].bufferedParts?.count ?? 0)>=baseline+peers else{return}
+                        self.tasks[id]=nil
+                        task.cancel()
+                        self.jobs[i].attempts+=1
+                        self.start(id)
+                    }
                 }
             }
         }
