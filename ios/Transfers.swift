@@ -1,3 +1,4 @@
+import BackgroundTasks
 import Foundation
 import AVFoundation
 import UIKit
@@ -96,10 +97,13 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
                 jobs[i].phase = .failed;jobs[i].note="Dosya bulunamadı."
             }
             if [.active,.retry].contains(row.phase) && tasks[row.id]==nil {
-                jobs[i].phase = .failed;jobs[i].note="Aktarım kesildi. Devam ettirebilirsiniz."
+                // Recover only an interrupted active job. Never restart paused or cancelled work.
+                let resumable=row.partIndex != nil || fm.fileExists(atPath:row.resumeFile.path)
+                failure(i,"Aktarım kesildi. Devam ettirebilirsiniz.",transient:resumable)
             }
         }
         ready=true
+        if refreshing != nil || UIApplication.shared.applicationState == .active {refreshTransfers()}
         importSafari()
         save()
         #if DEBUG && targetEnvironment(simulator)
@@ -157,7 +161,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
                     row.audioURL=plan.tracks.count==2 ? plan.tracks[1].urls[0]:nil
                     row.partIndex=0;row.partCount=plan.count;row.savedBytes=0
                     try fm.createDirectory(at:row.folder,withIntermediateDirectories:true)
-                    try Data(contentsOf:dir.appendingPathComponent("0")).write(to:row.folder.appendingPathComponent("0"),options:.atomic)
+                    try Data(contentsOf:dir.appendingPathComponent("0")).write(to:row.folder.appendingPathComponent("0"),options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
                     jobs.insert(row,at:0)
                     guard save() else{jobs.removeFirst();return}
                     plans[row.id]=plan
@@ -180,7 +184,107 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             }catch{warning="Safari aktarımı alınamadı. Depolama alanını kontrol edin."}
         }
     }
-    func flush(){save()}
+    private static let refreshID="tr.kelebek.indir.mobile.refresh"
+    private var refreshing:BGAppRefreshTask?
+    private var continuing=[UUID:BGTask]()
+    private var registered=Set<UUID>()
+    private var requested=Set<UUID>()
+    private var pendingRefresh=false
+
+    func registerRefresh(){
+        BGTaskScheduler.shared.register(forTaskWithIdentifier:Self.refreshID,using:.main){ [weak self] task in
+            guard let self,let refresh=task as? BGAppRefreshTask else{task.setTaskCompleted(success:false);return}
+            self.pendingRefresh=false
+            self.refreshing=refresh
+            refresh.expirationHandler={ [weak self] in
+                DispatchQueue.main.async {self?.endRefresh(false)}
+            }
+            if self.ready {self.refreshTransfers()}
+        }
+    }
+    private func endRefresh(_ success:Bool){
+        guard let task=refreshing else{return}
+        refreshing=nil
+        task.setTaskCompleted(success:success)
+        scheduleRefresh()
+    }
+    private func scheduleRefresh(){
+        guard !pendingRefresh,jobs.contains(where:{[.active,.retry,.checking].contains($0.phase)}) else{return}
+        let request=BGAppRefreshTaskRequest(identifier:Self.refreshID)
+        request.earliestBeginDate=Date(timeIntervalSinceNow:900)
+        do{try BGTaskScheduler.shared.submit(request);pendingRefresh=true}
+        catch{pendingRefresh=false} // URLSession works independently of refresh permission.
+    }
+    func refreshTransfers(){
+        guard ready else{return}
+        for (id,task) in tasks {
+            guard let i=index(id),[.active,.retry].contains(jobs[i].phase) else{continue}
+            if task.state == .suspended {task.resume()}
+            let received=task.countOfBytesReceived
+            if received>0 && task.state == .running {
+                let offset=jobs[i].partIndex == nil ? 0 : (jobs[i].savedBytes ?? 0)
+                if offset+received>jobs[i].sample.bytes {
+                    urlSession(session,downloadTask:task,didWriteData:0,totalBytesWritten:received,
+                               totalBytesExpectedToWrite:task.countOfBytesExpectedToReceive)
+                }
+            }
+            requestTime(id)
+        }
+        continueChecks()
+        save()
+        if checking.isEmpty {endRefresh(true)}
+    }
+    private func requestTime(_ id:UUID){
+        guard #available(iOS 26.0,*),UIApplication.shared.applicationState != .background,
+              !requested.contains(id),let i=index(id),[.active,.retry,.checking].contains(jobs[i].phase) else{return}
+        let name="tr.kelebek.indir.mobile.transfer."+id.uuidString
+        let scheduler=BGTaskScheduler.shared
+        if !registered.contains(id) {
+            guard scheduler.register(forTaskWithIdentifier:name,using:.main,launchHandler:{ [weak self] task in
+                guard let self,self.requested.contains(id),let active=task as? BGContinuedProcessingTask else{
+                    task.setTaskCompleted(success:false);return
+                }
+                self.continuing[id]=active
+                active.expirationHandler={ [weak self,weak active] in
+                    DispatchQueue.main.async {
+                        guard let self,let active,self.continuing[id] === active else{return}
+                        self.finishTime(id,false)
+                        self.pause(id)
+                    }
+                }
+                self.report(id)
+            }) else{return}
+            registered.insert(id)
+        }
+        let request=BGContinuedProcessingTaskRequest(identifier:name,title:"Kelebek",subtitle:"Video indiriliyor")
+        request.strategy = .fail
+        requested.insert(id)
+        do{try scheduler.submit(request)}catch{requested.remove(id)}
+    }
+    private func finishTime(_ id:UUID,_ success:Bool){
+        requested.remove(id)
+        guard let task=continuing.removeValue(forKey:id) else{return}
+        if #available(iOS 26.0,*),success,let active=task as? BGContinuedProcessingTask {
+            active.progress.completedUnitCount=active.progress.totalUnitCount
+        }
+        task.setTaskCompleted(success:success)
+    }
+    private func report(_ id:UUID){
+        guard #available(iOS 26.0,*),let task=continuing[id] as? BGContinuedProcessingTask,let i=index(id) else{return}
+        let row=jobs[i]
+        let progress=task.progress
+        if progress.totalUnitCount != 10000 {progress.totalUnitCount=10000}
+        var fraction=row.sample.fraction ?? 0
+        if let n=row.partIndex,let count=row.partCount,count>0 {
+            fraction=Double(n)/Double(count)
+        }else if row.audioURL != nil {
+            fraction=(row.fetchingAudio==true ? 0.9:0)+fraction*(row.fetchingAudio==true ? 0.1:0.9)
+        }
+        let value=row.phase == .checking ? 9900:Int64(min(1,max(0,fraction))*9800)
+        if value>progress.completedUnitCount {progress.completedUnitCount=value}
+    }
+
+    func flush(){save();scheduleRefresh()}
     func add(_ source:URL,_ choice:MediaChoice) {
         guard ready,writable else{return}
         if jobs.contains(where:{$0.phase != .cancelled && $0.phase != .done && ($0.url==choice.url || ($0.source==source && $0.quality==choice.label))}) {
@@ -233,11 +337,15 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         tasks[id]=task
         if row.partIndex==nil || meters[id]==nil {meters[id]=RateMeter()}
         _=meters[id]?.update(jobs[i].sample.bytes,total:jobs[i].sample.total)
-        guard save() else{task.cancel();tasks[id]=nil;jobs[i].phase = .failed;return}
+        guard save() else{task.cancel();tasks[id]=nil;jobs[i].phase = .failed;finishTime(id,false);return}
         task.resume()
+        if UIApplication.shared.applicationState == .background {scheduleRefresh()}
+        requestTime(id)
+        report(id)
     }
     func pause(_ id:UUID) {
         guard let i=index(id),let task=tasks.removeValue(forKey:id) else{return}
+        finishTime(id,false)
         if jobs[i].partIndex != nil {
             jobs[i].phase = .paused;jobs[i].note="Tamamlanan parçalar korundu."
             task.cancel();save();return
@@ -289,6 +397,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     }
     func cancel(_ id:UUID) {
         guard let i=index(id),![.checking,.done].contains(jobs[i].phase) else{return}
+        finishTime(id,false)
         jobs[i].phase = .cancelled;jobs[i].note=""
         jobs[i].cleanParts()
         plans[id]=nil;try? fm.removeItem(at:jobs[i].folder)
@@ -326,6 +435,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         guard let i=current(task) else{return}
         let id=jobs[i].id
         jobs[i].phase = .active
+        defer {report(id)}
         if let n=jobs[i].partIndex,let count=jobs[i].partCount {
             jobs[i].note="Parça \(n+1)/\(count) · Safari kapatılabilir"
             let saved=jobs[i].savedBytes ?? 0
@@ -345,6 +455,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             jobs[i].attempts+=1
             start(id,delay:Recovery.delays[count])
         } else {
+            finishTime(id,false)
             jobs[i].phase = .failed;jobs[i].note=message;save()
         }
     }
@@ -419,10 +530,13 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     private func validate(_ id:UUID) {
         guard let i=index(id),checking.insert(id).inserted else{return}
         let row=jobs[i]
+        requestTime(id)
+        report(id)
         // Claim time synchronously while the session still owns the completion event.
         // If iOS suspends us, the staged file remains private until the next validation.
         timeGrants[id]=UIApplication.shared.beginBackgroundTask(withName:"Kelebek video kontrolü") { [weak self] in
             guard let self else{return}
+            if self.continuing[id] != nil {self.releaseTime(id);return}
             self.verificationTasks.removeValue(forKey:id)?.cancel()
             self.checking.remove(id)
             self.releaseTime(id)
@@ -446,6 +560,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             defer {
                 verificationTasks[id]=nil
                 checking.remove(id);finishEvents();releaseTime(id)
+                if checking.isEmpty {endRefresh(true)}
             }
             guard let i=index(id),jobs[i].phase == .checking else{return}
             guard valid else {
@@ -459,6 +574,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
             if let size=try? row.file.resourceValues(forKeys:[.fileSizeKey]).fileSize {
                 jobs[i].sample=TransferSample(bytes:Int64(size),total:Int64(size),speed:0)
             }
+            finishTime(id,true)
             jobs[i].phase = .done;jobs[i].completed=Date();jobs[i].note=""
             save()
             let c=UNMutableNotificationContent()

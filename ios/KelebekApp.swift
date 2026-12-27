@@ -5,6 +5,7 @@ import UserNotifications
 
 final class AppDelegate:NSObject,UIApplicationDelegate,UNUserNotificationCenterDelegate {
     func application(_ application:UIApplication,didFinishLaunchingWithOptions options:[UIApplication.LaunchOptionsKey:Any]?=nil)->Bool {
+        Transfers.shared.registerRefresh()
         UNUserNotificationCenter.current().delegate=self
         return true
     }
@@ -25,7 +26,7 @@ final class AppDelegate:NSObject,UIApplicationDelegate,UNUserNotificationCenterD
         WindowGroup {
             Home().environmentObject(transfers)
                 .tint(Color(uiColor:UIColor { traits in traits.userInterfaceStyle == .dark ? UIColor(red:0.44,green:0.97,blue:0.72,alpha:1) : UIColor(red:0.01,green:0.35,blue:0.25,alpha:1) }))
-                .onChange(of:phase){_,next in if next != .active {transfers.flush()}else{transfers.continueChecks()}}
+                .onChange(of:phase){_,next in if next != .active {transfers.flush()}else{transfers.refreshTransfers()}}
         }
     }
 }
