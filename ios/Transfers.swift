@@ -249,7 +249,9 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
                     DispatchQueue.main.async {
                         guard let self,let active,self.continuing[id] === active else{return}
                         self.finishTime(id,false)
-                        self.pause(id)
+                        // The processing grant is separate from the background
+                        // URLSession. Only an explicit user pause cancels its task.
+                        self.flush()
                     }
                 }
                 self.report(id)
