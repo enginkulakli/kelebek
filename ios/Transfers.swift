@@ -71,6 +71,35 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     private var tasks=[UUID:URLSessionDownloadTask]()
     private static let windowSize=128
     private var ahead=[UUID:[Int:URLSessionDownloadTask]]()
+    private struct Pipeline {
+        var limit=3
+        var began=ProcessInfo.processInfo.systemUptime
+        var bytes:Int64=0
+        var parts=0
+        var previous=0.0
+        var hold=0
+        mutating func completed(_ size:Int64,now:TimeInterval=ProcessInfo.processInfo.systemUptime) {
+            bytes+=size
+            parts+=1
+            let elapsed=now-began
+            guard parts>=limit,elapsed>=0.25 else{return}
+            let rate=Double(bytes)/elapsed
+            if elapsed>30 {
+                previous=0
+            } else {
+                // Compare aggregate throughput, never cancel healthy requests.
+                if previous>0 && rate<previous*0.70 {
+                    limit=max(2,limit-1)
+                    hold=2
+                } else if hold>0 {hold-=1}
+                else if previous==0 || rate>=previous*1.05 {limit=min(6,limit+1)}
+                else if rate>=previous*0.95 && limit<6 {limit+=1;hold=1}
+                previous=rate
+            }
+            began=now;parts=0;bytes=0
+        }
+    }
+    private var pipeline=[UUID:Pipeline]()
     private var serial=Set<UUID>()
     private var retryParallelAt=[UUID:Int]()
     private var retriedParallel=Set<UUID>()
@@ -93,7 +122,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         config.isDiscretionary=false
         config.httpShouldSetCookies=false
         config.urlCredentialStorage=nil
-        config.httpMaximumConnectionsPerHost=3
+        config.httpMaximumConnectionsPerHost=6
         config.timeoutIntervalForResource=86400
         session=URLSession(configuration:config,delegate:self,delegateQueue:.main)
         session.getAllTasks { list in
@@ -348,6 +377,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
     }
     private func slowDown(_ row:Download,temporary:Bool){
         let id=row.id
+        pipeline[id]=Pipeline(limit:2)
         serial.insert(id)
         retryParallelAt[id]=nil
         if temporary,let first=row.partIndex,retriedParallel.insert(id).inserted {
@@ -356,6 +386,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         stopAhead(id)
     }
     private func clearLimits(_ id:UUID){
+        pipeline[id]=nil
         serial.remove(id)
         retryParallelAt[id]=nil
         retriedParallel.remove(id)
@@ -374,8 +405,8 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         let buffered=row.bufferedParts?.values.reduce(Int64(0),+) ?? 0
         guard buffered<96*1024*1024 else{return}
         for n in (first+1)..<min(first+Self.windowSize,plan.count) where ahead[id]?[n]==nil && row.bufferedParts?[n]==nil {
-            // Keep two requests in flight even if the first segment is slow.
-            if (ahead[id]?.count ?? 0)>=2 {break}
+            // Reserve one slot for the first missing part.
+            if (ahead[id]?.count ?? 0)>=pipeline[id,default:Pipeline()].limit-1 {break}
             let task=session.downloadTask(with:partRequest(row,plan,n))
             task.taskDescription=id.uuidString+":"+String(n)
             ahead[id,default:[:]][n]=task
@@ -677,6 +708,7 @@ final class Transfers:NSObject,ObservableObject,URLSessionDownloadDelegate,@unch
         let dest=row.folder.appendingPathComponent("part-\(n)")
         if fm.fileExists(atPath:dest.path){try fm.removeItem(at:dest)}
         try fm.moveItem(at:location,to:dest)
+        if !serial.contains(row.id) {pipeline[row.id,default:Pipeline()].completed(size)}
         return size
     }
     func continueChecks() {

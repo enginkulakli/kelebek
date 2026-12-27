@@ -68,6 +68,13 @@ final class Transfers:NSObject,URLSessionDownloadDelegate,@unchecked Sendable {
     var started=Date()
     var mode=""
     func run(_ name:String){
+        var tuning=Pipeline(began:0)
+        for second in 1...6 {
+            for _ in 0..<tuning.limit {tuning.completed(1000,now:Double(second))}
+        }
+        precondition(tuning.limit==6)
+        for _ in 0..<6 {tuning.completed(100,now:7)}
+        precondition(tuning.limit==5)
         mode=name
         let base=URL(string:"http://127.0.0.1:"+CommandLine.arguments[2]+"/"+name+"/")!
         let count=name=="stall" ? 100:18
