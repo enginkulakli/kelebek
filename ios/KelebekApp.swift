@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import AVFAudio
 import Photos
 import UserNotifications
 
@@ -236,5 +237,27 @@ private struct Exporter:UIViewControllerRepresentable {
 private struct Player:View {
     @LocalState private var player:AVPlayer
     init(file:URL){_player=LocalState(initialValue:AVPlayer(url:file))}
-    var body:some View {VideoPlayer(player:player).onAppear{player.play()}.onDisappear{player.pause()}}
+    @LocalState private var audioError=false
+    private func play() {
+        let session=AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback,mode:.moviePlayback)
+            try session.setActive(true)
+            player.play()
+        } catch {
+            audioError=true
+        }
+    }
+    var body:some View {
+        VideoPlayer(player:player)
+            .onAppear {play()}
+            .onDisappear {
+                player.pause()
+                try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation)
+            }
+            .alert("Video sesi başlatılamadı",isPresented:$audioError) {
+                Button("Yeniden dene"){play()}
+                Button("Sessiz oynat"){player.isMuted=true;player.play()}
+            }
+    }
 }
