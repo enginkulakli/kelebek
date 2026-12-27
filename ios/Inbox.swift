@@ -21,18 +21,38 @@ enum Inbox {
         let kind=parts[i]=="reels" ? "reel":parts[i]
         return URL(string:"https://www.instagram.com/"+kind+"/"+parts[i+1]+"/") ?? url
     }
-    static func submit(_ raw:String) throws {
+    private struct DirectLink:Codable {let url:URL;let origin:String}
+    private static func linkFile(_ url:URL)throws->URL {
+        let id=SHA256.hash(data:Data(url.absoluteString.utf8)).map{String(format:"%02x",$0)}.joined()
+        return try folder().appendingPathComponent(id+".link")
+    }
+    static func playerRoot(_ raw:String?) -> String? {
+        guard let raw,let url=try? checked(raw),url.scheme=="https",let host=url.host,
+              !host.isEmpty,url.port==nil,url.user==nil,url.password==nil,
+              raw=="https://"+host else{return nil}
+        return raw+"/"
+    }
+    static func playerOrigin(for url:URL)->String? {
+        guard let data=try? Data(contentsOf:linkFile(url)),
+              let entry=try? JSONDecoder().decode(DirectLink.self,from:data),
+              entry.url==url,playerRoot(entry.origin) != nil else{return nil}
+        return entry.origin
+    }
+    static func submit(_ raw:String,playerOrigin:String?=nil) throws {
         let u=canonical(try SocialLink.input(raw))
         guard u.scheme=="https" else {throw Problem("Güvenli bir HTTPS bağlantısı seçin.")}
-        let data=Data(u.absoluteString.utf8)
-        let id=SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()
-        try data.write(to:try folder().appendingPathComponent(id+".link"),options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
+        var data=Data(u.absoluteString.utf8)
+        if let origin=playerOrigin,playerRoot(origin) != nil,SocialLink.site(u)==nil,
+           ["mp4","mov","m4v"].contains(u.pathExtension.lowercased()) {
+            data=try JSONEncoder().encode(DirectLink(url:u,origin:origin))
+        }
+        try data.write(to:try linkFile(u),options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
     }
     static func pending()->[(URL,URL)] {
         guard let root=try? folder(),let files=try? fm.contentsOfDirectory(at:root,includingPropertiesForKeys:nil) else{return []}
         return files.sorted{$0.lastPathComponent<$1.lastPathComponent}.compactMap { path in
             guard path.pathExtension=="link",let raw=try? String(contentsOf:path,encoding:.utf8),
-                  let u=try? checked(raw),u.scheme=="https" else{return nil}
+                  let u=try? checked((try? JSONDecoder().decode(DirectLink.self,from:Data(raw.utf8)))?.url.absoluteString ?? raw),u.scheme=="https" else{return nil}
             return (path,canonical(u))
         }
     }
