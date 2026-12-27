@@ -29,7 +29,7 @@ state.scan=async function(urls){
   if(state.active)return {message:state.message,active:true};
   selected=[];
   const videos=document.querySelectorAll("video");
-  player=videos.length===1?videos[0]:null;
+  player=globalThis.__kelebekPlayer ?? (videos.length===1?videos[0]:null);
   if(!canRead(player))return {};
   const src=player.currentSrc||player.src;
   if(!src || (!src.startsWith("blob:") && !urls.includes(src)))return {};
@@ -41,10 +41,15 @@ state.scan=async function(urls){
     return {choices:[],message:"Kalite listesi bulunamadı (HTTP 404). Sayfayı yenileyip videoyu oynatın ve yeniden tarayın."};
   if(!canRead(player))return {};
   const choices=[];
+  // Independent VOD playlists from a pre-roll can survive the switch to the feature.
+  const matching=entries.filter(e=>!e.error && e.snapshot && Number.isFinite(player.duration) && player.duration>0 &&
+    Math.abs(e.snapshot.lines.reduce((sum,line)=>sum+(line.startsWith("#EXTINF:")?parseFloat(line.slice(8)):0),0)-player.duration)<=3);
   for(const entry of entries){
     if(entry.error)continue;
+    if(entry.snapshot && Number.isFinite(player.duration) && player.duration>0 && !matching.includes(entry))continue;
     for(const choice of entry.choices){
-      if(!choice.height && !choice.audio && !choice.expectsAudio && entries.length>1)continue;
+      if(!choice.height && !choice.audio && !choice.expectsAudio && entries.length>1 &&
+         !(matching.length===1 && matching[0]===entry))continue;
       selected.push({...choice,playerDuration:player.duration,src});
       choices.push({index:selected.length-1,label:(choice.height?choice.height+"p":"Özgün kalite")+" · HLS"+(choice.turkish?" · Türkçe":"")});
     }

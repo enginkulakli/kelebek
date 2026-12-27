@@ -21,7 +21,28 @@
     try{observer.observe({type:"resource",buffered:true})}
     catch{observer.observe({entryTypes:["resource"]})}
     globalThis.__kelebekLists=lists;
+    const previous=globalThis.__kelebekPreviousMedia=new Set();
+    const remember=event=>{
+      const v=event.target;
+      if(v?.tagName!=="VIDEO")return;
+      const src=v.currentSrc||v.src;
+      if(!src || src.startsWith("blob:"))return;
+      previous.add(src);
+      if(previous.size>24)previous.delete(previous.values().next().value);
+    };
+    const ended=event=>{
+      remember(event);
+      if(event.target?.tagName==="VIDEO" && document.querySelectorAll("video").length===1)
+        globalThis.__kelebekMediaBoundary=performance.now();
+    };
+    document.addEventListener?.("playing",remember,true);
+    document.addEventListener?.("ended",ended,true);
     addEventListener("pagehide",()=>{
+      document.removeEventListener?.("playing",remember,true);
+      document.removeEventListener?.("ended",ended,true);
+      delete globalThis.__kelebekMediaBoundary;
+      delete globalThis.__kelebekPreviousMedia;
+      delete globalThis.__kelebekPlayer;
       observer.disconnect();
       lists.clear();delete globalThis.__kelebekLists;
     },{once:true});

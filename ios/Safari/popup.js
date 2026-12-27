@@ -7,8 +7,28 @@ function detect() {
       if(el.shadowRoot && roots.length<64)roots.push(el.shadowRoot);
     }
   }
-  const videos=roots.flatMap(root=>[...root.querySelectorAll("video")])
-    .filter(v=>!/^((preRoll|vast)Video_)/i.test(v.id||""));
+  const code=/(^|\.)threads\.(com|net)$/i.test(location.hostname) &&
+    location.pathname?.match(/\/(?:post|t)\/([\w-]+)/)?.[1];
+  function matches(v){
+    for(let el=v.parentElement;el && el!==document.body;el=el.parentElement){
+      const ids=Array.from(el.querySelectorAll('a[href*="/post/"],a[href*="/t/"]'),a=>{
+        const u=new URL(a.href);
+        if(!/(^|\.)threads\.(com|net)$/i.test(u.hostname))return null;
+        return u.pathname.match(/\/(?:post|t)\/([\w-]+)/)?.[1];
+      }).filter(Boolean);
+      if(ids.length)return ids.every(id=>id===code);
+    }
+    return false;
+  }
+  const allVideos=roots.flatMap(root=>[...root.querySelectorAll("video")])
+    .filter(v=>!/^((preRoll|vast)Video_)/i.test(v.id||"") &&
+      !v.closest?.(".ima-ad-container,.video-ads,.jw-ads,.vjs-ad-playing,[data-ad-slot]"));
+  // A skipped ad can stay in the DOM, or remain as a source on the same element.
+  const eligible=allVideos.filter(v=>!v.ended && !v.hidden && (!code || matches(v)));
+  const playing=eligible.filter(v=>v.paused===false && v.readyState>=2);
+  const visible=playing.filter(v=>!v.getClientRects || v.getClientRects().length);
+  const videos=visible.length?visible:playing.length?playing:eligible;
+  globalThis.__kelebekPlayer=videos.length===1?videos[0]:null;
   const waiting=!!document.querySelector?.(".play-box-iframe #fimcnt .play-button")?.nodeType;
   const players=[];
   let blocked = false, stream=false, local=false;
@@ -46,38 +66,30 @@ function detect() {
     seen.add(u.href);
     const playerOrigin=current && location.protocol==="https:" && !location.port &&
       /\.(mp4|mov|m4v)$/i.test(u.pathname) ? location.origin : undefined;
-    results.push({url:u.href,title:u.hostname+quality,playerOrigin});
-  }
-  const code=/(^|\.)threads\.(com|net)$/i.test(location.hostname) &&
-    location.pathname?.match(/\/(?:post|t)\/([\w-]+)/)?.[1];
-  function matches(v){
-    for(let el=v.parentElement;el && el!==document.body;el=el.parentElement){
-      const ids=Array.from(el.querySelectorAll('a[href*="/post/"],a[href*="/t/"]'),a=>{
-        const u=new URL(a.href);
-        if(!/(^|\.)threads\.(com|net)$/i.test(u.hostname))return null;
-        return u.pathname.match(/\/(?:post|t)\/([\w-]+)/)?.[1];
-      }).filter(Boolean);
-      if(ids.length)return ids.every(id=>id===code);
-    }
-    return false;
+    results.push({url:u.href,title:u.hostname+quality,playerOrigin,media:true});
   }
   for (const v of videos) {
-    if(code && !matches(v))continue;
     if (v.mediaKeys || v.controlsList?.contains("nodownload")) {blocked=true;continue;}
     const current=v.currentSrc || v.src;
     if(current?.startsWith("blob:"))local=true;
     add(current,v.videoHeight ? " · "+v.videoHeight+"p":"",true);
-    for(const source of v.querySelectorAll("source[src]"))add(source.src);
+    if(!current && !v.srcObject)for(const source of v.querySelectorAll("source[src]"))add(source.src);
   }
   // Only use resource timing for a single, unrestricted blob player.
   if(local && !blocked && !code && videos.length===1 && !results.length){
     const entries=[...performance.getEntriesByType("resource"),...(globalThis.__kelebekLists?.values()||[])]
       .sort((a,b)=>(b.responseEnd||0)-(a.responseEnd||0));
     const files=new Set();
+    const otherSources=new Set(roots.flatMap(root=>[...root.querySelectorAll("video")])
+      .flatMap(v=>[v.currentSrc,v.src,...Array.from(v.querySelectorAll("source[src]"),s=>s.src)]));
+    const previous=globalThis.__kelebekPreviousMedia;
+    const cutoff=globalThis.__kelebekMediaBoundary||0;
     for(const e of entries){
+      if(otherSources.has(e.name) || previous?.has(e.name))continue;
       let u;try{u=new URL(e.name)}catch{continue}
       observe(u,e.contentType);
       if(/\.(m3u8|mpd)$/i.test(u.pathname))stream=true;
+      if(cutoff && e.responseEnd<=cutoff)continue;
       if(["video","fetch","xmlhttprequest"].includes(e.initiatorType) && /\.mp4$/i.test(u.pathname) && !/[?&](range|bytestart|byteend)=/i.test(e.name))files.add(e.name);
     }
     if(!stream && files.size===1)add([...files][0]," · MP4 adayı");
@@ -85,7 +97,7 @@ function detect() {
   if(!blocked && location.protocol==="https:" && /(^|\.)(threads\.(com|net)|instagram\.com|youtube\.com|youtu\.be|tiktok\.com|facebook\.com|fb\.watch|x\.com|twitter\.com)$/i.test(location.hostname)){
     results.push({url:location.href,title:"Gönderi bağlantısı"});
   }
-  return {manifests:blocked||videos.length!==1?[]:manifests,active:!!globalThis.__kelebekVOD?.active,waiting,players,videoCount:videos.length,items:results.slice(0,16),blocked,stream,local,embedded,origins,origin:location.origin};
+  return {playing:playing.length>0,manifests:blocked||videos.length!==1?[]:manifests,active:!!globalThis.__kelebekVOD?.active,waiting,players,videoCount:videos.length,items:results.slice(0,16),blocked,stream,local,embedded,origins,origin:location.origin};
 }
 async function main(granted=new Set()){
   const status=document.querySelector("p");
@@ -122,6 +134,7 @@ async function main(granted=new Set()){
       }
     }
   }
+  if(data.some(f=>f.playing))data=data.filter(f=>f.active || f.playing);
   const candidates=data.filter(f=>!f.blocked && f.videoCount===1);
   const player=candidates.find(f=>f.local || f.stream) || candidates[0];
   await earlyControl(top?.waiting ? null : player);
@@ -192,6 +205,15 @@ async function main(granted=new Set()){
     button.onclick=async()=>{
       button.disabled=true;
       try {
+        if(item.media){
+          const fresh=await scan(!partial);
+          const live=fresh.map(f=>f.result).filter(Boolean);
+          if(!live.some(f=>!f.blocked && (!live.some(row=>row.playing) || f.playing) &&
+             f.items.some(x=>x.url===item.url && x.playerOrigin===item.playerOrigin))){
+            status.textContent="Oynatıcı değişti. Pencereyi kapatıp asıl video oynarken yeniden açın.";
+            return;
+          }
+        }
         const reply=await browser.runtime.sendNativeMessage("tr.kelebek.indir.mobile",{url:item.url,playerOrigin:item.playerOrigin});
         status.textContent=reply?.ok ? "Kelebek’e eklendi. Uygulamayı açıp indirmeyi başlatın." : reply?.error || "Aktarım onaylanmadı.";
       }catch{status.textContent="Kelebek bağlantısı kurulamadı.";}
