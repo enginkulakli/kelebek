@@ -8,7 +8,7 @@ final class SafariHandler:NSObject,NSExtensionRequestHandling {
             if let request,request["action"] != nil {
                 result.userInfo=[SFExtensionMessageKey:try SafariVOD.handle(request)]
             } else {
-                try Inbox.submit(request?["url"] as? String ?? "")
+                try Inbox.submit(request?["url"] as? String ?? "",playerOrigin:request?["playerOrigin"] as? String)
                 result.userInfo=[SFExtensionMessageKey:["ok":true]]
             }
         } catch {result.userInfo=[SFExtensionMessageKey:["error":error.localizedDescription]]}
