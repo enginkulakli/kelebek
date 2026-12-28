@@ -305,8 +305,10 @@ final class BrowserTransfers: @unchecked Sendable {
             guard index==transfer.next else{
                 throw Problem("Safari blok sırası geçersiz.",reason:"out-of-order")
             }
-            guard transfer.bytes.reduce(0,+)+data.count <= (transfer.origin==nil ? 8*1024*1024*1024 : 8*1024*1024) else{
-                throw Problem("Safari aktarımı 8 GiB sınırına ulaştı.",reason:"size-limit")
+            let limit:Int = transfer.origin==nil ? 8_589_934_592 : 8_388_608
+            let written:Int = transfer.bytes.reduce(0,+)
+            guard data.count <= limit-written else{
+                throw Problem("Safari aktarımı boyut sınırına ulaştı.",reason:"size-limit")
             }
             let file=try FileHandle(forWritingTo:folder.appendingPathComponent("\(track)."+transfer.tracks[track]))
             defer{try? file.close()}

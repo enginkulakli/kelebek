@@ -22,6 +22,10 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i',
                     'testsrc2=s=1920x800:r=5:d=4', '-c:v', 'libx264', '-preset', 'ultrafast',
                     root/'wide.mp4'], check=True)
+    subprocess.run([ffmpeg,'-v','error','-f','lavfi','-i','testsrc2=s=854x480:r=24:d=4',
+                    '-f','lavfi','-i','sine=d=4','-vf',"select='not(between(t,1,1.5))',setsar=1280/1281:max=2000",
+                    '-af',"aselect='not(between(t,1,1.5))'",'-fps_mode','vfr','-c:v','libx264',
+                    '-preset','ultrafast','-c:a','aac','-output_ts_offset','0.1',root/'edited.mp4'],check=True)
     for name, audio in [
         ('padding', 'sine=d=3,apad=whole_dur=28.5447'),
         ('right', 'aevalsrc=0|0.1*sin(440*2*PI*t)*gte(t\\,28):d=28.5447'),
@@ -44,5 +48,5 @@ with tempfile.TemporaryDirectory() as directory:
             assert float(result['format']['duration']) > 28.5
         results.append((path.suffix, streams[0]['height'], len(streams)))
         subprocess.run([ffmpeg, '-v', 'error', '-xerror', '-i', path, '-f', 'null', '-'], check=True)
-    assert sorted(results) == [('.mkv', 720, 1), ('.mkv', 800, 2), ('.mkv', 1080, 2), ('.mp4', 720, 2)], results
+    assert sorted(results) == [('.mkv', 480, 2), ('.mkv', 720, 1), ('.mkv', 800, 2), ('.mkv', 1080, 2), ('.mp4', 720, 2)], results
     print('720p MP4 fallback, silent MKV and 1080p resumed MKV decoded')

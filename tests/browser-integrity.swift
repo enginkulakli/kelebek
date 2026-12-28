@@ -6,8 +6,8 @@ import Foundation
               support.path.hasPrefix(home+"/") else{exit(2)}
         let root=URL(fileURLWithPath:home), dest=root.appendingPathComponent("out")
         UserDefaults.standard.register(defaults:["folder":dest.path,"sound":"Sessiz","startSound":"Sessiz","notify":false])
-        func job(_ input:String,height:Int=720,audio:Bool=true) throws -> Job {
-            var j=Job(url:"",format:"browser-hls",quality:"\(height)p",title:"Kontrol")
+        func job(_ input:String,height:Int=720,audio:Bool=true,format:String="browser-hls") throws -> Job {
+            var j=Job(url:"",format:format,quality:"\(height)p",title:"Kontrol")
             j.folderPath=dest.path
             j.expectedHeight=height
             j.expectedDuration=4
@@ -59,6 +59,16 @@ import Foundation
         try reject(damaged,"partial")
         precondition(((try? fm.contentsOfDirectory(atPath:dest.path)) ?? []).isEmpty)
 
+        precondition(matchesDisplayWidth(854,853,"1280:1281"))
+        precondition(!matchesDisplayWidth(854,853,"1:1"))
+        precondition(!matchesDisplayWidth(854,853,"1:0"))
+        precondition(!matchesDisplayWidth(854,853,"N/A"))
+        var edited=try job("edited",height:480,format:"browser-mp4")
+        edited.expectedWidth=853
+        let restored=try download(edited,folder:dest){_,_ in}
+        precondition(restored.dimensions=="854×480")
+        try removeBrowserInputs(edited)
+        print("SAFARI_MP4_DISPLAY_WIDTH_AND_GAPS_OK")
         let wide=try splitJob("padding")
         let cinema=try download(wide,folder:dest){_,_ in}
         guard cinema.dimensions=="1920×800",let tail=cinema.quietTail,tail>24,tail<25 else{

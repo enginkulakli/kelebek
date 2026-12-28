@@ -72,8 +72,26 @@ private struct MediaSpan {
     var start:Double?
     var end = -Double.infinity
     var interrupted=false
+    var frames=0
+    var previous:Double?
+    var jumps=[(Int,Double,Double)]()
+    var invalidTimeline=false
+    func matches(_ other:MediaSpan, shift:Double)->Bool {
+        guard !invalidTimeline,!other.invalidTimeline,frames==other.frames,jumps.count==other.jumps.count,
+              frames==0 || abs((start ?? 0)-(other.start ?? 0)-shift)<0.003,
+              frames==0 || abs(end-other.end-shift)<0.04 else{return false}
+        return zip(jumps,other.jumps).allSatisfy { a,b in
+            a.0==b.0 && abs(a.1-b.1-shift)<0.003 && abs(a.2-b.2-shift)<0.003
+        }
+    }
 
     mutating func append(_ time:Double,_ duration:Double) {
+        if let last=previous {
+            if time<last || jumps.count>=4096 {invalidTimeline=true}
+            else if time-last>0.15 {jumps.append((frames,last,time))}
+        }
+        previous=time
+        frames+=1
         if start==nil {start=time}
         else if time-end>0.15 || time-end < -0.15 {interrupted=true}
         end=max(end,time+duration)
@@ -128,10 +146,17 @@ private struct MediaCheck {
     var quietTail:Double?
 }
 
+// Safari reports display pixels. ffprobe frame widths count stored samples.
+func matchesDisplayWidth(_ stored:Int,_ expected:Int,_ ratio:String)->Bool {
+    let pair=ratio.trimmingCharacters(in:.whitespacesAndNewlines).split(separator:":",omittingEmptySubsequences:false)
+    guard stored>0,expected>0,pair.count==2,let n=UInt32(pair[0]),let d=UInt32(pair[1]),n>0,d>0 else{return false}
+    return (Double(stored)*Double(n)/Double(d)).rounded()==Double(expected)
+}
+
 // Stream decoded frame metadata. No frames, file paths or probe output enter diagnostics.
 @discardableResult
 private func verifyMedia(_ file:URL,_ job:Job,_ control:TransferControl,
-                         _ progress:(Double,String)->Void, original:URL?=nil, matchingTail:Double?=nil)throws -> MediaCheck {
+                         _ progress:(Double,String)->Void, original:URL?=nil, matchingTail:Double?=nil, mp4Source:URL?=nil, reference:(MediaSpan,MediaSpan)?=nil)throws -> MediaCheck {
     guard let probe=toolPath("ffprobe") else{throw Problem("Paket içindeki FFprobe bulunamadı.")}
     let process=Process(),pipe=Pipe()
     process.executableURL=URL(fileURLWithPath:probe)
@@ -187,12 +212,29 @@ private func verifyMedia(_ file:URL,_ job:Job,_ control:TransferControl,
         job.expectedWidth==1920 && selected==1080 && width==1920 &&
         (768...960).contains(height) && height.isMultiple(of:2)
     let expectedWidth=job.expectedWidth ?? 0
-    if (expectedWidth>0 && width != expectedWidth) || (selected>0 && selected != height && !scope) {
+    var widthOK=expectedWidth<=0 || width==expectedWidth
+    if !widthOK, job.format=="browser-mp4", selected==height,
+       let ratio=try? run(probe,["-v","error","-protocol_whitelist","file","-select_streams","v:0",
+                                 "-show_entries","stream=sample_aspect_ratio","-of","csv=p=0",file.path]) {
+        widthOK=matchesDisplayWidth(width,expectedWidth,String(decoding:ratio,as:UTF8.self))
+    }
+    if !widthOK || (selected>0 && selected != height && !scope) {
         let requested=expectedWidth>0 ? "\(expectedWidth)×\(selected)" : "\(selected)p"
         throw Problem("Kaynak \(requested) bildirdi, görüntü \(check.dimensions).",reason:"format")
     }
     if audio.start==nil && (job.expectsAudio==true || job.browserTracks?.count==2 || job.format.contains("+")){
         throw Problem("Beklenen ses akışı eksik.",reason:"partial")
+    }
+    // A complete MP4 can contain edits. Only accept gaps reproduced at the
+    // same decoded frame indices and timestamps in both original and remux.
+    if let (v,a)=reference {
+        let shift=start-(v.start ?? start)
+        guard video.matches(v,shift:shift),audio.matches(a,shift:shift) else{throw Problem("Kaynak zaman çizelgesi değişti.",reason:"partial")}
+        video.interrupted=false;audio.interrupted=false
+    } else if (video.interrupted || audio.interrupted),let source=mp4Source {
+        progress(0.99,"Kaynakla ses ve görüntü karşılaştırılıyor")
+        _=try verifyMedia(source,job,control,{_,_ in},reference:(video,audio))
+        video.interrupted=false;audio.interrupted=false
     }
     if let duration=job.expectedDuration {
         guard abs(video.end-start-duration)<=0.75,!video.interrupted else{
@@ -319,7 +361,8 @@ private func publishBrowserTransfer(_ job:Job,_ tracks:[String],_ folder:URL,_ c
         process.standardInput=lease.file
         try control.start(process);process.waitUntilExit();try control.check()
         if process.terminationStatus==0 {
-            let check=try verifyMedia(output,job,control,progress,original: !separate && job.hlsOrigin != nil ? files[0] : nil)
+            let check=try verifyMedia(output,job,control,progress,original: !separate && job.hlsOrigin != nil ? files[0] : nil,
+                mp4Source:job.format=="browser-mp4" && tracks==["mp4"] && job.browserBytes != nil ? files[0]:nil)
             try control.check()
             var result=try SavedFile(place(output,folder,filename(job.title),ext))
             result.dimensions=check.dimensions
@@ -787,7 +830,7 @@ private func performDownload(_ job:Job,folder:URL,control:TransferControl=Transf
             process.waitUntilExit();try control.check()
             trace?.add("ffmpeg",process.terminationStatus==0 ? "ok":"fail",["durationMs":Int(-conversion.timeIntervalSinceNow*1000),"exit":Int(process.terminationStatus)])
             if process.terminationStatus==0 {
-                validated=try verifyMedia(temp,job,control,progress)
+                validated=try verifyMedia(temp,job,control,progress,mp4Source:job.safariMP4==true ? source:nil)
                 return try place(temp,folder,name,container)
             }
             logDetail("FFmpeg "+container,detail)
